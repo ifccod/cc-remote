@@ -16,8 +16,10 @@ import AppKit
         let input = desktop.input
         input.inputFeatures = ["wheel-phase", "rotate", "smart-zoom"]
         var frames = [Data]()
+        var observedScrollHover = false
         input.send = { data, hover in
-            precondition(!hover)
+            if data.first == 7 { observedScrollHover = hover }
+            precondition(!hover || data.first == 4 || data.first == 7)
             frames.append(data)
         }
         let point = CGPoint(x: 0.25, y: 0.75)
@@ -142,7 +144,7 @@ import AppKit
         desktop.stop()
         precondition(!desktop.requiresClick && frames.isEmpty)
         input.scroll(dx: 1, dy: 2, pixels: true, mods: 0, phase: 1, momentum: 2, continuous: true)
-        precondition(frames.count == 1 && frames[0].first == 7 && frames[0][3] == 1 && frames[0][4] == 2)
+        precondition(frames.count == 1 && frames[0].first == 7 && frames[0][3] == 1 && frames[0][4] == 2 && observedScrollHover)
         frames.removeAll()
         let legacyInput = RemoteInput()
         var legacyFrames = [Data]()

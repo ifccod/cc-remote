@@ -98,7 +98,11 @@ final class RemoteInput {
         data.put(y)
         data.put((-dx).bitPattern)
         data.put((-dy).bitPattern)
-        send(data, false)
+        // Scrolling is a replaceable high-rate stream. Prefer the existing
+        // unordered, non-retransmitting mouse channel so a lost wheel update
+        // cannot hold keyboard or button events behind it. Receiver.send falls
+        // back to the reliable input channel when the mouse channel is absent.
+        send(data, true)
     }
 
     private func sendMagnify(_ phase: String, at point: CGPoint, amount: CGFloat = 0) {

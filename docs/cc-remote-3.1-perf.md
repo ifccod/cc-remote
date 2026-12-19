@@ -13,9 +13,12 @@
 | 自研 H.264 路径 | 默认 WebRTC 路径解码 0 帧，`CC_NATIVE_H264=1` 解码 30 帧 | `bash viewer-macos/build.sh --test` |
 | native 视频单元 | H.264/H.265 RTP 回环通过 | `bash viewer-macos/build.sh --test-native` |
 | TailRTC C 基线 | 10/10 通过，总耗时 8.90 s | Release CMake：`test_sdp`、`test_stun`、`test_rtp_packetizer`、`test_video_depacketizer`、`test_dtls_srtp`、`test_bwe`、`test_bwe_chaos`、`test_sctp`、`test_session`、`test_session_dualstack` |
+| TailRTC + VideoToolbox H.264 | 1280×720，29.9 distinct fps，capture-to-render p50/p95 10.9/24.4 ms，45 个样本，平均编码耗时字段由 stats 测试验证 | `TAILREMOTE_WEBRTC_LOCAL_PATH=... swift test -c release ... --filter test01_H264CleanConnectAndFrameDecode` |
+| TailRTC + VideoToolbox HEVC | 1280×720，30.1 distinct fps，capture-to-render p50/p95 8.1/13.1 ms，30 个样本 | 同上，`test02_HEVCConnectAndFrameDecode` |
+| 编码统计 | `test09_StatsReportsAvgEncodeMsAndTotalEncodeTime` 通过 | 同一 release MediaTransportTests |
 | 现有黑盒参考 | 4K60 HEVC 60.0 fps、稳态 p50/p95/p99 18.0/21.2/22.1 ms；1440p120 HEVC 120.3 fps、8.8/10.8/11.7 ms | `tailrtc/README.md` 中已发布的 M158 对比数据，尚未在本次基线重新采集 |
 
-## 包体优化提交 `待提交`
+## 包体优化提交 `08b7b73`
 
 Viewer 构建产物在签名之前移除 WebRTC.framework 的 Headers/Modules，并对 WebRTC 二进制和 Viewer 主程序执行 `strip -x`。`--test`、`--unified`/`--check` 均通过。
 
@@ -27,6 +30,10 @@ Viewer 构建产物在签名之前移除 WebRTC.framework 的 Headers/Modules，
 
 ## 当前缺口
 
-`viewer-macos/build.sh --test` 是本机回环验收，输出帧数和 RTT，没有逐帧 p50/p99、编码耗时、解码耗时和码率。`MediaTransportTests` 需要 WebRTC binary target，`TAILREMOTE_SKIP_WEBRTC=1` 时不会加入测试目标。本轮先保留现有基线，要求后续测量补齐同一环境下的帧间隔、编码/解码耗时、码率和 RTT。
+`viewer-macos/build.sh --test` 是本机回环验收，输出帧数和 RTT。release `MediaTransportTests` 已补到 H.264/HEVC 的 capture-to-render p50/p95 和样本数，当前测试没有输出 p99、逐帧间隔、独立解码耗时或码率。后续测量需补齐这些字段，并保持同一环境与测试负载。
 
 每个性能提交在此表追加前后数据，并记录是否改变了编码器、采集节奏、渲染节奏或包体组成。
+
+## 手势链路提交 `待提交`
+
+滚轮帧优先使用已有的 `mouse` DataChannel。该通道是 unordered、`maxRetransmits=0`，主机未打开时由 Viewer 自动回退到可靠的 `input` 通道。键盘和按钮仍使用可靠通道。当前本机手势模拟和三路回环通过，双机丢包/队头阻塞前后数据待 agy 测量。
