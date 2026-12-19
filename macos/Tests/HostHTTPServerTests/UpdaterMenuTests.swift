@@ -86,7 +86,7 @@ final class StubUpdaterURLProtocol: URLProtocol, @unchecked Sendable {
 }
 
 @MainActor
-final class UpdaterMenuTests: XCTestCase {
+final class UpdaterMenuTests: SettingsIsolatedTestCase {
     private static var didFinishLaunching = false
     private var delegate: AppDelegate!
     private var updater: AppUpdater!

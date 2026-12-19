@@ -11,7 +11,7 @@ class SettingsIsolatedTestCase: XCTestCase {
         super.setUp()
         previousSettingsPath = getenv("TAILREMOTE_SETTINGS_PATH").map { String(cString: $0) }
         let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("TailRemote-test-settings-(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("TailRemote-test-settings-\(UUID().uuidString)", isDirectory: true)
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         settingsRoot = root
         setenv("TAILREMOTE_SETTINGS_PATH", root.appendingPathComponent("settings.json").path, 1)
