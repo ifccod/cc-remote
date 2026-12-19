@@ -15,6 +15,16 @@
 | TailRTC C 基线 | 10/10 通过，总耗时 8.90 s | Release CMake：`test_sdp`、`test_stun`、`test_rtp_packetizer`、`test_video_depacketizer`、`test_dtls_srtp`、`test_bwe`、`test_bwe_chaos`、`test_sctp`、`test_session`、`test_session_dualstack` |
 | 现有黑盒参考 | 4K60 HEVC 60.0 fps、稳态 p50/p95/p99 18.0/21.2/22.1 ms；1440p120 HEVC 120.3 fps、8.8/10.8/11.7 ms | `tailrtc/README.md` 中已发布的 M158 对比数据，尚未在本次基线重新采集 |
 
+## 包体优化提交 `待提交`
+
+Viewer 构建产物在签名之前移除 WebRTC.framework 的 Headers/Modules，并对 WebRTC 二进制和 Viewer 主程序执行 `strip -x`。`--test`、`--unified`/`--check` 均通过。
+
+| 阶段 | ZIP | WebRTC 压缩 | 主程序压缩 | 文件数 |
+| --- | ---: | ---: | ---: | ---: |
+| 基线 | 6,355,710 bytes（6.059 MiB） | 5.685 MiB | 0.321 MiB | 103 |
+| 移除开发文件 + strip | 6,205,070 bytes（5.918 MiB） | 5.619 MiB | 0.271 MiB | 14 |
+| 变化 | -150,640 bytes（-0.144 MiB，-2.4%） | -0.066 MiB | -0.050 MiB | -89 |
+
 ## 当前缺口
 
 `viewer-macos/build.sh --test` 是本机回环验收，输出帧数和 RTT，没有逐帧 p50/p99、编码耗时、解码耗时和码率。`MediaTransportTests` 需要 WebRTC binary target，`TAILREMOTE_SKIP_WEBRTC=1` 时不会加入测试目标。本轮先保留现有基线，要求后续测量补齐同一环境下的帧间隔、编码/解码耗时、码率和 RTT。

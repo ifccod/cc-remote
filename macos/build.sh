@@ -99,6 +99,7 @@ if [[ "$configuration" == "release" ]]; then
     rm -f "$app/Contents/Resources/Web/icon-180.png"
     python3 ../scripts/minify-web.py "$app/Contents/Resources/Web"
     strip -N "$app/Contents/MacOS/LanRemote"
+    strip -x "$app/Contents/MacOS/LanRemote"
 fi
 
 if [[ -n "${SIGN_IDENTITY:-}" ]]; then
@@ -137,6 +138,10 @@ if [[ -n "${CC_VIEWER_DIR:-}" ]]; then
     ditto "$CC_WEBRTC_SDK/WebRTC.framework" "$framework"
     # ditto --arch arm64 keeps x86_64 on macOS 27, so thin the fat SDK binary explicitly.
     lipo -thin arm64 "$CC_WEBRTC_SDK/WebRTC.framework/Versions/A/WebRTC" -output "$framework/Versions/A/WebRTC"
+    # Headers and Clang modules are build-time inputs and are not needed at runtime.
+    rm -rf "$framework/Versions/A/Headers" "$framework/Versions/A/Modules"
+    rm -f "$framework/Headers" "$framework/Modules"
+    strip -x "$framework/Versions/A/WebRTC"
     cp ../LICENSE "$app/Contents/Resources/AGPL-3.0.txt"
     cp ../THIRD_PARTY_LICENSES.md "$app/Contents/Resources/"
     cp "$CC_WEBRTC_SDK/../LICENSE" "$app/Contents/Resources/WebRTC-LICENSE.txt"

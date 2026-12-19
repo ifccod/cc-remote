@@ -81,6 +81,11 @@ framework="$contents/Frameworks/WebRTC.framework"
 ditto "$sdk/WebRTC.framework" "$framework"
 # ditto --arch arm64 keeps x86_64 on macOS 27, so thin the fat SDK binary explicitly.
 lipo -thin arm64 "$sdk/WebRTC.framework/Versions/A/WebRTC" -output "$framework/Versions/A/WebRTC"
+# Headers and Clang modules are build-time inputs and are not needed at runtime.
+rm -rf "$framework/Versions/A/Headers" "$framework/Versions/A/Modules"
+rm -f "$framework/Headers" "$framework/Modules"
+strip -x "$framework/Versions/A/WebRTC"
+strip -x "$contents/MacOS/LanRemoteViewer"
 source macos/signing.sh
 identity=${SIGN_IDENTITY:--}
 codesign --force --timestamp=none --sign "$identity" "$framework"
