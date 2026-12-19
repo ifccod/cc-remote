@@ -117,6 +117,17 @@ final class BinaryInputTests: XCTestCase {
         XCTAssertNil(BinaryInputFrame.decode(infFrame))
     }
 
+    func testDecodeWheelPhaseMomentumAndContinuousFlags() {
+        var frame = Data([0x07, 0x04, 0x07, 0x02, 0x03, 0x00, 0x80, 0x00, 0x40])
+        var dx = Float(-1.5).bitPattern.littleEndian
+        var dy = Float(2.25).bitPattern.littleEndian
+        withUnsafeBytes(of: &dx) { frame.append(contentsOf: $0) }
+        withUnsafeBytes(of: &dy) { frame.append(contentsOf: $0) }
+        XCTAssertEqual(BinaryInputFrame.decode(frame),
+                       .wheelExtended(modifiers: 0x04, isPixel: true, hasCoords: true, continuous: true,
+                                      phase: 2, momentum: 3, x: 0x8000, y: 0x4000, dx: -1.5, dy: 2.25))
+    }
+
     func testDecodeKeyDownAndUp() {
         let downCode = Array("KeyA".utf8)
         let downBytes: [UInt8] = [0x05, 0x09, 0x01, UInt8(downCode.count)] + downCode

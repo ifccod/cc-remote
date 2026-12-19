@@ -129,6 +129,16 @@ final class PrivilegedInputClient: @unchecked Sendable {
                 "dy": Double(dy) * scale,
                 "modifiers": Int(mods),
             ]
+        case .wheelExtended(let mods, let isPixel, let hasCoords, let continuous, let phase, let momentum, let x, let y, let dx, let dy):
+            let point = hasCoords ? (Double(x) / 65535.0, Double(y) / 65535.0) : state.lastPoint ?? (0.5, 0.5)
+            state.lastPoint = point
+            let scale = isPixel ? 1.0 : 10.0
+            return [
+                "type": "wheel", "x": point.0, "y": point.1,
+                "dx": Double(dx) * scale, "dy": Double(dy) * scale,
+                "modifiers": Int(mods), "phase": Int(phase),
+                "momentumPhase": Int(momentum), "continuous": continuous
+            ]
         case .key(let down, let mods, let isRepeat, let code):
             return [
                 "type": "key",

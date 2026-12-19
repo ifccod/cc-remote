@@ -229,7 +229,8 @@ private final class Messages: @unchecked Sendable {
             events.contains(.key(down: false, modifiers: 0, isRepeat: false, code: "KeyC")) &&
             events.contains(.key(down: false, modifiers: 0, isRepeat: false, code: "MetaLeft")) &&
             events.contains(.mouseButton(down: false, modifiers: 0, button: 2, x: 32768, y: 65535, seq: 2)) &&
-            events.contains(.wheel(modifiers: 0, isPixel: true, hasCoords: true, x: 32768, y: 65535, dx: -2, dy: 3))
+            events.contains(.wheelExtended(modifiers: 0, isPixel: true, hasCoords: true, continuous: false,
+                                           phase: 0, momentum: 0, x: 32768, y: 65535, dx: -2, dy: 3))
         }
     }
 }

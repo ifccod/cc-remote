@@ -82,8 +82,9 @@ final class RemoteInput {
         send(data, button == nil && buttons.isEmpty)
     }
 
-    func scroll(dx: Float, dy: Float, pixels: Bool, mods: UInt8) {
-        var data = Data([4, mods, pixels ? 3 : 2])
+    func scroll(dx: Float, dy: Float, pixels: Bool, mods: UInt8,
+                phase: UInt8 = 0, momentum: UInt8 = 0, continuous: Bool = false) {
+        var data = Data([7, mods, (pixels ? 1 : 0) | 2 | (continuous ? 4 : 0), phase, momentum])
         data.put(x)
         data.put(y)
         data.put((-dx).bitPattern)
@@ -93,6 +94,18 @@ final class RemoteInput {
 
     private func sendMagnify(_ phase: String, at point: CGPoint, amount: CGFloat = 0) {
         let message: [String: Any] = ["type": "magnify", "phase": phase, "amount": amount, "x": point.x, "y": point.y]
+        if let data = try? JSONSerialization.data(withJSONObject: message) { send(data, false) }
+    }
+
+    private func sendRotate(_ phase: String, at point: CGPoint, rotation: CGFloat = 0) {
+        let message: [String: Any] = ["type": "rotate", "phase": phase, "rotation": rotation,
+                                      "x": point.x, "y": point.y]
+        if let data = try? JSONSerialization.data(withJSONObject: message) { send(data, false) }
+    }
+
+    private func sendSmartZoom(at point: CGPoint, restore: Bool) {
+        let message: [String: Any] = ["type": "smartZoom", "restore": restore,
+                                      "x": point.x, "y": point.y]
         if let data = try? JSONSerialization.data(withJSONObject: message) { send(data, false) }
     }
 
@@ -119,10 +132,18 @@ final class RemoteInput {
     func smartZoom(at point: CGPoint) {
         guard pinch == nil, buttons.isEmpty, point.x.isFinite, point.y.isFinite else { return }
         let restore = lastSmartZoom.map { hypot($0.x - point.x, $0.y - point.y) < 0.04 } ?? false
-        sendMagnify("begin", at: point)
-        sendMagnify("change", at: point, amount: restore ? -0.5 : 1)
-        sendMagnify("end", at: point)
+        sendSmartZoom(at: point, restore: restore)
         lastSmartZoom = restore ? nil : point
+    }
+
+    func rotate(at point: CGPoint, amount: CGFloat, phase: NSEvent.Phase) {
+        guard point.x.isFinite, point.y.isFinite, amount.isFinite else { return }
+        if phase.contains(.cancelled) { sendRotate("end", at: point); return }
+        if phase.contains(.began) { sendRotate("begin", at: point) }
+        if phase.contains(.changed) || (phase.isEmpty && amount != 0) {
+            sendRotate("change", at: point, rotation: amount)
+        }
+        if phase.contains(.ended) { sendRotate("end", at: point) }
     }
 
     func beginTouches(_ points: [AnyHashable: CGPoint]) {

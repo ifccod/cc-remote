@@ -5,6 +5,8 @@ enum BinaryInputFrame: Equatable {
     case mouseMove(modifiers: UInt8, x: UInt16, y: UInt16, seq: UInt32)
     case mouseButton(down: Bool, modifiers: UInt8, button: UInt8, x: UInt16, y: UInt16, seq: UInt32)
     case wheel(modifiers: UInt8, isPixel: Bool, hasCoords: Bool, x: UInt16, y: UInt16, dx: Float, dy: Float)
+    case wheelExtended(modifiers: UInt8, isPixel: Bool, hasCoords: Bool, continuous: Bool,
+                       phase: UInt8, momentum: UInt8, x: UInt16, y: UInt16, dx: Float, dy: Float)
     case key(down: Bool, modifiers: UInt8, isRepeat: Bool, code: String)
 
     static func decode(_ data: Data) -> BinaryInputFrame? {
@@ -70,6 +72,19 @@ enum BinaryInputFrame: Equatable {
                 let codeBuf = UnsafeBufferPointer(start: base.advanced(by: 4), count: codeLen)
                 guard let code = String(bytes: codeBuf, encoding: .utf8) else { return nil }
                 return .key(down: tag == 0x05, modifiers: mods, isRepeat: isRepeat, code: code)
+            case 0x07:
+                guard count == 17 else { return nil }
+                let mods = base[1]
+                let flags = base[2]
+                let x = UInt16(base[5]) | (UInt16(base[6]) << 8)
+                let y = UInt16(base[7]) | (UInt16(base[8]) << 8)
+                let dxBits = UInt32(base[9]) | (UInt32(base[10]) << 8) | (UInt32(base[11]) << 16) | (UInt32(base[12]) << 24)
+                let dyBits = UInt32(base[13]) | (UInt32(base[14]) << 8) | (UInt32(base[15]) << 16) | (UInt32(base[16]) << 24)
+                let dx = Float(bitPattern: dxBits), dy = Float(bitPattern: dyBits)
+                guard dx.isFinite, dy.isFinite else { return nil }
+                return .wheelExtended(modifiers: mods, isPixel: (flags & 1) != 0, hasCoords: (flags & 2) != 0,
+                                      continuous: (flags & 4) != 0, phase: base[3], momentum: base[4],
+                                      x: x, y: y, dx: dx, dy: dy)
             default:
                 return nil
             }
@@ -255,6 +270,22 @@ final class PlatformInputSession: NSObject {
                 return
             }
 
+        case "rotate":
+            guard let point = point(from: message),
+                  let rotation = message["rotation"] as? Double, rotation.isFinite else { return }
+            switch message["phase"] as? String {
+            case "begin": postRotate(at: point, phase: 1, rotation: 0)
+            case "change": postRotate(at: point, phase: 2, rotation: rotation)
+            case "end": postRotate(at: point, phase: 4, rotation: 0)
+            default: return
+            }
+
+        case "smartZoom":
+            guard let point = point(from: message), let restore = message["restore"] as? Bool else { return }
+            postMagnify(at: point, phase: 1, amount: 0)
+            postMagnify(at: point, phase: 2, amount: restore ? -0.5 : 1)
+            postMagnify(at: point, phase: 4, amount: 0)
+
         case "wheel":
             guard let point = point(from: message),
                   let dx = message["dx"] as? Double, let dy = message["dy"] as? Double,
@@ -262,6 +293,9 @@ final class PlatformInputSession: NSObject {
                                       wheel1: wheelDelta(dy), wheel2: wheelDelta(dx), wheel3: 0) else { return }
             event.location = point
             event.flags = flags(from: message)
+            if let phase = message["phase"] as? Int { event.setIntegerValueField(CGEventField(rawValue: 99)!, value: Int64(phase)) }
+            if let momentum = message["momentumPhase"] as? Int { event.setIntegerValueField(CGEventField(rawValue: 123)!, value: Int64(momentum)) }
+            if let continuous = message["continuous"] as? Bool { event.setIntegerValueField(CGEventField(rawValue: 88)!, value: continuous ? 1 : 0) }
             postEvent(event)
 
         case "key":
@@ -291,6 +325,27 @@ final class PlatformInputSession: NSObject {
     }
 
     private func handleBinary(_ frame: BinaryInputFrame) {
+        func postWheel(mods: UInt8, isPixel: Bool, hasCoords: Bool, continuous: Bool,
+                       phase: UInt8, momentum: UInt8, xRaw: UInt16, yRaw: UInt16, dx: Float, dy: Float) {
+            let location: CGPoint?
+            if hasCoords {
+                guard let point = point(normalizedX: Double(xRaw) / 65535.0,
+                                        normalizedY: Double(yRaw) / 65535.0) else { return }
+                lastPointerLocation = point
+                location = point
+            } else {
+                location = lastPointerLocation ?? CGEvent(source: nil)?.location
+            }
+            let units: CGScrollEventUnit = isPixel ? .pixel : .line
+            guard let event = CGEvent(scrollWheelEvent2Source: nil, units: units, wheelCount: 2,
+                                      wheel1: wheelDelta(Double(dy)), wheel2: wheelDelta(Double(dx)), wheel3: 0) else { return }
+            if let location { event.location = location }
+            event.flags = flags(fromBits: Int(mods))
+            event.setIntegerValueField(CGEventField(rawValue: 99)!, value: Int64(phase))
+            event.setIntegerValueField(CGEventField(rawValue: 123)!, value: Int64(momentum))
+            event.setIntegerValueField(CGEventField(rawValue: 88)!, value: continuous ? 1 : 0)
+            postEvent(event)
+        }
         switch frame {
         case .mouseMove(let mods, let xRaw, let yRaw, let seq):
             if seq != 0 {
@@ -374,24 +429,13 @@ final class PlatformInputSession: NSObject {
             postEvent(event)
 
         case .wheel(let mods, let isPixel, let hasCoords, let xRaw, let yRaw, let dx, let dy):
-            let location: CGPoint?
-            if hasCoords {
-                let nx = Double(xRaw) / 65535.0
-            let ny = Double(yRaw) / 65535.0
-            guard let point = point(normalizedX: nx, normalizedY: ny) else { return }
-                lastPointerLocation = point
-                location = point
-            } else {
-                location = lastPointerLocation ?? CGEvent(source: nil)?.location
-            }
-            let units: CGScrollEventUnit = isPixel ? .pixel : .line
-            guard let event = CGEvent(scrollWheelEvent2Source: nil, units: units, wheelCount: 2,
-                                      wheel1: wheelDelta(Double(dy)), wheel2: wheelDelta(Double(dx)), wheel3: 0) else { return }
-            if let location {
-                event.location = location
-            }
-            event.flags = flags(fromBits: Int(mods))
-            postEvent(event)
+            postWheel(mods: mods, isPixel: isPixel, hasCoords: hasCoords, continuous: false,
+                      phase: 0, momentum: 0, xRaw: xRaw, yRaw: yRaw, dx: dx, dy: dy)
+
+        case .wheelExtended(let mods, let isPixel, let hasCoords, let continuous, let phase, let momentum,
+                            let xRaw, let yRaw, let dx, let dy):
+            postWheel(mods: mods, isPixel: isPixel, hasCoords: hasCoords, continuous: continuous,
+                      phase: phase, momentum: momentum, xRaw: xRaw, yRaw: yRaw, dx: dx, dy: dy)
 
         case .key(let down, let mods, let isRepeat, let code):
             postKey(code: code, down: down, modifiers: Int(mods), isRepeat: isRepeat)
@@ -491,6 +535,16 @@ final class PlatformInputSession: NSObject {
         event.setIntegerValueField(CGEventField(rawValue: 110)!, value: 8)
         event.setIntegerValueField(CGEventField(rawValue: 132)!, value: phase)
         event.setDoubleValueField(CGEventField(rawValue: 113)!, value: amount)
+        event.post(tap: .cghidEventTap)
+    }
+
+    private func postRotate(at point: CGPoint, phase: Int64, rotation: Double) {
+        guard let event = CGEvent(source: nil) else { return }
+        event.type = CGEventType(rawValue: 29)!
+        event.location = point
+        event.setIntegerValueField(CGEventField(rawValue: 110)!, value: 8)
+        event.setIntegerValueField(CGEventField(rawValue: 132)!, value: phase)
+        event.setDoubleValueField(CGEventField(rawValue: 114)!, value: rotation)
         event.post(tap: .cghidEventTap)
     }
 

@@ -260,6 +260,10 @@ final class Desktop: NSView {
         guard let p = gesturePoint else { return }
         input.smartZoom(at: p)
     }
+    override func rotate(with event: NSEvent) {
+        guard let p = gesturePoint else { return }
+        input.rotate(at: p, amount: CGFloat(event.rotation), phase: event.phase)
+    }
     override func endGesture(with event: NSEvent) { input.endMagnify() }
 
     override func swipe(with event: NSEvent) {
@@ -294,6 +298,23 @@ final class Desktop: NSView {
         guard let p = point(event) else { return }
         let mods = RemoteInput.modifiers(event.modifierFlags)
         input.pointer(p, mods: mods)
-        input.scroll(dx: Float(event.scrollingDeltaX), dy: Float(event.scrollingDeltaY), pixels: event.hasPreciseScrollingDeltas, mods: mods)
+        func scrollPhase(_ phase: NSEvent.Phase) -> UInt8 {
+            if phase.contains(.began) { return 1 }
+            if phase.contains(.changed) { return 2 }
+            if phase.contains(.ended) { return 4 }
+            if phase.contains(.cancelled) { return 8 }
+            return 0
+        }
+        func momentumPhase(_ phase: NSEvent.Phase) -> UInt8 {
+            if phase.contains(.began) { return 1 }
+            if phase.contains(.changed) { return 2 }
+            if phase.contains(.ended) { return 3 }
+            if phase.contains(.cancelled) { return 3 }
+            return 0
+        }
+        input.scroll(dx: Float(event.scrollingDeltaX), dy: Float(event.scrollingDeltaY),
+                     pixels: event.hasPreciseScrollingDeltas, mods: mods,
+                     phase: scrollPhase(event.phase), momentum: momentumPhase(event.momentumPhase),
+                     continuous: event.hasPreciseScrollingDeltas)
     }
 }
