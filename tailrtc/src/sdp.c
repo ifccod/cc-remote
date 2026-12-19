@@ -258,6 +258,7 @@ static void parse_candidate_line(const char *val, tailrtc_sdp_offer_t *out)
     tailrtc_sdp_candidate_t *c = &out->candidates[out->candidate_count++];
     copy_str(c->ip, sizeof(c->ip), ip, strlen(ip));
     c->port = (uint16_t)port;
+    copy_str(c->type, sizeof(c->type), cand_type, strlen(cand_type));
 }
 
 static int mid_in_bundle(const char *mid, const char bundle_mids[][32], size_t count)

@@ -61,6 +61,7 @@ typedef enum {
 typedef struct tailrtc_sdp_candidate_s {
     char ip[64];
     uint16_t port;
+    char type[16];
 } tailrtc_sdp_candidate_t;
 
 typedef enum {
@@ -145,6 +146,10 @@ typedef struct tailrtc_sdp_answer_params_s {
     uint16_t local_port;
     const char *const *host_ips;
     size_t host_ip_count;
+    const char *srflx_ip;
+    uint16_t srflx_port;
+    const char *srflx_raddr;
+    uint16_t srflx_rport;
 } tailrtc_sdp_answer_params_t;
 
 int tailrtc_sdp_parse_offer(const char *sdp, tailrtc_sdp_offer_t *out);
@@ -467,6 +472,7 @@ struct tailrtc_s {
     int wake_pipe[2];
 #endif
     _Atomic int tailscale_only;
+    _Atomic int ipv4_punching_enabled;
 
     char local_ufrag[16];
     char local_pwd[32];
@@ -488,6 +494,7 @@ struct tailrtc_s {
 
     struct sockaddr_storage remote_candidates[TAILRTC_MAX_CANDIDATES];
     socklen_t remote_candidate_lens[TAILRTC_MAX_CANDIDATES];
+    char remote_candidate_types[TAILRTC_MAX_CANDIDATES][16];
     size_t remote_candidate_count;
     struct sockaddr_storage remote_addr;
     socklen_t remote_addr_len;
