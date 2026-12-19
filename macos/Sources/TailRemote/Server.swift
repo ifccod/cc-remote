@@ -414,9 +414,15 @@ actor HostHTTPServer {
             return await handleDirectAuth(request, peerIP: peerIP)
         }
 
-        var authenticated = false
+        let pairingProofPresent = ["x-tailremote-device-id", "x-tailremote-device-timestamp",
+                                   "x-tailremote-device-nonce", "x-tailremote-device-signature"]
+            .allSatisfy { headers[$0]?.isEmpty == false }
+        var authenticated = pairingProofPresent
         var clearStaleCookie = false
-        if let cookieValue = extractDirectCookie(request) {
+        if pairingProofPresent, let retryAfter = rateLimitRetryAfter(peerIP) {
+            return rateLimitedResponse(retryAfter: retryAfter)
+        }
+        if !pairingProofPresent, let cookieValue = extractDirectCookie(request) {
             if let retryAfter = rateLimitRetryAfter(peerIP) {
                 return rateLimitedResponse(retryAfter: retryAfter)
             }
@@ -437,6 +443,12 @@ actor HostHTTPServer {
         }
 
         let resp = await response(to: request, local: false, direct: true, origin: origin, clientIP: peerIP, hostHeader: host, inlineStatus: authenticated)
+        if pairingProofPresent {
+            if resp.status == 401 { recordAuthFailure(peerIP) } else if resp.status < 400 { clearAuthFailures(peerIP) }
+            if let retryAfter = rateLimitRetryAfter(peerIP), resp.status == 401 {
+                return rateLimitedResponse(retryAfter: retryAfter)
+            }
+        }
         if clearStaleCookie {
             var respHeaders = resp.headers
             respHeaders["set-cookie"] = makeClearDirectCookie()

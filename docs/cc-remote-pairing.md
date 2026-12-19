@@ -22,3 +22,7 @@
 ## 主机端待确认通知
 
 主机在收到新的配对请求后发布 `Notification.Name("TailRemotePairingPending")`，`object` 是 `HostController`，`userInfo` 含 `requestID`、`deviceID`、`name`、`fingerprint` 和 `expiresAt`。主机 UI 应在主线程观察这个通知并展示本地确认弹窗。确认或撤销后发布 `Notification.Name("TailRemotePairingChanged")`，其中 `action` 为 `confirmed` 或 `revoked`，并含 `deviceID`。如果 UI 尚未安装观察者，也可以在主机界面打开时调用 `GET /api/pairing` 读取 `pending`。确认接口仍只接受主机本地请求。
+
+## 已知限制
+
+当前主机响应没有独立的签名。局域网明文直连下，控制端无法仅凭 HTTP 响应验证主机身份，本轮只实现了控制端请求侧的签名认证。首次配对应通过已认证的 Tailscale HTTPS 或用户可核对的主机本地确认完成，不能把局域网发现结果当作主机身份。
