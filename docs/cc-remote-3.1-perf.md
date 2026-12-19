@@ -101,3 +101,13 @@ TailRTC RTP playout-delay 在 RTT 15–20 ms 时不再写入 `0xFFFF` 留用旧�
 验证：`BinaryInputTests` 新增二进制手势解析和原生事件测试，Viewer `--test` 的旧 JSON、二进制手势、回环和旧能力回退均通过。
 
 - Viewer unified：`SIGN_IDENTITY=- bash viewer-macos/build.sh --unified`，双栏、快捷操作、多窗口 `--check` 通过。构建只报告项目既有的 Swift 并发/链接器警告。
+
+## P4/P6/P9 后回归测量
+
+在同一 release MediaTransportTests 环境重跑 4 项目标
+
+```text
+TAILREMOTE_WEBRTC_LOCAL_PATH=<WebRTC.xcframework> swift test -c release --package-path macos --disable-automatic-resolution --filter 'MediaTransportTests.MediaTransportTests/test01_H264CleanConnectAndFrameDecode|MediaTransportTests.MediaTransportTests/test02_HEVCConnectAndFrameDecode|MediaTransportTests.MediaTransportTests/test06_BandwidthStepAdaptation20to2to10Mbps|MediaTransportTests.MediaTransportTests/test09_StatsReportsAvgEncodeMsAndTotalEncodeTime'
+```
+
+四项均通过。当前输出为 H.264 1280×720 decoded=45、29.8 distinct fps、capture-to-render p50/p95 11.6/18.7ms，HEVC decoded=30、30.0 distinct fps、8.4/11.6ms；带宽阶跃 available 12.22→1.02→10.88Mbps、offered 2.33→1.66→2.40Mbps、接收 2.48→1.59→2.39Mbps、distinct fps 30.0/25.4/29.7、平均队列 19.9ms、队列丢弃 52。与基线相比，测试仍未暴露 p99 和独立解码耗时。
