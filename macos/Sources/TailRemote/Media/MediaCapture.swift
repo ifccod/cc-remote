@@ -289,7 +289,9 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         config.colorSpaceName = wideGamut ? CGColorSpace.displayP3 : CGColorSpace.sRGB
         config.colorMatrix = CGDisplayStream.yCbCrMatrix_ITU_R_709_2
         config.minimumFrameInterval = Self.minimumFrameInterval(for: fps)
-        config.queueDepth = 6
+        // Keep at most three frames queued. A deeper ScreenCaptureKit queue
+        // adds visible latency when encoding or transport briefly falls behind.
+        config.queueDepth = 3
         config.showsCursor = showCursor
         let stream = SCStream(filter: filter, configuration: config, delegate: self)
         let streamID = ObjectIdentifier(stream)

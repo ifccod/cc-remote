@@ -63,3 +63,7 @@ TAILREMOTE_SKIP_WEBRTC=1 swift test -c release --package-path macos --disable-au
 - `BinaryInputTests/testBinaryWheelRetainsFractionalScrollAndFixedPointDelta` 通过
 - `BinaryInputTests/testBinaryWheelAppliesCoordinates` 与二进制/旧 JSON 回环通过
 - `SIGN_IDENTITY=- bash viewer-macos/build.sh --test` 通过
+
+## P6 采集队列深度
+
+ScreenCaptureKit 的 `queueDepth` 从 6 降为 3，限制编码或传输短时落后时的采集积压。此改动不触碰已测得的 VideoToolbox HEVC 低延迟设置。`SIGN_IDENTITY=- bash viewer-macos/build.sh --test` 通过。
