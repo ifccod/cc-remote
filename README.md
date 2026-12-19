@@ -16,9 +16,11 @@
 
 本项目基于 Lewis Orton 的 TailRemote v2.3.1 开发。下方折叠的上游说明和性能基准不是本版实测。GitHub 发布包采用项目自签名证书，未通过 Apple 公证。首次安装请检查下载来源和 SHA256SUMS。建议把应用放在 `~/Applications`，不要和旧版 LanRemote 或上游主机同时运行。
 
-## 参与 3.0 开发
+## 3.0 安装与开发
 
-开发代码在 `feature/stream-scale` 分支。换一台 Mac 接手时，先按[换机开发指南](docs/cc-remote-handoff.md)检出代码、构建并运行本机回环，再查阅 [3.0 开发计划与验收表](docs/cc-remote-3.0-plan.md)。下文介绍的是当前分支的功能，已发布版本请以 [Release 说明](https://github.com/ifccod/cc-remote/releases/latest)为准。
+已经使用 3.0.0 开发版的用户需手动换装一次[正式包](https://github.com/ifccod/cc-remote/releases/latest)，因为同版本号不会触发升级。之后可在应用内更新。更换签名后请复查系统权限。启用「同步剪贴板文本」后，接管与释放画面时会同步两端的文本，包括连接前复制的内容。不需要此功能时，请在连接前取消勾选。
+
+正式源码以 `main` 和对应版本标签为准。[发布说明](docs/cc-remote-3.0.0.md) · [开发环境与构建](docs/cc-remote-handoff.md) · [开发计划](docs/cc-remote-3.0-plan.md) · [双机验收清单](docs/cc-remote-3.0-acceptance.md)
 
 ## 快速连接
 
