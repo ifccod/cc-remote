@@ -346,7 +346,9 @@ final class UpdaterMenuTests: XCTestCase {
         XCTAssertTrue(delegate.mainWindow?.window?.isVisible == true)
         let alert = try XCTUnwrap(NonModalAlert.activeAlert(tag: "update-available"))
         XCTAssertEqual(alert.messageText, AppLanguage.t("update.availableTitle", ["version": version]))
-        XCTAssertEqual(alert.informativeText, "Test release notes")
+        // The updater deliberately warns that installing will restart the app and
+        // disconnect the current session, so the alert includes the safety notice.
+        XCTAssertEqual(alert.informativeText, "Test release notes\n\n更新将重启应用并断开当前连接。")
         XCTAssertEqual(alert.buttons.map(\.title), [AppLanguage.t("update.now"), AppLanguage.t("update.later")])
         XCTAssertEqual(updater.availableRelease?.version, version)
 
