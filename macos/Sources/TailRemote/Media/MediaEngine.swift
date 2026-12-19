@@ -627,11 +627,12 @@ private final class ActiveSession {
                 self.controls.handle(data)
             }
         }
-        transport.onInputDataChannelMessage = { [weak self] data in
-            guard let self, !self.closed else { return }
+        transport.onInputDataChannelMessage = { [weak self] data, release in
+            guard let self, !self.closed else { release(); return }
             let controls = self.controls
             self.inputQueue.async {
                 controls.handle(data)
+                release()
             }
         }
     }

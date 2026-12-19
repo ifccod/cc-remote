@@ -53,7 +53,7 @@ final class TailRTCSession {
     @MainActor var onDataChannelOpen: ((String) -> Void)?
     @MainActor var onDataChannelMessage: ((Data) -> Void)?
 
-    var onInputDataChannelMessage: ((Data) -> Void)? {
+    var onInputDataChannelMessage: ((Data, @escaping () -> Void) -> Void)? {
         get { stateLock.withLock { $0.onInputDataChannelMessage } }
         set { stateLock.withLock { $0.onInputDataChannelMessage = newValue } }
     }
@@ -108,7 +108,7 @@ final class TailRTCSession {
     struct SessionState: @unchecked Sendable {
         var onFrameDropped: (() -> Void)?
         var onKeyframeRequest: (() -> Void)?
-        var onInputDataChannelMessage: ((Data) -> Void)?
+        var onInputDataChannelMessage: ((Data, @escaping () -> Void) -> Void)?
         var lastKeyframeRequestCallbackNs: UInt64 = 0
         var pendingKeyFrame = false
         var keyFrameDropCount: Int = 0
@@ -225,11 +225,11 @@ final class TailRTCSession {
             } else {
                 payload = Data()
             }
-            defer { session.releaseInboundDCBudget(bytes: len) }
             if TailRTCSession.isInputDataChannelPayload(payload) {
-                session.dispatchInputDataChannelMessageFromC(payload)
+                session.dispatchInputDataChannelMessageFromC(payload, bytes: len)
             } else {
                 Task { @MainActor in
+                    defer { session.releaseInboundDCBudget(bytes: len) }
                     session.handleDataChannelMessageFromC(payload)
                 }
             }
@@ -377,13 +377,16 @@ final class TailRTCSession {
         onDataChannelMessage?(data)
     }
 
-    private nonisolated func dispatchInputDataChannelMessageFromC(_ data: Data) {
+    private nonisolated func dispatchInputDataChannelMessageFromC(_ data: Data, bytes: Int) {
         if let callback = stateLock.withLock({ $0.onInputDataChannelMessage }) {
-            callback(data)
+            callback(data) { [weak self] in
+                self?.releaseInboundDCBudget(bytes: bytes)
+            }
         } else {
             // Keep the lightweight backend/test callback compatible when no
             // ActiveSession input queue is attached.
             Task { @MainActor [weak self] in
+                defer { self?.releaseInboundDCBudget(bytes: bytes) }
                 self?.handleDataChannelMessageFromC(data)
             }
         }
