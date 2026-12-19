@@ -36,13 +36,6 @@ import CoreVideo
         precondition(Receiver.cursorShape(#"{"type":"cursor-shape","cursor":"text"}"#) == "text" && Receiver.cursorShape("video-ready") == nil
             && Receiver.cursorShape(#"{"type":"other","cursor":"text"}"#) == nil, "光标消息解析错误")
         precondition(Desktop.cursor("text") == .iBeam && Desktop.cursor("ew-resize") == .resizeLeftRight && Desktop.cursor("unknown") == .arrow, "光标映射错误")
-        precondition(NatTraversal.servers("stun.example.com:3478, 192.0.2.1:19302 bad [::1]:3478 a:0 a:b:1 stun.example.com:3478 x.test:1 y.test:2")
-            == ["stun.example.com:3478", "192.0.2.1:19302", "x.test:1"], "STUN 列表校验错误")
-        let tsStatus = { (cur: String, relay: String) in Data(#"{"BackendState":"Running","Peer":{"a":{"DNSName":"mac.example.ts.net.","CurAddr":"\#(cur)","Relay":"\#(relay)"}}}"#.utf8) }
-        precondition(Tailnet.relayed("mac.example.ts.net", status: tsStatus("", "hkg")) == true
-            && Tailnet.relayed("mac.example.ts.net", status: tsStatus("192.0.2.9:41641", "hkg")) == false
-            && Tailnet.relayed("mac.example.ts.net", status: tsStatus("", "")) == nil
-            && Tailnet.relayed("other.example.ts.net", status: tsStatus("", "hkg")) == nil, "Tailscale 中继判定错误")
         let pb = NSPasteboard(name: NSPasteboard.Name("cc-remote-test-\(UUID().uuidString)"))
         defer { pb.releaseGlobally() }
         pb.clearContents(); pb.setString("hello", forType: .string)

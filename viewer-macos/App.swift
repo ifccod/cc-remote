@@ -160,9 +160,6 @@ extension Viewer: NSApplicationDelegate {}
     private let entry = NSTextField(labelWithString: "连接地址 · 等待输入地址")
     private let display = NSPopUpButton(), quality = NSPopUpButton(), fps = NSPopUpButton(), codec = NSPopUpButton()
     private let sound = NSButton(checkboxWithTitle: "播放主机声音", target: nil, action: nil)
-    private let natTraversal = NSButton(checkboxWithTitle: "Tailscale 中继时尝试 IPv4 打洞（实验）", target: nil, action: nil)
-    private let stunField = NSTextField()
-    private static let natHelp = "仅当本机到主机的 Tailscale 经 DERP 中继时，向你填写的 STUN 服务器查询本机公网 IPv4 并尝试直连，3 秒内打不通就继续用 Tailscale。STUN 服务器会看到你的公网 IP。不修改系统网络或代理设置。"
     private let systemKeys = NSButton(checkboxWithTitle: "接管系统快捷键（需辅助功能权限）", target: nil, action: nil)
     private let gestures = NSButton(checkboxWithTitle: "转发触控板手势", target: nil, action: nil)
     private let autoCapture = NSButton(checkboxWithTitle: "鼠标移入画面自动接管", target: nil, action: nil)
@@ -283,7 +280,6 @@ extension Viewer: NSApplicationDelegate {}
         for box in [viewer.systemKeys, viewer.gestures, viewer.autoCapture, viewer.clipboardBox] {
             precondition(root.bounds.contains(box.convert(box.bounds, to: root)) && box.target === viewer, "键鼠输入开关不可见")
         }
-        precondition([viewer.natTraversal, viewer.stunField].allSatisfy { root.bounds.contains($0.convert($0.bounds, to: root)) } && viewer.natTraversal.target === viewer, "跨网直连设置不可见")
         viewer.trust.isHidden = false
         viewer.trust.title = "✓ 可信主机 · 忘记…"
         root.layoutSubtreeIfNeeded()
@@ -374,17 +370,6 @@ extension Viewer: NSApplicationDelegate {}
         bitrate.addItems(withTitles: caps.map { $0 == 0 ? "默认码率" : "\($0) Mbps" })
         sound.state = .on
         form.addArrangedSubview(NSStackView(views: [caption("码率上限"), bitrate, sound]))
-        natTraversal.toolTip = Self.natHelp
-        natTraversal.target = self
-        natTraversal.action = #selector(natChanged)
-        natTraversal.state = UserDefaults.standard.bool(forKey: "CCRemoteViewer.natTraversal") ? .on : .off
-        stunField.placeholderString = "STUN 服务器 host:端口"
-        stunField.toolTip = Self.natHelp
-        stunField.setAccessibilityLabel("STUN 服务器，最多 3 个，用逗号分隔")
-        stunField.stringValue = UserDefaults.standard.string(forKey: "CCRemoteViewer.stunServers") ?? ""
-        stunField.isEnabled = natTraversal.state == .on
-        stunField.widthAnchor.constraint(equalToConstant: 170).isActive = true
-        form.addArrangedSubview(NSStackView(views: [caption("跨网直连"), natTraversal, stunField]))
         gestures.toolTip = Self.gesturesHelp
         autoCapture.toolTip = Self.autoCaptureHelp
         clipboardBox.toolTip = "移入画面时把本机新复制的文本交给主机，移出时取回主机新复制的文本。密码管理器标记的内容不会同步。"
@@ -545,22 +530,6 @@ extension Viewer: NSApplicationDelegate {}
     }
 
     // 仅保存本次改动，避免旧窗口覆盖其他窗口刚更新的偏好。
-    @objc private func natChanged() {
-        UserDefaults.standard.set(natTraversal.state == .on, forKey: "CCRemoteViewer.natTraversal")
-        stunField.isEnabled = natTraversal.state == .on
-        if natTraversal.state == .on && NatTraversal.servers(stunField.stringValue).isEmpty { window.makeFirstResponder(stunField) }
-    }
-
-    // 只在用户开启、信令走 Tailscale 且本机看到当前经 DERP 中继时才使用 STUN，避免无谓暴露公网 IP。
-    private func stunServers() async -> [String] {
-        UserDefaults.standard.set(stunField.stringValue, forKey: "CCRemoteViewer.stunServers")
-        let servers = NatTraversal.servers(stunField.stringValue)
-        guard natTraversal.state == .on, !servers.isEmpty, let origin = signalingOrigin, origin.scheme == "https",
-              let name = origin.host, Tailnet.matches(name) else { return [] }
-        let relayed = await Task.detached { Tailnet.status().flatMap { Tailnet.relayed(name, status: $0) } }.value
-        return relayed == true ? servers : []
-    }
-
     @objc private func inputChanged(_ box: NSButton) {
         let pref: Pref = box === systemKeys ? .systemKeys : box === gestures ? .gestures : box === clipboardBox ? .clipboard : .autoCapture
         UserDefaults.standard.set(box.state == .on, forKey: pref.rawValue)
@@ -882,14 +851,11 @@ extension Viewer: NSApplicationDelegate {}
         peer.onFrame = { [weak self] image in self?.desktop.show(image) }
         peer.onFailure = { [weak self] error in self?.failed(error) }
         peer.onCursor = { [weak self] name in self?.desktop.remoteCursor = name }
-        let stun = await stunServers()
-        try Task.checkCancellation()
-        let sdp = try await peer.offer(codec: preferred, audio: audio, stun: stun)
+        let sdp = try await peer.offer(codec: preferred, audio: audio)
         try Task.checkCancellation()
         var request: [String: Any] = ["displayID": target.id, "sdp": sdp, "fps": rate, "showCursor": false,
             "audio": audio, "clientId": api.clientID, "preferredCodec": preferred]
         if bitrateCap > 0 { request["maxBitrateMbps"] = bitrateCap }
-        if !stun.isEmpty { request["natTraversal"] = true; request["stunServers"] = stun }
         if codecChoice > 0 { request["codec"] = preferred }
         for (key, value) in target.limit(qualityChoice) { request[key] = value }
         let offerResponse = try await api.requestWithResponse("api/offer", request)
