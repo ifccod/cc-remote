@@ -162,7 +162,7 @@ extension Viewer: NSApplicationDelegate {}
     private let sound = NSButton(checkboxWithTitle: "播放主机声音", target: nil, action: nil)
     private let natTraversal = NSButton(checkboxWithTitle: "Tailscale 中继时尝试 IPv4 打洞（实验）", target: nil, action: nil)
     private let stunField = NSTextField()
-    private static let natHelp = "仅当本机到主机的 Tailscale 经 DERP 中继时，向你填写的 STUN 服务器查询本机公网 IPv4 并尝试直连，3 秒内打不通就继续用 Tailscale。STUN 服务器会看到你的公网 IP。不修改系统网络或代理设置。"
+    private static let natHelp = "仅当本机到主机的 Tailscale 经 DERP 中继时，同时向多个 STUN 服务器查询本机公网 IPv4 并尝试直连，1.5 秒内没有响应的服务器会被跳过，3 秒内打不通就继续用 Tailscale。留空时使用内置服务器（Cloudflare、Google、小米、腾讯），这些服务商会看到你的公网 IP 和连接时间，看不到画面和输入内容。不修改系统网络或代理设置。"
     private let systemKeys = NSButton(checkboxWithTitle: "接管系统快捷键（需辅助功能权限）", target: nil, action: nil)
     private let gestures = NSButton(checkboxWithTitle: "转发触控板手势", target: nil, action: nil)
     private let autoCapture = NSButton(checkboxWithTitle: "鼠标移入画面自动接管", target: nil, action: nil)
@@ -378,7 +378,7 @@ extension Viewer: NSApplicationDelegate {}
         natTraversal.target = self
         natTraversal.action = #selector(natChanged)
         natTraversal.state = UserDefaults.standard.bool(forKey: "CCRemoteViewer.natTraversal") ? .on : .off
-        stunField.placeholderString = "STUN 服务器 host:端口"
+        stunField.placeholderString = "留空使用内置服务器"
         stunField.toolTip = Self.natHelp
         stunField.setAccessibilityLabel("STUN 服务器，最多 3 个，用逗号分隔")
         stunField.stringValue = UserDefaults.standard.string(forKey: "CCRemoteViewer.stunServers") ?? ""
@@ -546,15 +546,29 @@ extension Viewer: NSApplicationDelegate {}
 
     // 仅保存本次改动，避免旧窗口覆盖其他窗口刚更新的偏好。
     @objc private func natChanged() {
-        UserDefaults.standard.set(natTraversal.state == .on, forKey: "CCRemoteViewer.natTraversal")
-        stunField.isEnabled = natTraversal.state == .on
-        if natTraversal.state == .on && NatTraversal.servers(stunField.stringValue).isEmpty { window.makeFirstResponder(stunField) }
+        let save = { [weak self] in
+            guard let self else { return }
+            UserDefaults.standard.set(self.natTraversal.state == .on, forKey: "CCRemoteViewer.natTraversal")
+            self.stunField.isEnabled = self.natTraversal.state == .on
+        }
+        guard natTraversal.state == .on, window.attachedSheet == nil else { save(); return }
+        // 开启前明确告知第三方能看到什么，取消则保持关闭。
+        let alert = NSAlert()
+        alert.messageText = "开启跨网 IPv4 打洞（实验）？"
+        alert.informativeText = Self.natHelp
+        alert.addButton(withTitle: "取消").keyEquivalent = "\r"
+        alert.addButton(withTitle: "开启")
+        alert.beginSheetModal(for: window) { [weak self] response in
+            if response != .alertSecondButtonReturn { self?.natTraversal.state = .off }
+            save()
+        }
     }
 
     // 只在用户开启、信令走 Tailscale 且本机看到当前经 DERP 中继时才使用 STUN，避免无谓暴露公网 IP。
     private func stunServers() async -> [String] {
         UserDefaults.standard.set(stunField.stringValue, forKey: "CCRemoteViewer.stunServers")
-        let servers = NatTraversal.servers(stunField.stringValue)
+        let custom = stunField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let servers = custom.isEmpty ? NatTraversal.builtIn : NatTraversal.servers(custom)
         guard natTraversal.state == .on, !servers.isEmpty, let origin = signalingOrigin, origin.scheme == "https",
               let name = origin.host, Tailnet.matches(name) else { return [] }
         let relayed = await Task.detached { Tailnet.status().flatMap { Tailnet.relayed(name, status: $0) } }.value

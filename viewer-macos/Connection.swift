@@ -89,6 +89,10 @@ struct Answer: Decodable { let sessionID, sdp: String }
 
 // 用户填写的 STUN 服务器，形如 host:端口，最多 3 个。不接受 IPv6 和带路径的地址。
 enum NatTraversal {
+    // shortcut: 候选列表待 agy 实测（review/stun-test.md）后定稿，国内外各两个、不同运营方。
+    // 国外为有公开说明的服务；国内为厂商自用服务，可能随时失效，并发查询时失效者会被跳过。
+    static let builtIn = ["stun.cloudflare.com:3478", "stun.l.google.com:19302", "stun.miwifi.com:3478", "stun.qq.com:3478"]
+    static let maxServers = 5
     static func servers(_ raw: String) -> [String] {
         let entries = raw.split(whereSeparator: { $0 == "," || $0.isWhitespace }).compactMap { item -> String? in
             let parts = item.split(separator: ":", omittingEmptySubsequences: false)
@@ -98,7 +102,7 @@ enum NatTraversal {
             return "\(parts[0].lowercased()):\(port)"
         }
         var seen = Set<String>()
-        return Array(entries.filter { seen.insert($0).inserted }.prefix(3))
+        return Array(entries.filter { seen.insert($0).inserted }.prefix(maxServers))
     }
 }
 
