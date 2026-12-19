@@ -27,7 +27,8 @@ final class HostController {
     }
     private var deviceName: String { Host.current().localizedName ?? "Mac" }
     var access: TSAccess?
-    let pairing = PairingStore()
+    // 布局自检也会创建 HostController，不应读写真实配对钥匙串。
+    private(set) lazy var pairing = PairingStore()
     var networkError: String?
     var displayError: String?
     var directConfig: DirectNetworkConfig = SettingsStore.loadDirectNetwork()
