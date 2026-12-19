@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import IOKit
 import ServiceManagement
 
@@ -89,6 +90,7 @@ final class HostController {
 
     func revokePairing(deviceID: String) -> Bool {
         guard pairing.revoke(id: deviceID) else { return false }
+        media.closeSessions(pairingDeviceID: deviceID)
         NotificationCenter.default.post(name: .tailRemotePairingChanged, object: self,
                                         userInfo: ["action": "revoked", "deviceID": deviceID])
         return true
@@ -312,8 +314,10 @@ final class HostController {
         guard let timestamp = req.headers["x-tailremote-device-timestamp"],
               let nonce = req.headers["x-tailremote-device-nonce"],
               let signature = req.headers["x-tailremote-device-signature"],
-              pairing.verify(deviceID: deviceID, timestamp: timestamp, nonce: nonce, method: req.method,
-                             path: req.path, body: req.body, signature: signature) else {
+              pairing.verifyDigest(deviceID: deviceID, timestamp: timestamp, nonce: nonce, method: req.method,
+                                   path: req.path + (req.queryString.isEmpty ? "" : "?" + req.queryString),
+                                   bodyHash: SHA256.hash(data: req.body).map { String(format: "%02x", $0) }.joined(),
+                                   signature: signature, consumeNonce: !req.direct) else {
             throw PlatformError("Trusted device proof is invalid or has been revoked.", status: 401)
         }
     }
@@ -362,14 +366,22 @@ final class HostController {
                   let keyData = Data(base64Encoded: publicKey), keyData.count == 32 else {
                 throw PlatformError("Invalid pairing device identity.", status: 400)
             }
+            let replaced = pendingPairings.filter { $0.value.deviceID == deviceID }.map(\.key)
             pendingPairings = pendingPairings.filter { $0.value.deviceID != deviceID }
+            for oldID in replaced {
+                NotificationCenter.default.post(name: .tailRemotePairingChanged, object: self,
+                                                userInfo: ["action": "replaced", "requestID": oldID])
+            }
             if pendingPairings.count >= 5,
                let oldest = pendingPairings.min(by: { $0.value.expiresAt < $1.value.expiresAt })?.key {
                 pendingPairings.removeValue(forKey: oldest)
             }
             let id = UUID().uuidString
-            let code = DirectNetworkConfig.generateToken()
-            let pending = PendingPairing(id: id, deviceID: deviceID, name: String(name.prefix(80)),
+            let safeName = String(name.unicodeScalars.filter {
+                !CharacterSet.controlCharacters.contains($0) && $0.value != 0x202E
+            }.prefix(80))
+            let code = PairingStore.pairingCode(hostPublicKey: pairing.publicKey, clientPublicKey: publicKey, requestID: id)
+            let pending = PendingPairing(id: id, deviceID: deviceID, name: safeName,
                                          publicKey: publicKey, fingerprint: PairingStore.fingerprint(keyData),
                                          code: code, expiresAt: Date().addingTimeInterval(300))
             pendingPairings[id] = pending
@@ -379,7 +391,7 @@ final class HostController {
                                                        "expiresAt": pending.expiresAt, "code": pending.code])
             return ["requestID": id, "deviceID": pending.deviceID, "name": pending.name,
                     "hostPublicKey": pairing.publicKey, "hostFingerprint": pairing.fingerprint,
-                    "deviceFingerprint": pending.fingerprint, "code": code,
+                    "deviceFingerprint": pending.fingerprint,
                     "expiresAt": ISO8601DateFormatter().string(from: pending.expiresAt)]
         }
         let parts = req.path.split(separator: "/")
@@ -620,11 +632,13 @@ final class HostController {
                 maxCaptureSize: parsed.maxCaptureSize, audio: parsed.audio,
                 hostIPs: hostIPs, viewer: viewer, direct: req.direct,
                 ownerClientIP: Self.normalizeClientIP(req.clientIP),
-                switchDirection: parsed.switchDirection, clientID: parsed.clientID, trace: parsed.trace
+                switchDirection: parsed.switchDirection, clientID: parsed.clientID,
+                pairingDeviceID: req.headers["x-tailremote-device-id"], trace: parsed.trace
             )
-            let fingerprintLine = result.sdp.split(whereSeparator: \.isNewline)
-                .first { $0.hasPrefix("a=fingerprint:") } ?? ""
-            let signatureMessage = Data("\(result.sessionID)\n\(fingerprintLine)".utf8)
+            let offerHash = SHA256.hash(data: Data(parsed.sdp.utf8)).map { String(format: "%02x", $0) }.joined()
+            let answerHash = SHA256.hash(data: Data(result.sdp.utf8)).map { String(format: "%02x", $0) }.joined()
+            let requestNonce = req.headers["x-tailremote-device-nonce"] ?? ""
+            let signatureMessage = Data("cc-offer-answer-v1\n\(result.sessionID)\n\(offerHash)\n\(answerHash)\n\(requestNonce)".utf8)
             return OfferResponse(
                 payload: ["sessionID": result.sessionID, "sdp": result.sdp],
                 hostSignature: pairing.signHostIdentity(signatureMessage)

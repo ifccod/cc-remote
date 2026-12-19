@@ -1,4 +1,5 @@
 import CoreGraphics
+import CryptoKit
 import Darwin
 import Foundation
 import ImageIO
@@ -13,6 +14,7 @@ struct HostRequest: Sendable {
     let clientIP: String?
     let hostHeader: String?
     let query: [String: String]
+    let queryString: String
     let headers: [String: String]
 
     init(
@@ -25,6 +27,7 @@ struct HostRequest: Sendable {
         clientIP: String?,
         hostHeader: String?,
         query: [String: String] = [:],
+        queryString: String = "",
         headers: [String: String] = [:]
     ) {
         self.method = method
@@ -36,6 +39,7 @@ struct HostRequest: Sendable {
         self.clientIP = clientIP
         self.hostHeader = hostHeader
         self.query = query
+        self.queryString = queryString
         self.headers = headers
     }
 }
@@ -88,7 +92,8 @@ actor HostHTTPServer {
     typealias UploadCreator = @Sendable (String, String, String?, String?, Bool, String?) async throws -> (url: URL, handle: FileHandle?, relativePath: String, releaseLease: (@Sendable () -> Void)?)
     typealias DownloadLookup = @Sendable (String) async -> (url: URL, name: String)?
     typealias TailscaleProxyVerifier = @Sendable (_ clientIP: String, _ clientPort: UInt16, _ serverPort: UInt16) -> Bool
-    typealias PairingVerifier = @Sendable (_ headers: [String: String], _ method: String, _ path: String, _ bodyHash: String) async -> Bool
+    enum PairingVerification: Sendable, Equatable { case valid, revoked, invalid }
+    typealias PairingVerifier = @Sendable (_ headers: [String: String], _ method: String, _ path: String, _ bodyHash: String) async -> PairingVerification
 
     private static let directCookieName = "tr_direct"
     private static let authWindowSeconds: TimeInterval = 60
@@ -422,12 +427,31 @@ actor HostHTTPServer {
                                    "x-tailremote-device-nonce", "x-tailremote-device-signature"]
             .allSatisfy { headers[$0]?.isEmpty == false }
         let pairingProofAllowed = !request.path.hasPrefix("/api/files/upload")
-        let emptyHash = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-        let declaredHash = headers["x-tailremote-body-sha256"] ?? emptyHash
-        var pairingValid = false
-        if pairingProofPresent && pairingProofAllowed, let pairingVerifier {
-            pairingValid = await pairingVerifier(headers, request.method, request.path, declaredHash)
+        if pairingProofPresent, let retryAfter = rateLimitRetryAfter(peerIP) {
+            return rateLimitedResponse(retryAfter: retryAfter)
         }
+        var preloadedBody: Data?
+        if pairingProofPresent && pairingProofAllowed && request.method != "GET" && request.method != "HEAD" {
+            let maxBytes = request.path == "/api/clipboard" ? (12 * 1024 * 1024 + 4096) : 512 * 1024
+            do {
+                preloadedBody = try await request.readBodyData(maxBytes: maxBytes)
+            } catch HTTPBodyError.payloadTooLarge {
+                return .error("Request body too large.", status: 413)
+            } catch {
+                return .error("Invalid request body.", status: 400)
+            }
+        } else {
+            preloadedBody = nil
+        }
+        let bodyHash = SHA256.hash(data: preloadedBody ?? Data()).map { String(format: "%02x", $0) }.joined()
+        var pairingResult: PairingVerification = .invalid
+        if pairingProofPresent && pairingProofAllowed, let pairingVerifier {
+            pairingResult = await pairingVerifier(headers, request.method,
+                                                  request.path + (request.rawQuery.isEmpty ? "" : "?" + request.rawQuery),
+                                                  bodyHash)
+        }
+        let pairingValid = pairingResult == .valid
+        let pairingRevoked = pairingResult == .revoked
         var authenticated = pairingValid
         var clearStaleCookie = false
         if pairingProofPresent && !pairingValid {
@@ -437,7 +461,8 @@ actor HostHTTPServer {
             return rateLimitedResponse(retryAfter: retryAfter)
         }
         if pairingProofPresent && !pairingValid {
-            return .error("Trusted device proof is invalid or has been revoked.", status: 401, authRequired: true)
+            return .error(pairingRevoked ? "Trusted device proof has been revoked." : "Trusted device proof is invalid.",
+                          status: 401, code: pairingRevoked ? "pairing_revoked" : "pairing_invalid", authRequired: true)
         }
         if !pairingValid, let cookieValue = extractDirectCookie(request) {
             if let retryAfter = rateLimitRetryAfter(peerIP) {
@@ -459,7 +484,7 @@ actor HostHTTPServer {
             return .error("Authentication required.", status: 401, authRequired: true, extraHeaders: extra)
         }
 
-        let resp = await response(to: request, local: false, direct: true, origin: origin, clientIP: peerIP, hostHeader: host, inlineStatus: authenticated)
+        let resp = await response(to: request, local: false, direct: true, origin: origin, clientIP: peerIP, hostHeader: host, inlineStatus: authenticated, preloadedBody: preloadedBody)
         if pairingProofPresent {
             if resp.status == 401 { recordAuthFailure(peerIP) } else if resp.status < 400 { clearAuthFailures(peerIP) }
             if let retryAfter = rateLimitRetryAfter(peerIP), resp.status == 401 {
@@ -743,7 +768,7 @@ actor HostHTTPServer {
         return inlined.data(using: .utf8)!
     }
 
-    private func response(to request: HTTPRequest, local: Bool, direct: Bool, origin: String, clientIP: String?, hostHeader: String?, inlineStatus: Bool = true) async -> HostResponse {
+    private func response(to request: HTTPRequest, local: Bool, direct: Bool, origin: String, clientIP: String?, hostHeader: String?, inlineStatus: Bool = true, preloadedBody: Data? = nil) async -> HostResponse {
         if request.path == "/api/files/upload" && request.method == "POST" {
             guard originMatches(request.headers["origin"], expected: origin) else {
                 return .error("Open this action from TailRemote.", status: 403)
@@ -761,16 +786,23 @@ actor HostHTTPServer {
             let maxBytes = request.path == "/api/clipboard" ? (12 * 1024 * 1024 + 4096) : (512 * 1024)
             let token = direct ? directConfig.token : nil
             do {
+                let body: Data
+                if let preloadedBody {
+                    body = preloadedBody
+                } else {
+                    body = try await request.readBodyData(maxBytes: maxBytes)
+                }
                 let input = HostRequest(
                     method: request.method,
                     path: request.path,
-                    body: try await request.readBodyData(maxBytes: maxBytes),
+                    body: body,
                     local: local,
                     direct: direct,
                     directToken: token,
                     clientIP: clientIP,
                     hostHeader: hostHeader,
                     query: request.query,
+                    queryString: request.rawQuery,
                     headers: request.headers
                 )
                 return try await handler(input)
