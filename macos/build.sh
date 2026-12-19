@@ -134,7 +134,9 @@ fi
 if [[ -n "${CC_VIEWER_DIR:-}" ]]; then
     mkdir -p "$app/Contents/Frameworks"
     framework="$app/Contents/Frameworks/WebRTC.framework"
-    ditto --arch arm64 "$CC_WEBRTC_SDK/WebRTC.framework" "$framework"
+    ditto "$CC_WEBRTC_SDK/WebRTC.framework" "$framework"
+    # ditto --arch arm64 keeps x86_64 on macOS 27, so thin the fat SDK binary explicitly.
+    lipo -thin arm64 "$CC_WEBRTC_SDK/WebRTC.framework/Versions/A/WebRTC" -output "$framework/Versions/A/WebRTC"
     cp ../LICENSE "$app/Contents/Resources/AGPL-3.0.txt"
     cp ../THIRD_PARTY_LICENSES.md "$app/Contents/Resources/"
     cp "$CC_WEBRTC_SDK/../LICENSE" "$app/Contents/Resources/WebRTC-LICENSE.txt"

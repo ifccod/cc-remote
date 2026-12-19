@@ -78,7 +78,9 @@ cp THIRD_PARTY_LICENSES.md "$contents/Resources/"
 cp "$sdk/../LICENSE" "$contents/Resources/WebRTC-LICENSE.txt"
 swiftc -O -D LANREMOTE_VIEWER "${common[@]}" macos/Sources/TailRemote/{Updater,UpdaterTypes,NonModalAlert,UI/AppLanguage,UI/AppLanguageStrings}.swift viewer-macos/App.swift -Xlinker -rpath -Xlinker '@executable_path/../Frameworks' -o "$contents/MacOS/LanRemoteViewer"
 framework="$contents/Frameworks/WebRTC.framework"
-ditto --arch arm64 "$sdk/WebRTC.framework" "$framework"
+ditto "$sdk/WebRTC.framework" "$framework"
+# ditto --arch arm64 keeps x86_64 on macOS 27, so thin the fat SDK binary explicitly.
+lipo -thin arm64 "$sdk/WebRTC.framework/Versions/A/WebRTC" -output "$framework/Versions/A/WebRTC"
 source macos/signing.sh
 identity=${SIGN_IDENTITY:--}
 codesign --force --timestamp=none --sign "$identity" "$framework"

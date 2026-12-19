@@ -44,6 +44,8 @@ verify_app() {
     codesign --verify --deep --strict -R="identifier \"$id\" and certificate leaf = H\"$pin\"" "$app" ||
         fail "$app 签名不完整或与固定指纹不匹配"
     [[ -f "$app/Contents/Frameworks/WebRTC.framework/WebRTC" ]] || fail "$app 缺少内嵌 WebRTC.framework"
+    [[ $(lipo -archs "$app/Contents/Frameworks/WebRTC.framework/WebRTC") == arm64 ]] ||
+        fail "$app 内嵌 WebRTC 不是单架构 arm64"
 }
 verify_app "$host" com.ifccod.lanremote LanRemote
 verify_app "$viewer" com.ifccod.lanremote.viewer LanRemoteViewer
