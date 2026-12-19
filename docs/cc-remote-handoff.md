@@ -163,3 +163,5 @@ git rev-parse HEAD
 ### 给下一次开发会话的提示词
 
 > 先阅读 `docs/cc-remote-handoff.md` 和 `docs/cc-remote-3.0-plan.md`，检查当前分支和未提交修改，确认包含 `31e08a4`。先跑 `--test-native` 和 `--test` 建立基线，再按 P0-1 排查虚拟屏唤醒后 1× 的问题。先增加可复现的测试，区分系统模式、状态接口和实际串流尺寸。保留现有授权、签名、网络和输入释放行为。未验证的实机结果单独标记，不要覆盖已安装应用或发布正式版本。
+
+**第二台 Mac 基线（2026-12-19，提交 `731530e` 前后）**　Apple Silicon arm64，Xcode `/Applications/Xcode.app`，macOS SDK 27.0，Swift 6.4，CMake 4.4.4，Node 20.19.5，Python 3.10.11，esbuild 0.28.2。`viewer-macos/build.sh --test-native` 通过，Mbed TLS 3.6.4 最小构建通过（上游 `x509_crt.c` 有既有未初始化变量警告）。Claude 的 `370f641` 修复 Swift 6.4 SwiftPM 产物布局后，`bash viewer-macos/build.sh --test` 通过，包含 Bonjour、IPv4、HTTP 信令、手势、H.264/H.265 工厂及两条编解码回环。`SIGN_IDENTITY=- bash viewer-macos/build.sh --unified`、主机 `--check` 和临时签名验证通过。完整 `HostHTTPServerTests` 共 213 项，212 项通过，`UpdaterMenuTests.testMenuUpdateAvailableStartsInstallAndShowsProgress` 因测试期望旧的 release notes 字符串而失败，失败输出含应用重启提示。`node --test tests/*.test.mjs` 共 158 项，156 项通过，`codec-sdp.test.mjs` 因 Node 环境没有 `navigator` 失败，`rtc-stats.test.mjs` 前台 watchdog 断言为 0 而非 1。网页失败与本次主机改动无关，已保留原始输出。完整 XCTest 已在此 Xcode 环境执行，未进行第二台真实 Mac 睡眠唤醒和双机实测。
