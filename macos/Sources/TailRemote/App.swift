@@ -67,6 +67,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationDidResignActive(_ notification: Notification) { viewer.releaseFocus() }
     #endif
     private let host = HostController()
+    private lazy var pairingPrompt = PairingPrompt(host: host)
     private let updater: AppUpdater
     var statusItem: NSStatusItem!
 
@@ -116,6 +117,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Self.installMainMenu(on: NSApp)
+        _ = pairingPrompt
         #if CC_UNIFIED
         updater.hasActiveSessions = { [weak self] in (self?.host.media.sessionCount ?? 0) > 0 || self?.viewer.isConnected == true }
         NotificationCenter.default.addObserver(self, selector: #selector(openConnection(_:)), name: Notification.Name("CCRemoteConnect"), object: nil)
@@ -446,6 +448,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         menu.addItem(.separator())
         menu.addItem(withTitle: AppLanguage.t("menu.open"), action: #selector(openMainWindow), keyEquivalent: ",").target = self
+        menu.addItem(pairingPrompt.menuItem())
         if host.networkError != nil {
             menu.addItem(withTitle: AppLanguage.t("menu.connectTailscale"), action: #selector(connectAgain), keyEquivalent: "").target = self
         }
