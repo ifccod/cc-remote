@@ -56,6 +56,8 @@ SWIFT
 
 **验收**　连续三次睡眠唤醒后，虚拟屏数量仍为一，逻辑和像素比例符合用户选择，实体屏位置和模式不变。手动选 1×、删除虚拟屏、调整虚拟屏期间收到重复通知，均不应被旧设置覆盖。未能实现目标模式时界面应给出真实错误或降级提示。
 
+**本地完成记录（提交 `731530e`）**　Xcode 27.0 / Swift 6.4 / arm64。新增活动虚拟屏 1× 降级回归测试，恢复逻辑只在实际逻辑和像素尺寸不匹配时有限次重试，并在 `/api/status` 显示 `requestedScale`、`actualScale`、`modeStatus`、`modeError`。`PlatformDisplaysTests` 10 项通过，`viewer-macos/build.sh --test` 与一体版临时签名构建通过。真实睡眠唤醒、实体屏不变和第二台 Mac 验收待实机。
+
 ## P0-2 · 双机发现与沉浸式输入
 
 两台 Mac 都用一体版进行 Bonjour 测试。仅开独立 Viewer 或旧主机无法验证新版服务发布。先在可信 Wi-Fi 中开启被控端的直连，在控制端打开附近设备，分别测关闭直连、改变端口、设备休眠、重连和拒绝本地网络权限。`_ccremote._tcp.` 仅发布临时别名，不广播口令。点选设备只预填经复核的同网段地址，仍需认证。
@@ -74,6 +76,8 @@ SWIFT
 四指捏合启动台、双指旋转和压力触控尚未实现。先确认通过公开接口能否可靠收到对应事件，再决定支持范围。系统截获的手势保留显式菜单替代。
 
 ## P1-1 与 P1-4 · 用数据判断流畅度
+
+**本地完成记录（提交 `731530e`）**　主机会话摘要和 `/api/sessions/<id>/stats` 增加 `captureFPS`、`requestedFPS`、`encodedFPS`、`streamWidth`、`streamHeight`、`captureWidth`、`captureHeight`、`encoderImplementation` 等字段，保留旧字段兼容。真实双机吞吐、RTT、丢包和输入到显示延迟仍待实测。
 
 - 从 `viewer-macos/Connection.swift` 的当前 PeerConnection 读取统计。在 `viewer-macos/App.swift` 现有每秒刷新处展示选中候选对、RTT、接收码率、丢包和解码 fps。由相邻采样的字节差除以真实时间差计算码率，重连时清零。统计不可用时显示未知。
 - 分开显示信令入口和已证实的媒体路径。`.ts.net` 只说明信令地址，无法据此判断 Tailscale 底层走直连还是中继。不能确认时不显示“公网直连”。默认不显示或记录真实候选 IP、设备域名和会话 ID。
