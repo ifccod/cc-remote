@@ -44,6 +44,9 @@ final class HostController {
         let name: String
         let publicKey: String
         let fingerprint: String
+        let commitment: String
+        let hostNonce: Data
+        var revealed: Bool
         let code: String
         let expiresAt: Date
     }
@@ -70,6 +73,9 @@ final class HostController {
         prunePendingPairings()
         guard let pending = pendingPairings[requestID] else {
             throw PlatformError("Pairing request expired.", status: 404)
+        }
+        guard pending.revealed else {
+            throw PlatformError("Pairing request has not completed its commitment reveal.", status: 403)
         }
         if let code, code != pending.code { throw PlatformError("Pairing confirmation code does not match.", status: 403) }
         let device = PairingDevice(id: pending.deviceID, name: pending.name, publicKey: pending.publicKey,
@@ -363,7 +369,9 @@ final class HostController {
                   deviceID.range(of: "^[A-Za-z0-9_-]{8,128}$", options: .regularExpression) != nil,
                   let name = try JSONObject.optString(body, "name"), !name.isEmpty,
                   let publicKey = try JSONObject.optString(body, "publicKey"),
-                  let keyData = Data(base64Encoded: publicKey), keyData.count == 32 else {
+                  let keyData = Data(base64Encoded: publicKey), keyData.count == 32,
+                  let commitment = try JSONObject.optString(body, "commitment"),
+                  commitment.range(of: "^[0-9a-fA-F]{64}$", options: .regularExpression) != nil else {
                 throw PlatformError("Invalid pairing device identity.", status: 400)
             }
             let replaced = pendingPairings.filter { $0.value.deviceID == deviceID }.map(\.key)
@@ -380,23 +388,50 @@ final class HostController {
             let safeName = String(name.unicodeScalars.filter {
                 !CharacterSet.controlCharacters.contains($0) && $0.value != 0x202E
             }.prefix(80))
-            let code = PairingStore.pairingCode(hostPublicKey: pairing.publicKey, clientPublicKey: publicKey, requestID: id)
+            let hostNonce = Data((0..<32).map { _ in UInt8.random(in: 0...255) })
             let pending = PendingPairing(id: id, deviceID: deviceID, name: safeName,
                                          publicKey: publicKey, fingerprint: PairingStore.fingerprint(keyData),
-                                         code: code, expiresAt: Date().addingTimeInterval(300))
+                                         commitment: commitment.lowercased(), hostNonce: hostNonce,
+                                         revealed: false, code: "", expiresAt: Date().addingTimeInterval(300))
             pendingPairings[id] = pending
-            NotificationCenter.default.post(name: .tailRemotePairingPending, object: self,
-                                            userInfo: ["requestID": id, "deviceID": pending.deviceID,
-                                                       "name": pending.name, "fingerprint": pending.fingerprint,
-                                                       "expiresAt": pending.expiresAt, "code": pending.code])
             return ["requestID": id, "deviceID": pending.deviceID, "name": pending.name,
                     "hostPublicKey": pairing.publicKey, "hostFingerprint": pairing.fingerprint,
                     "deviceFingerprint": pending.fingerprint,
+                    "hostNonce": pending.hostNonce.base64EncodedString(),
                     "expiresAt": ISO8601DateFormatter().string(from: pending.expiresAt)]
         }
         let parts = req.path.split(separator: "/")
         guard parts.count == 4 else { throw PlatformError("Unknown pairing endpoint.", status: 404) }
         let requestID = String(parts[2])
+        if req.method == "POST" && parts[3] == "reveal" {
+            let body = try JSONObject.decode(req.body)
+            guard let nonceString = try JSONObject.optString(body, "nonce"),
+                  let clientNonce = Data(base64Encoded: nonceString), clientNonce.count == 32,
+                  let pending = pendingPairings[requestID] else {
+                throw PlatformError("Pairing request expired.", status: 404)
+            }
+            let expected = PairingStore.pairingCommitment(clientPublicKey: pending.publicKey, clientNonce: clientNonce)
+            guard expected.caseInsensitiveCompare(pending.commitment) == .orderedSame else {
+                pendingPairings.removeValue(forKey: requestID)
+                NotificationCenter.default.post(name: .tailRemotePairingChanged, object: self,
+                                                userInfo: ["action": "rejected", "requestID": requestID])
+                throw PlatformError("Pairing commitment does not match.", status: 403)
+            }
+            let code = PairingStore.pairingCodeV2(hostPublicKey: pairing.publicKey,
+                                                 clientPublicKey: pending.publicKey,
+                                                 hostNonce: pending.hostNonce,
+                                                 clientNonce: clientNonce)
+            let revealed = PendingPairing(id: pending.id, deviceID: pending.deviceID, name: pending.name,
+                                          publicKey: pending.publicKey, fingerprint: pending.fingerprint,
+                                          commitment: pending.commitment, hostNonce: pending.hostNonce,
+                                          revealed: true, code: code, expiresAt: pending.expiresAt)
+            pendingPairings[requestID] = revealed
+            NotificationCenter.default.post(name: .tailRemotePairingPending, object: self,
+                                            userInfo: ["requestID": requestID, "deviceID": revealed.deviceID,
+                                                       "name": revealed.name, "fingerprint": revealed.fingerprint,
+                                                       "expiresAt": revealed.expiresAt, "code": revealed.code])
+            return ["requestID": requestID, "revealed": true]
+        }
         if req.method == "POST" && parts[3] == "confirm" {
             guard req.local else { throw PlatformError("Pairing confirmation must be done on the host.", status: 403) }
             let body = try JSONObject.decode(req.body)
@@ -858,7 +893,7 @@ final class HostController {
                 response = buildStatusPayload(req, sessions: sessions)
             case ("GET", "/api/pairing"), ("POST", "/api/pairing/request"):
                 response = try handlePairing(req)
-            case ("POST", let p) where p.hasPrefix("/api/pairing/") && p.hasSuffix("/confirm"):
+            case ("POST", let p) where p.hasPrefix("/api/pairing/") && (p.hasSuffix("/confirm") || p.hasSuffix("/reveal")):
                 response = try handlePairing(req)
             case ("DELETE", let p) where p.hasPrefix("/api/pairing/") && p.hasSuffix("/revoke"):
                 response = try handlePairing(req)
