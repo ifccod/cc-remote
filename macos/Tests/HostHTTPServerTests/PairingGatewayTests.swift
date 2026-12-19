@@ -106,7 +106,7 @@ final class PairingGatewayTests: XCTestCase {
         XCTAssertEqual(tamperedQuery.status, 401)
 
         XCTAssertTrue(host.revokePairing(deviceID: deviceID))
-        let revokedResponse = try await Self.requestAsync(path, port: directPort, headers: headers)
+        let revokedResponse = try await Self.requestAsync(path, port: directPort, headers: headers, sourceHost: "127.0.0.2")
         XCTAssertEqual(revokedResponse.status, 401)
         XCTAssertEqual(revokedResponse.json["code"] as? String, "pairing_revoked")
 
@@ -149,8 +149,8 @@ final class PairingGatewayTests: XCTestCase {
     }
 
     private static func request(_ path: String, method: String = "GET", port: UInt16,
-                                headers: [String: String] = [:], body: Data = Data()) throws -> WireResponse {
-        let client = try TCPClient(port: port)
+                                headers: [String: String] = [:], body: Data = Data(), sourceHost: String? = nil) throws -> WireResponse {
+        let client = try TCPClient(port: port, localHost: sourceHost)
         var fields = headers
         fields["Host"] = "127.0.0.1:\(port)"
         fields["Connection"] = "close"
@@ -161,8 +161,8 @@ final class PairingGatewayTests: XCTestCase {
     }
 
     private static func requestAsync(_ path: String, method: String = "GET", port: UInt16,
-                                     headers: [String: String] = [:], body: Data = Data()) async throws -> WireResponse {
-        try await Task.detached { try request(path, method: method, port: port, headers: headers, body: body) }.value
+                                     headers: [String: String] = [:], body: Data = Data(), sourceHost: String? = nil) async throws -> WireResponse {
+        try await Task.detached { try request(path, method: method, port: port, headers: headers, body: body, sourceHost: sourceHost) }.value
     }
 }
 
