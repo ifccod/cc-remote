@@ -5,6 +5,20 @@ import XCTest
 
 final class PairingTests: XCTestCase {
     @MainActor
+    func testHostIdentitySignatureBindsSessionAndFingerprintLine() throws {
+        let host = HostController(displays: PlatformDisplays(settingsURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)))
+        let sessionID = UUID().uuidString
+        let fingerprint = "a=fingerprint:sha-256 AA:BB:CC"
+        let message = Data("\(sessionID)\n\(fingerprint)".utf8)
+        let signatureString = try XCTUnwrap(host.pairing.signHostIdentity(message))
+        let signature = try XCTUnwrap(Data(base64Encoded: signatureString))
+        let keyData = try XCTUnwrap(Data(base64Encoded: host.pairing.publicKey))
+        let key = try Curve25519.Signing.PublicKey(rawRepresentation: keyData)
+        XCTAssertTrue(key.isValidSignature(signature, for: message))
+        XCTAssertFalse(key.isValidSignature(signature, for: Data("\(sessionID)\na=fingerprint:sha-256 CHANGED".utf8)))
+    }
+
+    @MainActor
     func testPairingConfirmationStoresKeyAndRevocationRejectsProof() async throws {
         let host = HostController(displays: PlatformDisplays(settingsURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)))
         let key = Curve25519.Signing.PrivateKey()

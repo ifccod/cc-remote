@@ -48,6 +48,11 @@ final class PairingStore {
     var fingerprint: String { Self.fingerprint(Data(base64Encoded: publicKey) ?? Data()) }
     var devices: [PairingDevice] { state.devices }
 
+    func signHostIdentity(_ message: Data) -> String? {
+        guard let key = privateKey, let signature = try? key.signature(for: message) else { return nil }
+        return signature.base64EncodedString()
+    }
+
     func add(_ device: PairingDevice) {
         state.devices.removeAll { $0.id == device.id }
         state.devices.append(device)
@@ -65,6 +70,13 @@ final class PairingStore {
     func device(id: String) -> PairingDevice? { state.devices.first { $0.id == id } }
 
     func verify(deviceID: String, timestamp: String, nonce: String, method: String, path: String, body: Data, signature: String) -> Bool {
+        let bodyHash = SHA256.hash(data: body).map { String(format: "%02x", $0) }.joined()
+        return verifyDigest(deviceID: deviceID, timestamp: timestamp, nonce: nonce, method: method,
+                            path: path, bodyHash: bodyHash, signature: signature)
+    }
+
+    func verifyDigest(deviceID: String, timestamp: String, nonce: String, method: String,
+                      path: String, bodyHash: String, signature: String, consumeNonce: Bool = true) -> Bool {
         let now = Date()
         recentNonces = recentNonces.filter { now.timeIntervalSince($0.value) <= 60 }
         guard nonce.range(of: "^[A-Za-z0-9_-]{16,128}$", options: .regularExpression) != nil,
@@ -73,11 +85,10 @@ final class PairingStore {
               let key = try? Curve25519.Signing.PublicKey(rawRepresentation: keyData),
               let sig = Data(base64Encoded: signature) else { return false }
         let nonceKey = deviceID + ":" + nonce
-        guard recentNonces[nonceKey] == nil else { return false }
-        let bodyHash = SHA256.hash(data: body).map { String(format: "%02x", $0) }.joined()
+        guard !consumeNonce || recentNonces[nonceKey] == nil else { return false }
         let message = Data("\(timestamp)\n\(nonce)\n\(method.uppercased())\n\(path)\n\(bodyHash)".utf8)
         guard key.isValidSignature(sig, for: message) else { return false }
-        recentNonces[nonceKey] = now
+        if consumeNonce { recentNonces[nonceKey] = now }
         return true
     }
 

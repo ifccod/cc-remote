@@ -46,6 +46,10 @@ final class HostController {
         let code: String
         let expiresAt: Date
     }
+    private struct OfferResponse {
+        let payload: [String: Any]
+        let hostSignature: String?
+    }
     private var pendingPairings: [String: PendingPairing] = [:]
     var displayRestoreDelay: Duration = .seconds(3)
     /// Main-actor-only local pairing controls used by the host UI.
@@ -618,7 +622,13 @@ final class HostController {
                 ownerClientIP: Self.normalizeClientIP(req.clientIP),
                 switchDirection: parsed.switchDirection, clientID: parsed.clientID, trace: parsed.trace
             )
-            return ["sessionID": result.sessionID, "sdp": result.sdp]
+            let fingerprintLine = result.sdp.split(whereSeparator: \.isNewline)
+                .first { $0.hasPrefix("a=fingerprint:") } ?? ""
+            let signatureMessage = Data("\(result.sessionID)\n\(fingerprintLine)".utf8)
+            return OfferResponse(
+                payload: ["sessionID": result.sessionID, "sdp": result.sdp],
+                hostSignature: pairing.signHostIdentity(signatureMessage)
+            )
         } catch {
             media.lastSessionError = error.localizedDescription
             throw error
@@ -881,6 +891,11 @@ final class HostController {
                 response = try await handleDisplayModePost(req)
             default:
                 throw PlatformError("Unknown endpoint.", status: 404)
+            }
+            if let offer = response as? OfferResponse {
+                var headers: [String: String] = [:]
+                if let signature = offer.hostSignature { headers["X-TailRemote-Host-Signature"] = signature }
+                return try .json(offer.payload, extraHeaders: headers)
             }
             return try .json(response)
         } catch is ReverseControlActive {
