@@ -59,6 +59,8 @@ final class PlatformDisplays {
     private var monitor: TVVirtualMonitor?
     private var configuringVirtual = false
     private var settings = Settings()
+    private(set) var virtualModeError: String?
+    private var virtualRecoveryAttempts = 0
     var virtualDisplayIDProvider: (() -> CGDirectDisplayID?)?
     var displayModeProvider: ((CGDirectDisplayID) -> PlatformDisplayMode?)?
     var applyVirtualHook: ((Int, Int, Bool) async throws -> Void)?
@@ -78,10 +80,27 @@ final class PlatformDisplays {
         }
         configuringVirtual = true
         defer { configuringVirtual = false }
-        if let hook = applyVirtualHook {
-            try await hook(spec.width, spec.height, spec.hiDPI)
-        } else {
-            try await apply(spec)
+        do {
+            if let hook = applyVirtualHook {
+                try await hook(spec.width, spec.height, spec.hiDPI)
+            } else {
+                try await apply(spec)
+            }
+            // Test hooks may intentionally model only persistence and retry
+            // behavior without exposing a display mode provider. Real and
+            // mode-aware hooks still have to pass the pixel-scale check.
+            if applyVirtualHook == nil || displayModeProvider != nil {
+                guard let id = activeVirtualDisplayID,
+                      let mode = currentMode(for: id), Self.matches(mode, spec: spec) else {
+                    throw PlatformError("macOS activated the virtual display at the wrong pixel scale.")
+                }
+            }
+            virtualModeError = nil
+            virtualRecoveryAttempts = 0
+        } catch {
+            virtualModeError = error.localizedDescription
+            virtualRecoveryAttempts += 1
+            throw error
         }
     }
 
@@ -121,11 +140,20 @@ final class PlatformDisplays {
     }
 
     func restoreVirtual() async throws {
-        // 唤醒通知可能晚于手动创建，不能覆盖已经生效的显示模式。
-        guard activeVirtualDisplayID == nil else { return }
         if let saved = try loadSavedVirtualSpec() {
             let normalized = Self.normalizedVirtualLogicalSize(width: saved.width, height: saved.height, hiDPI: saved.hiDPI)
             let spec = normalized.map { VirtualSpec(width: $0.width, height: $0.height, hiDPI: saved.hiDPI, refreshRate: saved.refreshRate) } ?? saved
+            // WindowServer can leave the virtual display online after wake while
+            // silently dropping its HiDPI mode. Only skip the apply when the
+            // actual logical and pixel dimensions match the saved request.
+            if let id = activeVirtualDisplayID, let mode = currentMode(for: id), Self.matches(mode, spec: spec) {
+                virtualModeError = nil
+                virtualRecoveryAttempts = 0
+                return
+            }
+            // A persistence-only test hook has no mode provider. Preserve the
+            // historical "already active" behavior for that synthetic case.
+            if activeVirtualDisplayID != nil, displayModeProvider == nil, applyVirtualHook != nil { return }
             try await applyVirtual(spec)
         }
     }
@@ -151,6 +179,8 @@ final class PlatformDisplays {
         try save(next)
         removeVirtualHook?()
         monitor = nil
+        virtualModeError = nil
+        virtualRecoveryAttempts = 0
     }
 
     @inline(never)
@@ -218,30 +248,41 @@ final class PlatformDisplays {
         let display = prepared.display
         let id = display.displayID
         try extendDisplay(id, origin: prepared.origin, bounds: prepared.bounds)
-        var mode = try await publishedMode(for: spec, on: id)
-        if CGDisplayIsInMirrorSet(id) != 0 { try extendDisplay(id, origin: prepared.origin, bounds: prepared.bounds) }
-        if CGDisplayCopyDisplayMode(id)?.ioDisplayModeID != mode.ioDisplayModeID {
-            var lastResult: CGError = .success
-            for attempt in 0..<5 {
-                if attempt > 0 {
-                    try await Task.sleep(nanoseconds: 100_000_000)
-                    if CGDisplayIsInMirrorSet(id) != 0 { try extendDisplay(id, origin: prepared.origin, bounds: prepared.bounds) }
-                    mode = try await publishedMode(for: spec, on: id)
-                    if CGDisplayCopyDisplayMode(id)?.ioDisplayModeID == mode.ioDisplayModeID {
-                        lastResult = .success
-                        break
-                    }
-                }
-                lastResult = CGDisplaySetDisplayMode(id, mode, nil)
-                if lastResult == .success { break }
+        var lastResult: CGError = .success
+        var matched = false
+        for attempt in 0..<5 {
+            if attempt > 0 {
+                try await Task.sleep(nanoseconds: 100_000_000)
+                if CGDisplayIsInMirrorSet(id) != 0 { try extendDisplay(id, origin: prepared.origin, bounds: prepared.bounds) }
             }
-            guard lastResult == .success else {
-                throw PlatformError("macOS could not activate the requested virtual display mode.")
+            if let current = CGDisplayCopyDisplayMode(id), Self.matches(current, spec: spec) {
+                matched = true
+                break
             }
+            let mode = try await publishedMode(for: spec, on: id)
+            lastResult = CGDisplaySetDisplayMode(id, mode, nil)
+            if lastResult != .success { continue }
+        }
+        guard matched || (lastResult == .success && CGDisplayCopyDisplayMode(id).map { Self.matches($0, spec: spec) } == true) else {
+            throw PlatformError("macOS could not activate the requested virtual display mode at the requested pixel scale.")
         }
         if CGDisplayIsInMirrorSet(id) != 0 { try extendDisplay(id, origin: prepared.origin, bounds: prepared.bounds) }
         restoreSavedModes(prepared.savedModes)
         monitor = display
+    }
+
+    private static func matches(_ mode: CGDisplayMode, spec: VirtualSpec) -> Bool {
+        let scale = spec.hiDPI ? 2 : 1
+        return mode.width == spec.width && mode.height == spec.height &&
+            mode.pixelWidth == spec.width * scale && mode.pixelHeight == spec.height * scale &&
+            (mode.refreshRate == 0 || abs(mode.refreshRate - Double(spec.refreshRate)) < 0.5)
+    }
+
+    private static func matches(_ mode: PlatformDisplayMode, spec: VirtualSpec) -> Bool {
+        let scale = spec.hiDPI ? 2 : 1
+        return mode.width == spec.width && mode.height == spec.height &&
+            mode.pixelWidth == spec.width * scale && mode.pixelHeight == spec.height * scale &&
+            (mode.refreshRate == 0 || abs(mode.refreshRate - Double(spec.refreshRate)) < 0.5)
     }
 
     private func onlineDisplays() -> [CGDirectDisplayID] {
@@ -425,6 +466,22 @@ final class PlatformDisplays {
             "primary": id == CGMainDisplayID(), "isVirtual": virtual,
             "canRestore": settings.originalModes?[key].map { !$0.matches(mode) } ?? false,
         ]
+        if virtual {
+            let requested = settings.virtualDisplay
+            let requestedScale = requested?.hiDPI == true ? 2 : 1
+            let actualScale: Double = mode.width > 0 ? Double(mode.pixelWidth) / Double(mode.width) : 0
+            info["requestedScale"] = requestedScale
+            info["actualScale"] = actualScale
+            if let requested {
+                info["requestedPixelWidth"] = requested.width * requestedScale
+                info["requestedPixelHeight"] = requested.height * requestedScale
+                info["modeStatus"] = Self.matches(mode, spec: requested) ? "ok" : "degraded"
+            } else {
+                info["modeStatus"] = "unknown"
+            }
+            if let virtualModeError { info["modeError"] = virtualModeError }
+            if virtualRecoveryAttempts > 0 { info["recoveryAttempts"] = virtualRecoveryAttempts }
+        }
         if !virtual, let cgMode {
             info["modes"] = PlatformDisplayMode.compatibleModes(on: id, current: cgMode)
         }

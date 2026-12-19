@@ -247,7 +247,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // 屏幕休眠时 WindowServer 可能暂时拒绝创建虚拟屏。仅在启动恢复失败后重试。
     @objc private func screensAwake(_ notification: Notification) {
-        guard host.displayError != nil else { return }
+        // A wake can leave an existing virtual display online at 1× without
+        // returning an activation error. restoreVirtual compares the actual
+        // pixel dimensions and performs a bounded repair when needed.
         restoreVirtualDisplay()
     }
 

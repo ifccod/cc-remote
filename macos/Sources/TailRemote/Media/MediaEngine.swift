@@ -157,17 +157,22 @@ final class MediaEngine {
         for (id, session) in Array(sessions).insertionSorted(by: { $0.key < $1.key }) {
             let snap = await session.transport.snapshot()
             guard sessions[id] === session else { continue }
+            let capture = session.capture.metrics()
             var summary: [String: Any] = [
                 "id": id,
                 "direct": session.direct,
                 "connectionState": snap.connectionState,
-                "iceState": snap.iceState
+                "iceState": snap.iceState,
+                "captureFPS": capture.captureFPS,
+                "requestedFPS": capture.requestedFPS,
+                "captureWidth": capture.width,
+                "captureHeight": capture.height
             ]
-            if let encoder = snap.encoder { summary["encoder"] = encoder }
-            if let width = snap.width { summary["width"] = width }
-            if let height = snap.height { summary["height"] = height }
+            if let encoder = snap.encoder { summary["encoder"] = encoder; summary["encoderImplementation"] = encoder }
+            if let width = snap.width { summary["width"] = width; summary["streamWidth"] = width }
+            if let height = snap.height { summary["height"] = height; summary["streamHeight"] = height }
             if let framesEncoded = snap.framesEncoded { summary["framesEncoded"] = framesEncoded }
-            if let fps = snap.fps { summary["fps"] = fps }
+            if let fps = snap.fps { summary["fps"] = fps; summary["encodedFPS"] = fps }
             if !session.direct, let viewerID = session.viewer?.ID,
                let path = TSAccess.connectionPath(for: viewerID, fallback: session.viewer?.networkPath) {
                 summary["networkPath"] = path
@@ -358,6 +363,14 @@ final class MediaEngine {
         #endif
         var result = await session.transport.stats(includeExtended: includeExtended)
         guard sessions[sessionID] === session else { return nil }
+        let capture = session.capture.metrics()
+        result["captureFPS"] = capture.captureFPS
+        result["requestedFPS"] = capture.requestedFPS
+        result["captureWidth"] = capture.width
+        result["captureHeight"] = capture.height
+        if let encoded = result["framesPerSecond"] { result["encodedFPS"] = encoded }
+        if let width = result["frameWidth"] { result["streamWidth"] = width }
+        if let height = result["frameHeight"] { result["streamHeight"] = height }
         if !session.direct, let viewerID = session.viewer?.ID,
            let path = TSAccess.connectionPath(for: viewerID, fallback: session.viewer?.networkPath) {
             result["networkPath"] = path
