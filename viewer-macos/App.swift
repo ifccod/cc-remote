@@ -903,6 +903,7 @@ extension Viewer: NSApplicationDelegate {}
         let preferred = [hevc ? "H265" : "H264", "H265", "H264"][codecChoice]
         let peer = Receiver()
         receiver = peer
+        desktop.input.inputFeatures = api.inputFeatures
         desktop.input.send = { [weak peer] data, hover in peer?.send(data, hover: hover) }
         peer.onFrame = { [weak self] image in self?.desktop.show(image) }
         peer.onFailure = { [weak self] error in self?.failed(error) }
