@@ -180,7 +180,7 @@ extension Viewer: NSApplicationDelegate {}
     private let state = NSTextField(labelWithString: "本机控制")
     private let stats = NSTextField(labelWithString: "等待首帧…")
     private lazy var connect = NSButton(title: "读取显示器", target: self, action: #selector(begin))
-    private weak var fitButton: NSButton?
+    private weak var fitButton: NSButton?, muteButton: NSButton?
 
     private static let toolbarItems: [(String, String, Selector)] = [
         ("cursorarrow.rays", "释放键鼠（⌃⌥Esc）", #selector(releaseKeys)),
@@ -189,6 +189,7 @@ extension Viewer: NSApplicationDelegate {}
         ("slider.horizontal.3", "连接设置", #selector(settings)),
         ("arrow.clockwise", "刷新画面", #selector(refresh)),
         ("plus.rectangle.on.rectangle", "新建标签页", #selector(addTab)),
+        ("speaker.wave.2.fill", "静音主机声音", #selector(toggleMute(_:))),
         ("crop", "裁剪铺满", #selector(toggleFit(_:))),
         ("arrow.up.left.and.arrow.down.right", "全屏", #selector(fullScreen)),
         ("xmark.circle.fill", "断开连接", #selector(disconnect)),
@@ -290,6 +291,7 @@ extension Viewer: NSApplicationDelegate {}
         precondition(menu.items.map(\.title) == RemoteAction.allCases.map(\.rawValue) && menu.items.allSatisfy { $0.target === viewer }, "桌面操作菜单不完整")
         precondition(viewer.bar.arrangedSubviews.contains { ($0 as? NSButton)?.action == #selector(desktopActions(_:)) }, "浮条缺少桌面操作")
         precondition(viewer.bar.arrangedSubviews.contains { ($0 as? NSButton)?.action == #selector(showStats(_:)) }, "浮条缺少性能与网络")
+        precondition(viewer.muteButton?.action == #selector(toggleMute(_:)), "浮条缺少静音按钮")
         viewer.address.stringValue = ""
         viewer.updateEntry()
         viewer.form.isHidden = true
@@ -435,6 +437,7 @@ extension Viewer: NSApplicationDelegate {}
             let button = Self.toolbarButton(symbol, help: help, target: self, action: action)
             if action == #selector(disconnect) { button.contentTintColor = .systemRed }
             if action == #selector(toggleFit(_:)) { fitButton = button }
+            if action == #selector(toggleMute(_:)) { muteButton = button }
             if action == #selector(addTab) || action == #selector(disconnect) {
                 let gap = NSBox()
                 gap.boxType = .separator
@@ -630,6 +633,24 @@ extension Viewer: NSApplicationDelegate {}
 
     @objc private func releaseKeys() { desktop.releaseControl(pause: true) }
     @objc private func fullScreen() { window.toggleFullScreen(nil) }
+    @objc private func toggleMute(_ sender: Any?) {
+        guard let receiver else { return }
+        receiver.muted.toggle()
+        updateMuteButton()
+    }
+
+    private func updateMuteButton() {
+        guard let button = muteButton else { return }
+        let muted = receiver?.muted == true
+        let help = muted ? "取消静音" : "静音主机声音"
+        button.image = NSImage(systemSymbolName: muted ? "speaker.slash.fill" : "speaker.wave.2.fill", accessibilityDescription: help)?
+            .withSymbolConfiguration(.init(pointSize: 13, weight: .medium))
+        button.toolTip = help
+        button.setAccessibilityLabel(help)
+        // 本次连接未请求声音时不显示，避免点了没反应。
+        button.isHidden = sound.state != .on
+    }
+
     @objc private func toggleFit(_ sender: Any?) {
         desktop.fill.toggle()
         guard let button = fitButton else { return }
@@ -887,6 +908,7 @@ extension Viewer: NSApplicationDelegate {}
         stats.stringValue = actual
         streamCodec = actual
         link = nil
+        updateMuteButton()
         clipboard = api.map { ClipboardSync(api: $0) }
         desktop.controlChanged = { [weak self] on in
             guard let self, self.clipboardBox.state == .on, let clipboard = self.clipboard else { return }
