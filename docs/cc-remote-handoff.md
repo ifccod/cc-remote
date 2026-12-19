@@ -112,7 +112,11 @@ SIGN_IDENTITY=- bash viewer-macos/build.sh
 
 ## 5. 改完怎么验证
 
-**交接基线检查记录**　从 Git 暂存区单独导出源码，用校验过的 Mbed TLS 和 WebRTC 缓存归档重新构建。在 Apple Silicon、Swift 5.10、Node 22.23.2、Python 3.13.9、CMake 4.4.4、esbuild 0.28.2 上，临时签名的一体版和独立 Viewer 均构建通过。轻量视频测试、三条视频回环、158 项网页测试、19 个 JS 文件的打包检查、5 项发布约定测试、4 项 IPv4 C 测试和 3 项默认配置 C 测试均通过。此环境仅有 Command Line Tools，未运行完整 XCTest，也未在第二台 Mac 上验证从零下载依赖。
+**交接基线检查记录（2026-12-19，当前 `feature/stream-scale`）**　`bash viewer-macos/build.sh --test` 通过，包含 Bonjour、IPv4、HTTP 信令、输入模拟、H.264/H.265 工厂和三路本机回环。`TAILREMOTE_SKIP_WEBRTC=1 swift test --package-path macos --disable-automatic-resolution` 全量 220/220 通过。测试中的 HostController、HostHTTPServer、AppDelegate 和 AppUpdater 用例统一继承 `SettingsIsolatedTestCase`，每个用例设置带 UUID 的临时 `TAILREMOTE_SETTINGS_PATH`，结束时恢复环境并删除目录。全量测试前后均执行 `ls ~/Library/Application\ Support/LanRemote`，目录均不存在，确认没有创建或修改用户真实配置。
+
+`~/.nvm/versions/node/v22.22.0/bin/node --test tests/*.test.mjs` 为 158/158，通过。`python3 -IB scripts/minify-web.py --check web` 验证 19 个 JS 文件，通过。`python3 -I tests/macos/test_release_contract.py` 5 项通过。IPv4 sanitizer CMake 构建和 `ctest` 4/4 通过，默认双栈构建和 `ctest` 4/4 通过。`a8273e0` 独立 worktree 复现了 UpdaterMenu 旧断言失败，原因是更新器已经在 release notes 后追加重启/断开提示，当前测试已按实际安全提示更新，完整套件不再失败。
+
+未在第二台 Mac 上验证真实睡眠唤醒、Tailscale 双机链路、系统截获手势和从零下载依赖。测试输出中的 `sandbox_extension_consume`、端口占用日志和 Swift Sendable 警告均未造成测试失败。
 
 ```sh
 node --test tests/*.test.mjs
