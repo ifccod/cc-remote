@@ -110,23 +110,6 @@ void tailrtc_set_prefer_h265_main10(tailrtc_t *rtc, int enabled);
  */
 void tailrtc_set_tailscale_only(tailrtc_t *rtc, int enabled);
 
-/* Allows the Tailscale-only session to accept only explicitly negotiated IPv4
- * server-reflexive candidates in addition to Tailscale candidates. This is
- * enabled only after the authenticated offer has opted into NAT traversal. */
-void tailrtc_set_ipv4_punching_enabled(tailrtc_t *rtc, int enabled);
-
-/* Probe up to three user-supplied IPv4 STUN servers on the media socket. The
- * socket stays bound to the returned port, so the mapped candidate and media
- * traffic share the same NAT mapping. Returns 0 with a candidate, or a
- * negative value when no valid response was received. */
-int tailrtc_probe_stun(tailrtc_t *rtc,
-                       const char *const *servers,
-                       size_t server_count,
-                       int timeout_ms,
-                       char *out_ip,
-                       size_t out_ip_cap,
-                       uint16_t *out_port);
-
 /*
  * Updates BWE bitrate bounds (thread-safe). Pass 0 for min_bps to keep default (300 kbps).
  */

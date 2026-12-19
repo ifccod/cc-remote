@@ -134,8 +134,15 @@ private enum ViewerPairingKeychain {
         return ViewerPairingRecord(deviceID: UUID().uuidString, hostFingerprint: hostFingerprint, hostPublicKey: nil, trusted: false, privateKey: key.rawRepresentation.base64EncodedString())
     }
 
-    static func pairingCode(hostPublicKey: String, clientPublicKey: String, requestID: String) -> String {
-        let input = Data("cc-pair-sas-v1\n\(hostPublicKey)\(clientPublicKey)\(requestID)".utf8)
+    static func pairingCommitment(clientPublicKey: String, clientNonce: Data) -> String {
+        let input = Data("cc-pair-commit-v1\n".utf8) + Data(clientPublicKey.utf8) + clientNonce
+        return SHA256.hash(data: input).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func pairingCodeV2(hostPublicKey: String, clientPublicKey: String,
+                              hostNonce: Data, clientNonce: Data) -> String {
+        let input = Data("cc-pair-sas-v2\n".utf8) + Data(hostPublicKey.utf8) +
+            Data(clientPublicKey.utf8) + hostNonce + clientNonce
         let digest = SHA256.hash(data: input)
         let value = digest.prefix(4).reduce(UInt32(0)) { ($0 << 8) | UInt32($1) } % 1_000_000
         return String(format: "%06u", value)
@@ -178,6 +185,7 @@ final class HostAPI {
     private var pairing: ViewerPairingRecord?
     private var pairingLoaded = false
     private var hostFingerprint: String?
+    private var pendingClientNonce: Data?
     init(_ origin: URL) {
         self.origin = origin
         let mappings = UserDefaults.standard.dictionary(forKey: "CCRemoteViewer.hostFingerprintByOrigin") as? [String: String]
@@ -300,7 +308,12 @@ final class HostAPI {
         if pairing == nil { pairing = ViewerPairingKeychain.create(hostFingerprint: hostFingerprint ?? "pending") }
         guard let pairing, let raw = Data(base64Encoded: pairing.privateKey), let key = try? Curve25519.Signing.PrivateKey(rawRepresentation: raw) else { throw ViewerError("无法创建配对身份。") }
         let clientPublicKey = key.publicKey.rawRepresentation.base64EncodedString()
-        let data = try await request("api/pairing/request", ["deviceID": pairing.deviceID, "name": String(deviceName.prefix(80)), "publicKey": clientPublicKey])
+        var clientNonce = Data(count: 32)
+        let nonceLength = clientNonce.count
+        clientNonce.withUnsafeMutableBytes { _ = SecRandomCopyBytes(kSecRandomDefault, nonceLength, $0.baseAddress!) }
+        pendingClientNonce = clientNonce
+        let commitment = ViewerPairingKeychain.pairingCommitment(clientPublicKey: clientPublicKey, clientNonce: clientNonce)
+        let data = try await request("api/pairing/request", ["deviceID": pairing.deviceID, "name": String(deviceName.prefix(80)), "publicKey": clientPublicKey, "commitment": commitment])
         guard var result = try JSONSerialization.jsonObject(with: data) as? [String: Any], let fingerprint = result["hostFingerprint"] as? String, !fingerprint.isEmpty else { throw ViewerError("主机配对响应无效。") }
         guard let hostPublicKey = result["hostPublicKey"] as? String,
               let hostKeyData = Data(base64Encoded: hostPublicKey), hostKeyData.count == 32,
@@ -308,14 +321,20 @@ final class HostAPI {
             throw ViewerError(hostIdentityChanged)
         }
         guard let requestID = result["requestID"] as? String else { throw ViewerError("主机配对响应无效。") }
+        guard let hostNonceString = result["hostNonce"] as? String,
+              let hostNonce = Data(base64Encoded: hostNonceString), hostNonce.count == 32,
+              let clientNonce = pendingClientNonce else { throw ViewerError("主机配对响应缺少承诺参数。") }
         var updated = pairing
         updated.hostFingerprint = fingerprint
         updated.hostPublicKey = hostPublicKey
         ViewerPairingKeychain.save(updated)
         self.pairing = updated
         self.hostFingerprint = fingerprint
+        _ = try await request("api/pairing/\(requestID)/reveal", ["nonce": clientNonce.base64EncodedString()])
         result["trusted"] = false
-        result["code"] = ViewerPairingKeychain.pairingCode(hostPublicKey: hostPublicKey, clientPublicKey: clientPublicKey, requestID: requestID)
+        result["code"] = ViewerPairingKeychain.pairingCodeV2(hostPublicKey: hostPublicKey, clientPublicKey: clientPublicKey,
+                                                              hostNonce: hostNonce, clientNonce: clientNonce)
+        pendingClientNonce = nil
         return result
     }
 
@@ -349,10 +368,18 @@ final class HostAPI {
 
     func verifyHostIdentity(sessionID: String, offerSDP: String, answerSDP: String, signature: String?, requestNonce: String?) throws {
         guard hasTrustedPairing else { return }
-        guard let signature, let sig = Data(base64Encoded: signature),
-              let raw = pairing?.hostPublicKey.flatMap({ Data(base64Encoded: $0) }),
-              let key = try? Curve25519.Signing.PublicKey(rawRepresentation: raw),
+        guard let signature, let raw = pairing?.hostPublicKey.flatMap({ Data(base64Encoded: $0) }),
               let requestNonce, !requestNonce.isEmpty else {
+            throw ViewerError(hostIdentityChanged)
+        }
+        try Self.verifyHostIdentitySignature(publicKey: raw, sessionID: sessionID, offerSDP: offerSDP,
+                                             answerSDP: answerSDP, signature: signature, requestNonce: requestNonce)
+    }
+
+    static func verifyHostIdentitySignature(publicKey raw: Data, sessionID: String, offerSDP: String,
+                                            answerSDP: String, signature: String, requestNonce: String) throws {
+        guard let sig = Data(base64Encoded: signature),
+              let key = try? Curve25519.Signing.PublicKey(rawRepresentation: raw) else {
             throw ViewerError(hostIdentityChanged)
         }
         let fingerprints = answerSDP.split(whereSeparator: \.isNewline)

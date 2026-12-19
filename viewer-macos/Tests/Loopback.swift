@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import CoreMedia
 import CoreVideo
+import CryptoKit
 @testable import TailRemote
 
 // 只连接进程内的 TailRTC，使用合成画面，只解析输入，不向系统派发事件。
@@ -45,6 +46,45 @@ import CoreVideo
         let syncTest = ClipboardSync(api: HostAPI(URL(string: "http://127.0.0.1:9")!), pasteboard: pb)
         syncTest.accept("from-remote")
         precondition(pb.string(forType: .string) == "from-remote", "远端剪贴板未写入本机")
+        var signedRequest = URLRequest(url: URL(string: "https://host.example.ts.net:7443/api/status")!)
+        signedRequest.httpMethod = "GET"
+        signedRequest.setValue("https://host.example.ts.net:7443", forHTTPHeaderField: "Origin")
+        signedRequest.setValue("device", forHTTPHeaderField: "X-TailRemote-Device-ID")
+        signedRequest.setValue("123", forHTTPHeaderField: "X-TailRemote-Device-Timestamp")
+        signedRequest.setValue("nonce", forHTTPHeaderField: "X-TailRemote-Device-Nonce")
+        signedRequest.setValue("sig", forHTTPHeaderField: "X-TailRemote-Device-Signature")
+        signedRequest.setValue("digest", forHTTPHeaderField: "X-TailRemote-Body-SHA256")
+        signedRequest.setValue("bad\r\nX-Injected: yes", forHTTPHeaderField: "X-TailRemote-Bad")
+        let curlArgs = try Tailnet.curlArguments(signedRequest, address: "100.64.0.2")
+        for header in ["X-TailRemote-Device-ID: device", "X-TailRemote-Device-Timestamp: 123",
+                       "X-TailRemote-Device-Nonce: nonce", "X-TailRemote-Device-Signature: sig",
+                       "X-TailRemote-Body-SHA256: digest"] {
+            precondition(curlArgs.contains(header), "Tailscale 请求漏转发 (header)")
+        }
+        precondition(!curlArgs.contains { $0.contains("X-TailRemote-Bad") }, "Tailscale 请求接受了 CR/LF 头")
+        let signingKey = Curve25519.Signing.PrivateKey()
+        let offerSDP = "v=0\r\na=ice-ufrag:offer\r\n"
+        let answerSDP = "v=0\r\na=fingerprint:sha-256 AA:BB:CC\r\n"
+        let sessionID = "session"
+        let nonce = "request-nonce"
+        let offerHash = SHA256.hash(data: Data(offerSDP.utf8)).map { String(format: "%02x", $0) }.joined()
+        let answerHash = SHA256.hash(data: Data(answerSDP.utf8)).map { String(format: "%02x", $0) }.joined()
+        let signatureMessage = Data("cc-offer-answer-v1\n\(sessionID)\n\(offerHash)\n\(answerHash)\n\(nonce)".utf8)
+        let signature = try signingKey.signature(for: signatureMessage).base64EncodedString()
+        try HostAPI.verifyHostIdentitySignature(publicKey: signingKey.publicKey.rawRepresentation,
+                                                sessionID: sessionID, offerSDP: offerSDP, answerSDP: answerSDP,
+                                                signature: signature, requestNonce: nonce)
+        func rejects(_ answer: String, _ requestNonce: String = nonce) -> Bool {
+            do {
+                try HostAPI.verifyHostIdentitySignature(publicKey: signingKey.publicKey.rawRepresentation,
+                                                        sessionID: sessionID, offerSDP: offerSDP, answerSDP: answer,
+                                                        signature: signature, requestNonce: requestNonce)
+                return false
+            } catch { return true }
+        }
+        precondition(rejects(answerSDP + "a=fingerprint:sha-256 00:11:22\r\n"), "不同 SDP 指纹未被拒绝")
+        precondition(rejects(answerSDP + "a=candidate:1 1 udp 1 192.0.2.1 5000 typ host\r\n"), "被篡改的 SDP 未被拒绝")
+        precondition(rejects(answerSDP, "other-nonce"), "不同 nonce 未被拒绝")
         let hostStats = HostStats(["captureFPS": 119.6, "encodedFPS": 118, "networkPath": "relay:hkg"])
         precondition(hostStats.captureFPS == 120 && hostStats.encodedFPS == 118 && hostStats.tailscale == "Tailscale DERP 中继（hkg）")
         precondition(HostStats(["fps": 60, "networkPath": "direct"]).tailscale == "Tailscale 直连" && HostStats([:]).captureFPS == nil)

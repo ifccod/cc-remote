@@ -43,7 +43,7 @@ public enum Tailnet {
         return address(for: host, status: data)
     }
 
-    static func request(_ request: URLRequest, address: String) throws -> (Data, Int, [String: String]) {
+    static func curlArguments(_ request: URLRequest, address: String) throws -> [String] {
         guard let url = request.url, url.scheme == "https", let host = url.host, matches(host),
               let origin = request.value(forHTTPHeaderField: "Origin"), let method = request.httpMethod else {
             throw ViewerError("Tailscale 地址无效，请粘贴主机复制的 HTTPS 链接。")
@@ -58,7 +58,12 @@ public enum Tailnet {
             args += ["--header", "\(name): \(value)"]
         }
         if request.httpBody != nil { args += ["--header", "Content-Type: application/json", "--data-binary", "@-"] }
-        let data = try run("/usr/bin/curl", args + ["--url", url.absoluteString], input: request.httpBody)
+        return args + ["--url", url.absoluteString]
+    }
+
+    static func request(_ request: URLRequest, address: String) throws -> (Data, Int, [String: String]) {
+        let args = try curlArguments(request, address: address)
+        let data = try run("/usr/bin/curl", args, input: request.httpBody)
         guard data.count >= 3, let code = Int(String(decoding: data.suffix(3), as: UTF8.self)) else { throw ViewerError("Tailscale 主机响应无效。") }
         let framed = Data(data.dropLast(3))
         let separator = Data("\r\n\r\n".utf8)

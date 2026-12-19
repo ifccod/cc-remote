@@ -14,10 +14,13 @@ final class PairingGatewayTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
 
         let host = HostController(displays: PlatformDisplays(settingsURL: root.appendingPathComponent("settings.json")))
+        var verifierCalls = 0
+        let verifierLock = NSLock()
         let server = HostHTTPServer(webRoot: web, port: 0, handler: { req in await host.handle(req) },
                                     createUpload: { _, _, _, _, _, _ in throw PlatformError("unused") },
                                     downloadLookup: { _ in nil },
                                     pairingVerifier: { headers, method, path, bodyHash in
+                                        verifierLock.lock(); verifierCalls += 1; verifierLock.unlock()
                                         guard let deviceID = headers["x-tailremote-device-id"],
                                               let timestamp = headers["x-tailremote-device-timestamp"],
                                               let nonce = headers["x-tailremote-device-nonce"],
@@ -39,8 +42,11 @@ final class PairingGatewayTests: XCTestCase {
 
         let key = Curve25519.Signing.PrivateKey()
         let deviceID = "gw-" + UUID().uuidString
+        let clientNonce = Data((0..<32).map { UInt8(31 - $0) })
+        let clientPublicKey = key.publicKey.rawRepresentation.base64EncodedString()
         let requestBody = try JSONSerialization.data(withJSONObject: [
-            "deviceID": deviceID, "name": "网关测试", "publicKey": key.publicKey.rawRepresentation.base64EncodedString()
+            "deviceID": deviceID, "name": "网关测试", "publicKey": clientPublicKey,
+            "commitment": PairingStore.pairingCommitment(clientPublicKey: clientPublicKey, clientNonce: clientNonce)
         ])
         let pending = await host.handle(HostRequest(method: "POST", path: "/api/pairing/request", body: requestBody,
                                                      local: false, direct: true, directToken: "A3K9M7",
@@ -48,8 +54,14 @@ final class PairingGatewayTests: XCTestCase {
         let pendingJSON = try XCTUnwrap(try JSONSerialization.jsonObject(with: pending.body) as? [String: Any])
         let requestID = try XCTUnwrap(pendingJSON["requestID"] as? String)
         let hostPublicKey = try XCTUnwrap(pendingJSON["hostPublicKey"] as? String)
-        let clientPublicKey = key.publicKey.rawRepresentation.base64EncodedString()
-        let code = PairingStore.pairingCode(hostPublicKey: hostPublicKey, clientPublicKey: clientPublicKey, requestID: requestID)
+        let hostNonce = try XCTUnwrap(Data(base64Encoded: pendingJSON["hostNonce"] as? String ?? ""))
+        let reveal = await host.handle(HostRequest(method: "POST", path: "/api/pairing/\(requestID)/reveal",
+                                                    body: try JSONSerialization.data(withJSONObject: ["nonce": clientNonce.base64EncodedString()]),
+                                                    local: false, direct: true, directToken: "A3K9M7",
+                                                    clientIP: "192.168.1.8", hostHeader: "192.168.1.2:\(directPort)"))
+        XCTAssertEqual(reveal.status, 200)
+        let code = PairingStore.pairingCodeV2(hostPublicKey: hostPublicKey, clientPublicKey: clientPublicKey,
+                                              hostNonce: hostNonce, clientNonce: clientNonce)
         let confirmed = await host.handle(HostRequest(method: "POST", path: "/api/pairing/\(requestID)/confirm",
                                                        body: try JSONSerialization.data(withJSONObject: ["code": code]),
                                                        local: true, direct: false, directToken: nil, clientIP: nil,
@@ -83,15 +95,38 @@ final class PairingGatewayTests: XCTestCase {
         XCTAssertEqual(fakeDownload.status, 401)
         XCTAssertEqual(fakeUpload.status, 401)
 
+        let queryNonce = "query-" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        let queryPath = "/api/files/download?token=known"
+        let queryMessage = Data("\(timestamp)\n\(queryNonce)\nGET\n\(queryPath)\n\(digest)".utf8)
+        let queryHeaders = headers.merging([
+            "X-TailRemote-Device-Nonce": queryNonce,
+            "X-TailRemote-Device-Signature": try key.signature(for: queryMessage).base64EncodedString()
+        ], uniquingKeysWith: { $1 })
+        let tamperedQuery = try await Self.requestAsync("/api/files/download?token=changed", port: directPort, headers: queryHeaders)
+        XCTAssertEqual(tamperedQuery.status, 401)
+
         let tampered = headers
         let alteredBody = Data("{}".utf8)
         let altered = try await Self.requestAsync("/api/pairing/request", method: "POST", port: directPort,
                                                   headers: tampered.merging(["Origin": "http://127.0.0.1:\(directPort)"], uniquingKeysWith: { $1 }),
                                                   body: alteredBody)
         XCTAssertTrue([401, 429].contains(altered.status))
+        for _ in 0..<5 {
+            _ = try await Self.requestAsync(path, port: directPort,
+                                            headers: fakeHeaders.merging(["X-TailRemote-Device-Nonce": UUID().uuidString], uniquingKeysWith: { $1 }))
+        }
+        verifierLock.lock(); let callsBeforeLimit = verifierCalls; verifierLock.unlock()
+        let limited = try await Self.requestAsync(path, port: directPort,
+                                                  headers: fakeHeaders.merging(["X-TailRemote-Device-Nonce": UUID().uuidString], uniquingKeysWith: { $1 }))
+        verifierLock.lock(); let callsAfterLimit = verifierCalls; verifierLock.unlock()
+        XCTAssertEqual(limited.status, 429)
+        XCTAssertEqual(callsAfterLimit, callsBeforeLimit, "限速 IP 仍调用了 pairingVerifier")
         XCTAssertTrue(host.revokePairing(deviceID: deviceID))
         let revokedResponse = try await Self.requestAsync(path, port: directPort, headers: headers)
         XCTAssertTrue([401, 429].contains(revokedResponse.status))
+        if revokedResponse.status == 401 {
+            XCTAssertEqual(revokedResponse.json["code"] as? String, "pairing_revoked")
+        }
     }
 
     private static func freePort() throws -> UInt16 {

@@ -30,6 +30,9 @@ final class PairingStore {
     private static let maxClockSkew: TimeInterval = 60
     private static let nonceTTL: TimeInterval = maxClockSkew * 2 + 5
     private var recentNonces: [String: UInt64] = [:]
+    var nowProvider: () -> (Date, UInt64) = {
+        (Date(), UInt64(ProcessInfo.processInfo.systemUptime * 1_000_000_000))
+    }
 
     init() {
         if let data = Self.readKeychain(), let decoded = try? JSONDecoder().decode(PairingState.self, from: data),
@@ -79,8 +82,7 @@ final class PairingStore {
 
     func verifyDigest(deviceID: String, timestamp: String, nonce: String, method: String,
                       path: String, bodyHash: String, signature: String, consumeNonce: Bool = true) -> Bool {
-        let now = Date()
-        let nowUptime = UInt64(ProcessInfo.processInfo.systemUptime * 1_000_000_000)
+        let (now, nowUptime) = nowProvider()
         let ttlNs = UInt64(Self.nonceTTL * 1_000_000_000)
         recentNonces = recentNonces.filter { nowUptime >= $0.value && nowUptime - $0.value <= ttlNs }
         guard nonce.range(of: "^[A-Za-z0-9_-]{16,128}$", options: .regularExpression) != nil,
@@ -98,6 +100,20 @@ final class PairingStore {
 
     static func pairingCode(hostPublicKey: String, clientPublicKey: String, requestID: String) -> String {
         let input = Data("cc-pair-sas-v1\n\(hostPublicKey)\(clientPublicKey)\(requestID)".utf8)
+        let digest = SHA256.hash(data: input)
+        let value = digest.prefix(4).reduce(UInt32(0)) { ($0 << 8) | UInt32($1) } % 1_000_000
+        return String(format: "%06u", value)
+    }
+
+    static func pairingCommitment(clientPublicKey: String, clientNonce: Data) -> String {
+        let input = Data("cc-pair-commit-v1\n".utf8) + Data(clientPublicKey.utf8) + clientNonce
+        return SHA256.hash(data: input).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func pairingCodeV2(hostPublicKey: String, clientPublicKey: String,
+                              hostNonce: Data, clientNonce: Data) -> String {
+        let input = Data("cc-pair-sas-v2\n".utf8) + Data(hostPublicKey.utf8) +
+            Data(clientPublicKey.utf8) + hostNonce + clientNonce
         let digest = SHA256.hash(data: input)
         let value = digest.prefix(4).reduce(UInt32(0)) { ($0 << 8) | UInt32($1) } % 1_000_000
         return String(format: "%06u", value)

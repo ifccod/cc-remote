@@ -4,7 +4,7 @@
 
 ## 首次确认
 
-控制端在已经通过 Tailscale HTTPS 或直连口令认证的会话中调用 `POST /api/pairing/request`，发送 `deviceID`、显示用 `name` 和 Curve25519 Signing 公钥 `publicKey`。主机生成五分钟有效的 `requestID`。确认码不通过 HTTP 返回，双方分别用 `SHA256("cc-pair-sas-v1\n" + hostPublicKey + clientPublicKey + requestID)` 的前 6 位十进制结果在本地派生，主机通知携带派生码供本机用户核对。请求只保存在运行时内存，过期后必须重新发起。
+控制端在已经通过 Tailscale HTTPS 或直连口令认证的会话中调用 `POST /api/pairing/request`，发送 `deviceID`、显示用 `name` 和 Curve25519 Signing 公钥 `publicKey`。控制端先生成 32 字节随机 `Nc`，只发送 `SHA256("cc-pair-commit-v1\n" + clientPublicKey + Nc)` 承诺。主机生成五分钟有效的 `requestID` 和 32 字节随机 `Nh`，返回 `Nh` 与主机公钥。控制端随后调用 `/reveal` 发送 `Nc`，主机校验承诺后才发布本地待确认通知。双方确认码使用 `SHA256("cc-pair-sas-v2\n" + hostPublicKey + clientPublicKey + Nh + Nc)` 的前 6 位十进制结果在本地派生。没有承诺的旧控制端直接拒绝配对并继续使用口令流程。请求只保存在运行时内存，过期后必须重新发起。
 
 主机本地 UI 读取 `GET /api/pairing` 的 `pending` 数组。用户核对设备名和指纹后，主机本地调用 `POST /api/pairing/<requestID>/confirm`，可带上确认码。只有本机请求可以确认或撤销，远程控制端不能替用户点击确认。
 
@@ -21,7 +21,7 @@
 
 ## 主机端待确认通知
 
-主机在收到新的配对请求后发布 `Notification.Name("TailRemotePairingPending")`，`object` 是 `HostController`，`userInfo` 含 `requestID`、`deviceID`、`name`、`fingerprint`、`code` 和 `expiresAt`。主机 UI 应在主线程观察这个通知并展示本地确认弹窗。确认或撤销后发布 `Notification.Name("TailRemotePairingChanged")`，其中 `action` 为 `confirmed` 或 `revoked`，并含 `deviceID`。如果 UI 尚未安装观察者，也可以在主机界面打开时调用 `GET /api/pairing` 读取 `pending`。确认接口仍只接受主机本地请求。
+主机在收到并验证 `/reveal` 后发布 `Notification.Name("TailRemotePairingPending")`，`object` 是 `HostController`，`userInfo` 含 `requestID`、`deviceID`、`name`、`fingerprint`、`code` 和 `expiresAt`。主机 UI 应在主线程观察这个通知并展示本地确认弹窗。确认或撤销后发布 `Notification.Name("TailRemotePairingChanged")`，其中 `action` 为 `confirmed` 或 `revoked`，并含 `deviceID`。如果 UI 尚未安装观察者，也可以在主机界面打开时调用 `GET /api/pairing` 读取 `pending`。确认接口仍只接受主机本地请求。
 
 ## 已知限制
 
