@@ -32,7 +32,7 @@ public enum Tailnet {
               matches(host), url.port == 7443, url.scheme == "https" else { return nil }
         var req = URLRequest(url: url.appendingPathComponent("api/device"), timeoutInterval: 3)
         req.setValue(url.absoluteString, forHTTPHeaderField: "Origin")
-        guard let (data, code) = try? request(req, address: address), code == 200 else { return nil }
+        guard let (data, code, _) = try? request(req, address: address), code == 200 else { return nil }
         return data
     }
 
@@ -43,7 +43,7 @@ public enum Tailnet {
         return address(for: host, status: data)
     }
 
-    static func request(_ request: URLRequest, address: String) throws -> (Data, Int) {
+    static func request(_ request: URLRequest, address: String) throws -> (Data, Int, [String: String]) {
         guard let url = request.url, url.scheme == "https", let host = url.host, matches(host),
               let origin = request.value(forHTTPHeaderField: "Origin"), let method = request.httpMethod else {
             throw ViewerError("Tailscale 地址无效，请粘贴主机复制的 HTTPS 链接。")
@@ -51,11 +51,20 @@ public enum Tailnet {
         // macOS 的系统 curl 支持按请求指定解析结果。禁用用户配置和代理，不跟随重定向。
         var args = ["-q", "--silent", "--noproxy", "*", "--proto", "=https", "--connect-timeout", "6", "--max-time", String(min(12, Int(request.timeoutInterval))),
                     "--max-filesize", "4194304", "--resolve", "\(host):\(url.port ?? 443):\(address)",
-                    "--request", method, "--header", "Origin: \(origin)", "--write-out", "%{http_code}"]
+                    "--request", method, "--header", "Origin: \(origin)", "--include", "--write-out", "%{http_code}"]
         if request.httpBody != nil { args += ["--header", "Content-Type: application/json", "--data-binary", "@-"] }
         let data = try run("/usr/bin/curl", args + ["--url", url.absoluteString], input: request.httpBody)
         guard data.count >= 3, let code = Int(String(decoding: data.suffix(3), as: UTF8.self)) else { throw ViewerError("Tailscale 主机响应无效。") }
-        return (Data(data.dropLast(3)), code)
+        let framed = Data(data.dropLast(3))
+        let separator = Data("\r\n\r\n".utf8)
+        guard let range = framed.range(of: separator) else { throw ViewerError("Tailscale 主机响应无效。") }
+        var headers: [String: String] = [:]
+        let headerText = String(decoding: framed[..<range.lowerBound], as: UTF8.self)
+        for line in headerText.split(whereSeparator: \.isNewline).dropFirst() {
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            headers[String(line[..<colon]).lowercased()] = String(line[line.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
+        }
+        return (Data(framed[range.upperBound...]), code, headers)
     }
 
     private static func run(_ executable: String, _ arguments: [String], input: Data? = nil) throws -> Data {

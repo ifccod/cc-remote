@@ -132,7 +132,9 @@ private enum ViewerPairingKeychain {
         let digest = SHA256.hash(data: body).map { String(format: "%02x", $0) }.joined()
         let message = Data("\(timestamp)\n\(nonce)\n\(method.uppercased())\n\(path)\n\(digest)".utf8)
         guard let signature = try? key.signature(for: message) else { return nil }
-        return ["X-TailRemote-Device-ID": record.deviceID, "X-TailRemote-Device-Timestamp": timestamp, "X-TailRemote-Device-Nonce": nonce, "X-TailRemote-Device-Signature": signature.base64EncodedString()]
+        return ["X-TailRemote-Device-ID": record.deviceID, "X-TailRemote-Device-Timestamp": timestamp,
+                "X-TailRemote-Device-Nonce": nonce, "X-TailRemote-Device-Signature": signature.base64EncodedString(),
+                "X-TailRemote-Body-SHA256": digest]
     }
 }
 
@@ -153,7 +155,13 @@ final class HostAPI {
     private var pairing: ViewerPairingRecord?
     private var pairingLoaded = false
     private var hostFingerprint: String?
-    init(_ origin: URL) { self.origin = origin }
+    private(set) var lastResponseHeaders: [String: String] = [:]
+    init(_ origin: URL) {
+        self.origin = origin
+        let mappings = UserDefaults.standard.dictionary(forKey: "CCRemoteViewer.hostFingerprintByOrigin") as? [String: String]
+        hostFingerprint = mappings?[origin.absoluteString]
+        if let hostFingerprint { pairing = ViewerPairingKeychain.load(hostFingerprint: hostFingerprint) }
+    }
     deinit { session.finishTasksAndInvalidate() }
 
     @discardableResult
@@ -175,23 +183,31 @@ final class HostAPI {
             for (name, value) in headers { req.setValue(value, forHTTPHeaderField: name) }
         }
         for (name, value) in extraHeaders { req.setValue(value, forHTTPHeaderField: name) }
-        let data: Data, status: Int
+        let data: Data, status: Int, responseHeaders: [String: String]
         if let tailnetAddress {
             let request = req
-            (data, status) = try await withCheckedThrowingContinuation { continuation in
+            let result: (Data, Int, [String: String]) = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<(Data, Int, [String: String]), Error>) in
                 DispatchQueue.global(qos: .userInitiated).async {
                     continuation.resume(with: Result { try Tailnet.request(request, address: tailnetAddress) })
                 }
             }
+            data = result.0
+            status = result.1
+            responseHeaders = result.2
         } else {
             do {
                 let (bytes, response) = try await session.data(for: req)
                 guard let http = response as? HTTPURLResponse else { throw ViewerError("主机响应无效。") }
                 (data, status) = (bytes, http.statusCode)
+                responseHeaders = Dictionary(uniqueKeysWithValues: http.allHeaderFields.compactMap { key, value in
+                    guard let key = key as? String else { return nil }
+                    return (key.lowercased(), String(describing: value))
+                })
             } catch is URLError {
                 throw ViewerError(isTailnet ? "无法访问 Tailscale 域名。请检查两端登录、MagicDNS 和代理的 .ts.net 分流。" : "无法连接主机，请检查地址、端口和网络。")
             }
         }
+        lastResponseHeaders = responseHeaders
         switch status {
         case 200..<300: return data
         case 401: throw ViewerError("口令错误或已失效，请重新复制主机链接。")
@@ -214,8 +230,14 @@ final class HostAPI {
         let data = try await request("api/status")
         let host = try JSONDecoder().decode(Host.self, from: data)
         if let fingerprint = host.pairingHostFingerprint {
+            if let previous = hostFingerprint, previous != fingerprint, pairing?.trusted == true, token.isEmpty {
+                throw ViewerError("主机身份已变化，请输入口令。")
+            }
             hostFingerprint = fingerprint
             pairing = ViewerPairingKeychain.load(hostFingerprint: fingerprint)
+            var mappings = UserDefaults.standard.dictionary(forKey: "CCRemoteViewer.hostFingerprintByOrigin") as? [String: String] ?? [:]
+            mappings[origin.absoluteString] = fingerprint
+            UserDefaults.standard.set(mappings, forKey: "CCRemoteViewer.hostFingerprintByOrigin")
         }
         guard host.sameDevice != true else { throw ViewerError("请在另一台 Mac 上连接这台主机。") }
         guard host.screenRecording != false else { throw ViewerError("请先在主机授权屏幕录制。") }
@@ -254,6 +276,21 @@ final class HostAPI {
             result["trusted"] = true
         }
         return result
+    }
+
+    var hasTrustedPairing: Bool { pairing?.trusted == true }
+    var isTrusted: Bool { pairing?.trusted == true }
+
+    func verifyHostIdentity(sessionID: String, sdp: String, signature: String?) throws {
+        guard hasTrustedPairing else { return }
+        guard let signature, let sig = Data(base64Encoded: signature),
+              let raw = pairing?.hostPublicKey.flatMap({ Data(base64Encoded: $0) }),
+              let key = try? Curve25519.Signing.PublicKey(rawRepresentation: raw),
+              let fingerprint = sdp.split(whereSeparator: \.isNewline).first(where: { $0.hasPrefix("a=fingerprint:") }) else {
+            throw ViewerError("主机身份已变化")
+        }
+        let message = Data("\(sessionID)\n\(fingerprint)".utf8)
+        guard key.isValidSignature(sig, for: message) else { throw ViewerError("主机身份已变化") }
     }
 
     func forgetPairing() {
