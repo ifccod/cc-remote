@@ -98,13 +98,6 @@ final class PairingStore {
         return true
     }
 
-    static func pairingCode(hostPublicKey: String, clientPublicKey: String, requestID: String) -> String {
-        let input = Data("cc-pair-sas-v1\n\(hostPublicKey)\(clientPublicKey)\(requestID)".utf8)
-        let digest = SHA256.hash(data: input)
-        let value = digest.prefix(4).reduce(UInt32(0)) { ($0 << 8) | UInt32($1) } % 1_000_000
-        return String(format: "%06u", value)
-    }
-
     static func pairingCommitment(clientPublicKey: String, clientNonce: Data) -> String {
         let input = Data("cc-pair-commit-v1\n".utf8) + Data(clientPublicKey.utf8) + clientNonce
         return SHA256.hash(data: input).map { String(format: "%02x", $0) }.joined()

@@ -295,7 +295,7 @@ final class HostAPI {
         let data: Data
         do {
             data = try await request("api/status")
-        } catch let error as ViewerError where error.code == "pairing_revoked" && !token.isEmpty {
+        } catch let error as ViewerError where Self.shouldRetryAfterPairingRevoked(error, hasPassword: !token.isEmpty) {
             forgetPairing()
             data = try await request("api/status")
         }
@@ -316,6 +316,10 @@ final class HostAPI {
             throw ViewerError("主机没有可用显示器。")
         }
         return host
+    }
+
+    static func shouldRetryAfterPairingRevoked(_ error: ViewerError, hasPassword: Bool) -> Bool {
+        error.code == "pairing_revoked" && hasPassword
     }
 
     /// Creates a controller identity and asks the host for a local confirmation.

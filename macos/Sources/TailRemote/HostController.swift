@@ -410,6 +410,9 @@ final class HostController {
                   let pending = pendingPairings[requestID] else {
                 throw PlatformError("Pairing request expired.", status: 404)
             }
+            guard !pending.revealed else {
+                throw PlatformError("Pairing request was already revealed.", status: 409)
+            }
             let expected = PairingStore.pairingCommitment(clientPublicKey: pending.publicKey, clientNonce: clientNonce)
             guard expected.caseInsensitiveCompare(pending.commitment) == .orderedSame else {
                 pendingPairings.removeValue(forKey: requestID)

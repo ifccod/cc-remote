@@ -78,6 +78,8 @@ import CryptoKit
         precondition(rejects(answerSDP + "a=fingerprint:sha-256 00:11:22\r\n"), "不同 SDP 指纹未被拒绝")
         precondition(rejects(answerSDP + "a=candidate:1 1 udp 1 192.0.2.1 5000 typ host\r\n"), "被篡改的 SDP 未被拒绝")
         precondition(rejects(answerSDP, "other-nonce"), "不同 nonce 未被拒绝")
+        precondition(HostAPI.shouldRetryAfterPairingRevoked(ViewerError("revoked", code: "pairing_revoked"), hasPassword: true))
+        precondition(!HostAPI.shouldRetryAfterPairingRevoked(ViewerError("revoked", code: "pairing_revoked"), hasPassword: false))
         let tsStatus = { (cur: String, relay: String) in Data(#"{"BackendState":"Running","Peer":{"a":{"DNSName":"mac.example.ts.net.","CurAddr":"\#(cur)","Relay":"\#(relay)"}}}"#.utf8) }
         precondition(Tailnet.relayed("mac.example.ts.net", status: tsStatus("", "hkg")) == true
             && Tailnet.relayed("mac.example.ts.net", status: tsStatus("192.0.2.9:41641", "hkg")) == false

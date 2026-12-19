@@ -407,9 +407,13 @@ final class MediaEngine {
 
     func closeSessions(pairingDeviceID: String) {
         let ids = sessions.compactMap { id, session in
-            session.pairingDeviceID == pairingDeviceID ? id : nil
+            Self.sessionMatchesPairing(session.pairingDeviceID, revokedDeviceID: pairingDeviceID) ? id : nil
         }
         for id in ids { close(sessionID: id) }
+    }
+
+    static func sessionMatchesPairing(_ sessionDeviceID: String?, revokedDeviceID: String) -> Bool {
+        sessionDeviceID == revokedDeviceID
     }
 }
 

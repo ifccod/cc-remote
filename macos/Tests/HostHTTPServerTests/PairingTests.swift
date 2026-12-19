@@ -44,6 +44,8 @@ final class PairingTests: XCTestCase {
                                  local: false, direct: false, directToken: nil, clientIP: "100.64.0.2", hostHeader: "host")
         let revealResponse = await host.handle(reveal)
         XCTAssertEqual(revealResponse.status, 200)
+        let repeatedReveal = await host.handle(reveal)
+        XCTAssertEqual(repeatedReveal.status, 409)
         let code = PairingStore.pairingCodeV2(hostPublicKey: hostPublicKey, clientPublicKey: clientPublicKey,
                                               hostNonce: hostNonce, clientNonce: clientNonce)
 
@@ -150,6 +152,13 @@ final class PairingTests: XCTestCase {
         XCTAssertFalse(host.pairing.verifyDigest(deviceID: deviceID, timestamp: timestamp, nonce: nonce,
                                                  method: "GET", path: "/api/status", bodyHash: digest,
                                                  signature: signature))
+    }
+
+    @MainActor
+    func testRevocationSessionFilterOnlyClosesTheRevokedPairingDevice() {
+        XCTAssertTrue(MediaEngine.sessionMatchesPairing("device-a", revokedDeviceID: "device-a"))
+        XCTAssertFalse(MediaEngine.sessionMatchesPairing("device-b", revokedDeviceID: "device-a"))
+        XCTAssertFalse(MediaEngine.sessionMatchesPairing(nil, revokedDeviceID: "device-a"))
     }
 }
 

@@ -105,6 +105,11 @@ final class PairingGatewayTests: XCTestCase {
         let tamperedQuery = try await Self.requestAsync("/api/files/download?token=changed", port: directPort, headers: queryHeaders)
         XCTAssertEqual(tamperedQuery.status, 401)
 
+        XCTAssertTrue(host.revokePairing(deviceID: deviceID))
+        let revokedResponse = try await Self.requestAsync(path, port: directPort, headers: headers)
+        XCTAssertEqual(revokedResponse.status, 401)
+        XCTAssertEqual(revokedResponse.json["code"] as? String, "pairing_revoked")
+
         let tampered = headers
         let alteredBody = Data("{}".utf8)
         let altered = try await Self.requestAsync("/api/pairing/request", method: "POST", port: directPort,
@@ -121,12 +126,6 @@ final class PairingGatewayTests: XCTestCase {
         verifierLock.lock(); let callsAfterLimit = verifierCalls; verifierLock.unlock()
         XCTAssertEqual(limited.status, 429)
         XCTAssertEqual(callsAfterLimit, callsBeforeLimit, "限速 IP 仍调用了 pairingVerifier")
-        XCTAssertTrue(host.revokePairing(deviceID: deviceID))
-        let revokedResponse = try await Self.requestAsync(path, port: directPort, headers: headers)
-        XCTAssertTrue([401, 429].contains(revokedResponse.status))
-        if revokedResponse.status == 401 {
-            XCTAssertEqual(revokedResponse.json["code"] as? String, "pairing_revoked")
-        }
     }
 
     private static func freePort() throws -> UInt16 {
