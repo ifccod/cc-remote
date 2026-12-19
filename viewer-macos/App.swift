@@ -162,7 +162,7 @@ extension Viewer: NSApplicationDelegate {}
     private let sound = NSButton(checkboxWithTitle: "播放主机声音", target: nil, action: nil)
     private let natTraversal = NSButton(checkboxWithTitle: "Tailscale 中继时尝试 IPv4 打洞（实验）", target: nil, action: nil)
     private let stunField = NSTextField()
-    private static let natHelp = "仅当本机到主机的 Tailscale 经 DERP 中继时，同时向多个 STUN 服务器查询本机公网 IPv4 并尝试直连，1.5 秒内没有响应的服务器会被跳过，3 秒内打不通就继续用 Tailscale。留空时使用内置服务器（Cloudflare、Google、小米、腾讯），这些服务商会看到你的公网 IP 和连接时间，看不到画面和输入内容。不修改系统网络或代理设置。"
+    private static let natHelp = "仅当本机到主机的 Tailscale 经 DERP 中继时，同时向多个 STUN 服务器查询本机公网 IPv4 并尝试直连，1.5 秒内没有响应的服务器会被跳过，3 秒内打不通就继续用 Tailscale。留空时使用内置服务器（哔哩哔哩、小米、Twilio、Cloudflare），这些服务商会看到你的公网 IP 和连接时间，看不到画面和输入内容。开着代理增强模式（Fake IP）时会自动跳过，需在代理中把 CC 远程设为直连并把这些域名排除出 Fake IP。不修改系统网络或代理设置。"
     private let systemKeys = NSButton(checkboxWithTitle: "接管系统快捷键（需辅助功能权限）", target: nil, action: nil)
     private let gestures = NSButton(checkboxWithTitle: "转发触控板手势", target: nil, action: nil)
     private let autoCapture = NSButton(checkboxWithTitle: "鼠标移入画面自动接管", target: nil, action: nil)
@@ -223,6 +223,7 @@ extension Viewer: NSApplicationDelegate {}
     private var resize: Timer?, watchdog: Timer?, counter: Timer?
     private var lastSample: TimeInterval = 0
     private var link: LinkStats?, hostStats: HostStats?, decodedFps = 0, streamCodec = ""
+    private var natNote = "未开启"
     private let statsPopover = NSPopover()
     private var statsValues = [NSTextField](), statsNote = NSTextField(wrappingLabelWithString: "")
     private var smartSize: CGSize?
@@ -565,14 +566,34 @@ extension Viewer: NSApplicationDelegate {}
     }
 
     // 只在用户开启、信令走 Tailscale 且本机看到当前经 DERP 中继时才使用 STUN，避免无谓暴露公网 IP。
-    private func stunServers() async -> [String] {
+    // 返回交给主机的域名列表和交给本机 WebRTC 的已解析地址；不使用时两者为空，原因写入 natNote 供性能面板显示。
+    private func stunServers() async -> (names: [String], resolved: [String]) {
         UserDefaults.standard.set(stunField.stringValue, forKey: "CCRemoteViewer.stunServers")
         let custom = stunField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let servers = custom.isEmpty ? NatTraversal.builtIn : NatTraversal.servers(custom)
-        guard natTraversal.state == .on, !servers.isEmpty, let origin = signalingOrigin, origin.scheme == "https",
-              let name = origin.host, Tailnet.matches(name) else { return [] }
+        guard natTraversal.state == .on else { natNote = "未开启"; return ([], []) }
+        guard !servers.isEmpty else { natNote = "未使用 · STUN 列表无效"; return ([], []) }
+        guard let origin = signalingOrigin, origin.scheme == "https", let name = origin.host, Tailnet.matches(name) else {
+            natNote = "未使用 · 非 Tailscale 连接"; return ([], [])
+        }
         let relayed = await Task.detached { Tailnet.status().flatMap { Tailnet.relayed(name, status: $0) } }.value
-        return relayed == true ? servers : []
+        guard relayed == true else { natNote = relayed == false ? "未使用 · Tailscale 已直连" : "未使用 · 无法判断 Tailscale 路径"; return ([], []) }
+        // 解析可能被 DNS 拖住，最多等 1 秒，超时按失败处理。
+        let lookup = await withTaskGroup(of: (servers: [String], proxied: Bool)?.self) { group in
+            group.addTask { await Task.detached { NatTraversal.resolve(servers) }.value }
+            group.addTask { try? await Task.sleep(nanoseconds: 1_000_000_000); return nil }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
+        guard let lookup else { natNote = "已跳过 · STUN 域名解析超时"; return ([], []) }
+        if lookup.proxied {
+            natNote = "已跳过 · 代理增强模式（Fake IP）"
+            return ([], [])
+        }
+        guard !lookup.servers.isEmpty else { natNote = "已跳过 · STUN 域名解析失败"; return ([], []) }
+        natNote = "已尝试 · \(lookup.servers.count) 个 STUN 服务器"
+        return (servers, lookup.servers)
     }
 
     @objc private func inputChanged(_ box: NSButton) {
@@ -626,6 +647,7 @@ extension Viewer: NSApplicationDelegate {}
             ("本机解码", "\(decodedFps) fps"),
             ("画面尺寸", desktop.resolution),
             ("视频编码", streamCodec),
+            ("跨网打洞", natNote),
         ]
     }
 
@@ -898,12 +920,12 @@ extension Viewer: NSApplicationDelegate {}
         peer.onCursor = { [weak self] name in self?.desktop.remoteCursor = name }
         let stun = await stunServers()
         try Task.checkCancellation()
-        let sdp = try await peer.offer(codec: preferred, audio: audio, stun: stun)
+        let sdp = try await peer.offer(codec: preferred, audio: audio, stun: stun.resolved)
         try Task.checkCancellation()
         var request: [String: Any] = ["displayID": target.id, "sdp": sdp, "fps": rate, "showCursor": false,
             "audio": audio, "clientId": api.clientID, "preferredCodec": preferred]
         if bitrateCap > 0 { request["maxBitrateMbps"] = bitrateCap }
-        if !stun.isEmpty { request["natTraversal"] = true; request["stunServers"] = stun }
+        if !stun.names.isEmpty { request["natTraversal"] = true; request["stunServers"] = stun.names }
         if codecChoice > 0 { request["codec"] = preferred }
         for (key, value) in target.limit(qualityChoice) { request[key] = value }
         let offerResponse = try await api.requestWithResponse("api/offer", request)

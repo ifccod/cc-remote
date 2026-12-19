@@ -90,9 +90,35 @@ struct Answer: Decodable { let sessionID, sdp: String }
 
 // 用户填写的 STUN 服务器，形如 host:端口，最多 3 个。不接受 IPv6 和带路径的地址。
 enum NatTraversal {
-    // shortcut: 候选列表待 agy 实测（review/stun-test.md）后定稿，国内外各两个、不同运营方。
-    // 国外为有公开说明的服务；国内为厂商自用服务，可能随时失效，并发查询时失效者会被跳过。
-    static let builtIn = ["stun.cloudflare.com:3478", "stun.l.google.com:19302", "stun.miwifi.com:3478", "stun.qq.com:3478"]
+    // 2026-12-19 大陆宽带实测 10/10 可达（绕开代理直连），国内外各两家、IP 互不相同。
+    // 国外两家有公开文档；国内两家为厂商自用服务，可能随时失效，并发查询时失效者会被跳过。
+    static let builtIn = ["stun.chat.bilibili.com:3478", "stun.miwifi.com:3478", "global.stun.twilio.com:3478", "stun.cloudflare.com:3478"]
+
+    // Clash、Surge 等代理增强模式的 Fake IP 段。STUN 经代理只能看到代理出口，打洞必然失败。
+    static func fakeIP(_ ip: String) -> Bool {
+        var v4 = in_addr()
+        return inet_pton(AF_INET, ip, &v4) == 1 && UInt32(bigEndian: v4.s_addr) & 0xfffe0000 == 0xc6120000
+    }
+
+    // 预先解析为 IPv4 交给 WebRTC，避免它再走一遍可能被代理接管的解析；任一结果为 Fake IP 即判定经代理。
+    static func resolve(_ servers: [String]) -> (servers: [String], proxied: Bool) {
+        var out = [String](), proxied = false
+        for server in servers {
+            let parts = server.split(separator: ":")
+            guard parts.count == 2 else { continue }
+            var hints = addrinfo(ai_flags: 0, ai_family: AF_INET, ai_socktype: SOCK_DGRAM, ai_protocol: 0,
+                                 ai_addrlen: 0, ai_canonname: nil, ai_addr: nil, ai_next: nil)
+            var list: UnsafeMutablePointer<addrinfo>?
+            guard getaddrinfo(String(parts[0]), String(parts[1]), &hints, &list) == 0, let first = list else { continue }
+            defer { freeaddrinfo(list) }
+            var addr = first.pointee.ai_addr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr }
+            var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+            guard inet_ntop(AF_INET, &addr, &buf, socklen_t(buf.count)) != nil else { continue }
+            let ip = String(cString: buf)
+            if fakeIP(ip) { proxied = true } else { out.append("\(ip):\(parts[1])") }
+        }
+        return (out, proxied)
+    }
     static let maxServers = 5
     static func servers(_ raw: String) -> [String] {
         let entries = raw.split(whereSeparator: { $0 == "," || $0.isWhitespace }).compactMap { item -> String? in
