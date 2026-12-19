@@ -51,3 +51,15 @@ TAILREMOTE_SKIP_WEBRTC=1 swift test -c release --package-path macos --disable-au
 ```
 
 结果：1/1 通过。
+
+## P2 滚轮精度与队头阻塞
+
+控制端滚轮只在阶段变化和动量边界帧使用可靠 `input` 通道，连续变化帧使用无序 `mouse` 通道。`Desktop.scrollWheel` 只更新输入坐标，不再为每个滚轮事件额外发送 `mouseMove`。
+
+主机端为像素滚轮保留亚像素残差，并写入 `kCGScrollWheelEventFixedPtDeltaAxis1/2`。慢滑 30 次 0.35px 输入现在累计产生 10 点滚动，固定点字段保留每次 0.35px 的原始变化。滚轮阶段补齐 `mayBegin=128` 与 `stationary=16`。
+
+验证
+
+- `BinaryInputTests/testBinaryWheelRetainsFractionalScrollAndFixedPointDelta` 通过
+- `BinaryInputTests/testBinaryWheelAppliesCoordinates` 与二进制/旧 JSON 回环通过
+- `SIGN_IDENTITY=- bash viewer-macos/build.sh --test` 通过

@@ -297,13 +297,14 @@ final class Desktop: NSView {
     override func scrollWheel(with event: NSEvent) {
         guard let p = point(event) else { return }
         let mods = RemoteInput.modifiers(event.modifierFlags)
-        input.pointer(p, mods: mods)
+        input.updatePointer(p)
         func scrollPhase(_ phase: NSEvent.Phase) -> UInt8 {
             if phase.contains(.mayBegin) { return 128 }
             if phase.contains(.began) { return 1 }
             if phase.contains(.changed) { return 2 }
             if phase.contains(.ended) { return 4 }
             if phase.contains(.cancelled) { return 8 }
+            if phase.contains(.stationary) { return 16 }
             return 0
         }
         func momentumPhase(_ phase: NSEvent.Phase) -> UInt8 {

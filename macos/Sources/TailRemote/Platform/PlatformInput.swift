@@ -108,6 +108,8 @@ final class PlatformInputSession: NSObject {
     private var lastClickTime: TimeInterval = 0
     private var lastClickPoint: CGPoint = .zero
     private var lastClickCount: Int64 = 1
+    private var scrollRemainderX = 0.0
+    private var scrollRemainderY = 0.0
     private let postEvent: (CGEvent) -> Void
 
     init(display: CGDirectDisplayID) {
@@ -289,14 +291,29 @@ final class PlatformInputSession: NSObject {
         case "wheel":
             guard let point = point(from: message),
                   let dx = message["dx"] as? Double, let dy = message["dy"] as? Double,
-                  let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
-                                      wheel1: wheelDelta(dy), wheel2: wheelDelta(dx), wheel3: 0) else { return }
+                  dx.isFinite, dy.isFinite else { return }
+            let phase = message["phase"] as? Int ?? 0
+            let momentum = message["momentumPhase"] as? Int ?? 0
+            if phase == 128 || phase == 1 {
+                scrollRemainderX = 0
+                scrollRemainderY = 0
+            }
+            let (wheelY, exactY) = wheelDelta(dy, remainder: &scrollRemainderY)
+            let (wheelX, exactX) = wheelDelta(dx, remainder: &scrollRemainderX)
+            guard let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
+                                      wheel1: wheelY, wheel2: wheelX, wheel3: 0) else { return }
             event.location = point
             event.flags = flags(from: message)
-            if let phase = message["phase"] as? Int { event.setIntegerValueField(CGEventField(rawValue: 99)!, value: Int64(phase)) }
-            if let momentum = message["momentumPhase"] as? Int { event.setIntegerValueField(CGEventField(rawValue: 123)!, value: Int64(momentum)) }
+            event.setIntegerValueField(CGEventField(rawValue: 99)!, value: Int64(phase))
+            event.setIntegerValueField(CGEventField(rawValue: 123)!, value: Int64(momentum))
             if let continuous = message["continuous"] as? Bool { event.setIntegerValueField(CGEventField(rawValue: 88)!, value: continuous ? 1 : 0) }
+            event.setDoubleValueField(CGEventField(rawValue: 93)!, value: exactY)
+            event.setDoubleValueField(CGEventField(rawValue: 94)!, value: exactX)
             postEvent(event)
+            if phase == 4 || phase == 8 || momentum == 3 {
+                scrollRemainderX = 0
+                scrollRemainderY = 0
+            }
 
         case "key":
             guard let code = message["code"] as? String,
@@ -337,14 +354,26 @@ final class PlatformInputSession: NSObject {
                 location = lastPointerLocation ?? CGEvent(source: nil)?.location
             }
             let units: CGScrollEventUnit = isPixel ? .pixel : .line
+            if phase == 128 || phase == 1 {
+                scrollRemainderX = 0
+                scrollRemainderY = 0
+            }
+            let (wheelY, exactY) = wheelDelta(Double(dy), remainder: &scrollRemainderY)
+            let (wheelX, exactX) = wheelDelta(Double(dx), remainder: &scrollRemainderX)
             guard let event = CGEvent(scrollWheelEvent2Source: nil, units: units, wheelCount: 2,
-                                      wheel1: wheelDelta(Double(dy)), wheel2: wheelDelta(Double(dx)), wheel3: 0) else { return }
+                                      wheel1: wheelY, wheel2: wheelX, wheel3: 0) else { return }
             if let location { event.location = location }
             event.flags = flags(fromBits: Int(mods))
             event.setIntegerValueField(CGEventField(rawValue: 99)!, value: Int64(phase))
             event.setIntegerValueField(CGEventField(rawValue: 123)!, value: Int64(momentum))
             event.setIntegerValueField(CGEventField(rawValue: 88)!, value: continuous ? 1 : 0)
+            event.setDoubleValueField(CGEventField(rawValue: 93)!, value: exactY)
+            event.setDoubleValueField(CGEventField(rawValue: 94)!, value: exactX)
             postEvent(event)
+            if phase == 4 || phase == 8 || momentum == 3 {
+                scrollRemainderX = 0
+                scrollRemainderY = 0
+            }
         }
         switch frame {
         case .mouseMove(let mods, let xRaw, let yRaw, let seq):
@@ -560,9 +589,17 @@ final class PlatformInputSession: NSObject {
         return point(normalizedX: x, normalizedY: y)
     }
 
-    private func wheelDelta(_ webDelta: Double) -> Int32 {
+    private func wheelDelta(_ webDelta: Double, remainder: inout Double) -> (value: Int32, exact: Double) {
         // DOM deltas increase down/right. Quartz wheel deltas increase up/left.
-        Int32(min(max(-webDelta.rounded(), Double(Int32.min)), Double(Int32.max)))
+        // Keep the fractional part between packets so slow and inertial motion
+        // does not disappear when each packet is converted to an integer.
+        let exact = -webDelta + remainder
+        let integral = exact.rounded(.towardZero)
+        remainder = exact - integral
+        return (
+            Int32(min(max(integral, Double(Int32.min)), Double(Int32.max))),
+            -webDelta
+        )
     }
 
     private func flags(fromBits bits: Int) -> CGEventFlags {

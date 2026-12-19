@@ -70,8 +70,7 @@ final class RemoteInput {
     }
 
     func pointer(_ point: CGPoint, mods: UInt8, button: UInt8? = nil, down: Bool = false) {
-        x = UInt16((min(1, max(0, point.x)) * 65535).rounded())
-        y = UInt16((min(1, max(0, point.y)) * 65535).rounded())
+        updatePointer(point)
         var data = Data([button == nil ? 1 : down ? 2 : 3, mods])
         if let button {
             if down { buttons.insert(button) } else if buttons.remove(button) == nil { return }
@@ -82,6 +81,13 @@ final class RemoteInput {
         data.put(y)
         data.put(seq)
         send(data, button == nil && buttons.isEmpty)
+    }
+
+    /// Updates the coordinate carried by subsequent wheel frames without
+    /// emitting a redundant mouse-move packet.
+    func updatePointer(_ point: CGPoint) {
+        x = UInt16((min(1, max(0, point.x)) * 65535).rounded())
+        y = UInt16((min(1, max(0, point.y)) * 65535).rounded())
     }
 
     func scroll(dx: Float, dy: Float, pixels: Bool, mods: UInt8,
@@ -98,11 +104,12 @@ final class RemoteInput {
         data.put(y)
         data.put((-dx).bitPattern)
         data.put((-dy).bitPattern)
-        // Scrolling is a replaceable high-rate stream. Prefer the existing
-        // unordered, non-retransmitting mouse channel so a lost wheel update
-        // cannot hold keyboard or button events behind it. Receiver.send falls
-        // back to the reliable input channel when the mouse channel is absent.
-        send(data, true)
+        // Only replaceable changed frames use the unordered mouse channel.
+        // Boundary frames stay reliable so a lost ended/cancelled event cannot
+        // leave the host in a pressed or rubber-band state.
+        let boundary = phase == 128 || phase == 1 || phase == 4 || phase == 8
+            || momentum == 1 || momentum == 3
+        send(data, !boundary)
     }
 
     private func sendMagnify(_ phase: String, at point: CGPoint, amount: CGFloat = 0) {

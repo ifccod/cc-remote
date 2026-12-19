@@ -17,8 +17,12 @@ import AppKit
         input.inputFeatures = ["wheel-phase", "rotate", "smart-zoom"]
         var frames = [Data]()
         var observedScrollHover = false
+        var observedScrollBoundaryReliable = false
         input.send = { data, hover in
-            if data.first == 7 { observedScrollHover = hover }
+            if data.first == 7 {
+                if data[3] == 2 { observedScrollHover = hover }
+                if data[3] == 1 { observedScrollBoundaryReliable = !hover }
+            }
             precondition(!hover || data.first == 4 || data.first == 7)
             frames.append(data)
         }
@@ -144,7 +148,10 @@ import AppKit
         desktop.stop()
         precondition(!desktop.requiresClick && frames.isEmpty)
         input.scroll(dx: 1, dy: 2, pixels: true, mods: 0, phase: 1, momentum: 2, continuous: true)
-        precondition(frames.count == 1 && frames[0].first == 7 && frames[0][3] == 1 && frames[0][4] == 2 && observedScrollHover)
+        precondition(frames.count == 1 && frames[0].first == 7 && frames[0][3] == 1 && frames[0][4] == 2 && observedScrollBoundaryReliable)
+        frames.removeAll()
+        input.scroll(dx: 0.5, dy: 0.75, pixels: true, mods: 0, phase: 2, momentum: 2, continuous: true)
+        precondition(frames.count == 1 && frames[0].first == 7 && frames[0][3] == 2 && observedScrollHover)
         frames.removeAll()
         let legacyInput = RemoteInput()
         var legacyFrames = [Data]()

@@ -282,6 +282,29 @@ final class BinaryInputTests: XCTestCase {
     }
 
     @MainActor
+    func testBinaryWheelRetainsFractionalScrollAndFixedPointDelta() {
+        var posted: [CGEvent] = []
+        let session = PlatformInputSession(bounds: CGRect(x: 0, y: 0, width: 1001, height: 1001)) {
+            posted.append($0)
+        }
+
+        // Thirty 0.35px packets used to round to zero individually. The
+        // residual accumulator must produce the equivalent ten point delta,
+        // while each event keeps its precise fixed-point delta for AppKit.
+        for _ in 0..<30 {
+            session.handleDirect(Self.makeWheelFrame(dx: 0, dy: 0.35))
+        }
+        XCTAssertEqual(posted.count, 30)
+        let pointTotal = posted.reduce(Int64(0)) {
+            $0 + $1.getIntegerValueField(.scrollWheelEventPointDeltaAxis1)
+        }
+        XCTAssertEqual(pointTotal, -10)
+        XCTAssertTrue(posted.contains {
+            abs($0.getDoubleValueField(CGEventField(rawValue: 93)!)) > 0.3
+        })
+    }
+
+    @MainActor
     func testGestureEventsUseDistinctRotateAndMagnifySubtypes() throws {
         var posted: [CGEvent] = []
         let session = PlatformInputSession(bounds: CGRect(x: 0, y: 0, width: 1001, height: 1001)) {
