@@ -149,11 +149,12 @@ final class NonModalAlert: NSObject {
         controller.buttonClicked(controller.alert.buttons[index])
         return true
     }
+    #endif
 
+    // 配对请求在别处确认或过期时，正式版也要能收起对应弹窗。
     static func dismiss(tag: String) {
         active.first(where: { $0.tag == tag })?.finish(.cancel)
     }
-    #endif
 
     deinit {
         NotificationCenter.default.removeObserver(self)
