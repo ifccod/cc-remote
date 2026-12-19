@@ -207,6 +207,8 @@ extension Viewer: NSApplicationDelegate {}
         return button
     }
     private lazy var cancel = NSButton(title: "取消", target: self, action: #selector(disconnect))
+    private lazy var trust = NSButton(title: "设为可信主机…", target: self, action: #selector(toggleTrust))
+    private var pairingTask: Task<Void, Never>?
     private var api: HostAPI?
     private var host: Host?
     private var receiver: Receiver?
@@ -275,6 +277,11 @@ extension Viewer: NSApplicationDelegate {}
         for box in [viewer.systemKeys, viewer.gestures, viewer.autoCapture] {
             precondition(root.bounds.contains(box.convert(box.bounds, to: root)) && box.target === viewer, "键鼠输入开关不可见")
         }
+        viewer.trust.isHidden = false
+        viewer.trust.title = "✓ 可信主机 · 忘记…"
+        root.layoutSubtreeIfNeeded()
+        precondition(root.bounds.contains(viewer.trust.convert(viewer.trust.bounds, to: root)) && viewer.trust.target === viewer, "可信主机按钮不可见")
+        viewer.trust.isHidden = true
         viewer.status.stringValue = savedStatus
         let menu = viewer.desktopActionsMenu()
         precondition(menu.items.map(\.title) == RemoteAction.allCases.map(\.rawValue) && menu.items.allSatisfy { $0.target === viewer }, "桌面操作菜单不完整")
@@ -385,7 +392,10 @@ extension Viewer: NSApplicationDelegate {}
         for button in [connect, cancel] { button.controlSize = .large }
         connect.widthAnchor.constraint(greaterThanOrEqualToConstant: 120).isActive = true
         form.setCustomSpacing(14, after: help)
-        form.addArrangedSubview(NSStackView(views: [connect, cancel]))
+        trust.isHidden = true
+        trust.bezelStyle = .inline
+        trust.toolTip = "配对后，这台 Mac 以后连接该主机无需口令。需在主机上核对配对码。"
+        form.addArrangedSubview(NSStackView(views: [connect, cancel, trust]))
         status.preferredMaxLayoutWidth = 495
         status.maximumNumberOfLines = 3
         form.addArrangedSubview(status)
@@ -667,6 +677,67 @@ extension Viewer: NSApplicationDelegate {}
         status.stringValue = "已断开。"
     }
 
+    // 旧主机不支持配对时隐藏入口，保留手动口令流程。
+    private func updateTrust() {
+        trust.isHidden = host?.pairingSupported != true
+        trust.title = api?.isTrusted == true ? "✓ 可信主机 · 忘记…" : "设为可信主机…"
+    }
+
+    @objc private func toggleTrust() {
+        guard let api, window.attachedSheet == nil else { return }
+        if api.isTrusted {
+            let alert = NSAlert()
+            alert.messageText = "忘记这台主机？"
+            alert.informativeText = "本机将删除配对密钥，下次连接需要口令。主机上的记录需在主机菜单栏「可信设备」中撤销。"
+            alert.addButton(withTitle: "取消").keyEquivalent = "\r"
+            alert.addButton(withTitle: "忘记").hasDestructiveAction = true
+            alert.beginSheetModal(for: window) { [weak self] response in
+                guard response == .alertSecondButtonReturn else { return }
+                api.forgetPairing()
+                self?.updateTrust()
+            }
+            return
+        }
+        trust.isEnabled = false
+        pairingTask = Task { [weak self] in
+            defer { self?.trust.isEnabled = true }
+            do {
+                let name = Foundation.Host.current().localizedName ?? "Mac"
+                let request = try await api.requestPairing(deviceName: name)
+                guard let self, let code = request["code"] as? String, !Task.isCancelled else { return }
+                let alert = NSAlert()
+                alert.messageText = "请在主机上核对配对码"
+                alert.informativeText = "主机会弹出确认窗口。配对码一致时，在主机上点「允许」。5 分钟内有效。"
+                let label = NSTextField(labelWithString: code)
+                label.font = .monospacedSystemFont(ofSize: 30, weight: .semibold)
+                label.alignment = .center
+                label.setAccessibilityLabel("配对码 " + code.map(String.init).joined(separator: " "))
+                label.frame = NSRect(x: 0, y: 0, width: 260, height: 40)
+                alert.accessoryView = label
+                alert.addButton(withTitle: "取消")
+                alert.beginSheetModal(for: self.window) { [weak self] _ in self?.pairingTask?.cancel() }
+                // 主机确认后设备出现在可信列表；轮询到过期为止，取消或关窗即停止。
+                for _ in 0..<300 where !Task.isCancelled {
+                    try await Task.sleep(nanoseconds: 1_000_000_000)
+                    if try await api.pairingStatus()["trusted"] as? Bool == true {
+                        if let sheet = self.window.attachedSheet { self.window.endSheet(sheet) }
+                        self.status.stringValue = "已设为可信主机。以后连接无需口令，可随时在此忘记。"
+                        self.updateTrust()
+                        return
+                    }
+                }
+                if !Task.isCancelled, let sheet = self.window.attachedSheet {
+                    self.window.endSheet(sheet)
+                    self.status.stringValue = "配对码已过期，请重新发起。"
+                }
+            } catch {
+                guard !Task.isCancelled, let self else { return }
+                if let sheet = self.window.attachedSheet { self.window.endSheet(sheet) }
+                self.status.stringValue = (error as? ViewerError)?.message ?? "配对失败，请稍后重试。"
+            }
+        }
+    }
+
     private func reset() {
         api = nil
         host = nil
@@ -682,6 +753,8 @@ extension Viewer: NSApplicationDelegate {}
         cancel.isHidden = true
         cancel.title = "取消"
         cancel.action = #selector(disconnect)
+        pairingTask?.cancel()
+        trust.isHidden = true
     }
 
     @objc private func changeHost() { disconnect(); reset(); status.stringValue = "请输入新的主机链接。" }
@@ -728,6 +801,7 @@ extension Viewer: NSApplicationDelegate {}
                     cancel.title = "更换主机"
                     cancel.action = #selector(changeHost)
                     status.stringValue = remote.accessibility == false ? "主机未授权辅助功能，可能只能观看。" : "请选择显示器。智能适配会调整主机的虚拟屏，断开后保留。"
+                    updateTrust()
                 }
             } catch {
                 guard !Task.isCancelled else { return }

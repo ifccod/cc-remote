@@ -256,6 +256,8 @@ final class HostAPI {
         return result
     }
 
+    var isTrusted: Bool { pairing?.trusted == true }
+
     func forgetPairing() {
         if let hostFingerprint { ViewerPairingKeychain.remove(hostFingerprint: hostFingerprint) }
         pairing = nil
