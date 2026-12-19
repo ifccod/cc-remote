@@ -16,6 +16,7 @@
 | TailRTC + VideoToolbox H.264 | 1280×720，29.9 distinct fps，capture-to-render p50/p95 10.9/24.4 ms，45 个样本，平均编码耗时字段由 stats 测试验证 | `TAILREMOTE_WEBRTC_LOCAL_PATH=... swift test -c release ... --filter test01_H264CleanConnectAndFrameDecode` |
 | TailRTC + VideoToolbox HEVC | 1280×720，30.1 distinct fps，capture-to-render p50/p95 8.1/13.1 ms，30 个样本 | 同上，`test02_HEVCConnectAndFrameDecode` |
 | 编码统计 | `test09_StatsReportsAvgEncodeMsAndTotalEncodeTime` 通过 | 同一 release MediaTransportTests |
+| 带宽阶跃 | available 12.90→1.29→12.09 Mbps；offered 2.40→1.74→2.41 Mbps；接收 2.50→1.71→2.41 Mbps；distinct fps 29.7/30.1/29.9；平均队列 18.1 ms，队列丢弃 55 | `test06_BandwidthStepAdaptation20to2to10Mbps` |
 | 现有黑盒参考 | 4K60 HEVC 60.0 fps、稳态 p50/p95/p99 18.0/21.2/22.1 ms；1440p120 HEVC 120.3 fps、8.8/10.8/11.7 ms | `tailrtc/README.md` 中已发布的 M158 对比数据，尚未在本次基线重新采集 |
 
 ## 包体优化提交 `08b7b73`
