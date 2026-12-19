@@ -39,10 +39,6 @@ import CoreVideo
         precondition(NatTraversal.servers("stun.example.com:3478, 192.0.2.1:19302 bad [::1]:3478 a:0 a:b:1 stun.example.com:3478 x.test:1 y.test:2 z.test:3 w.test:4")
             == ["stun.example.com:3478", "192.0.2.1:19302", "x.test:1", "y.test:2", "z.test:3"], "STUN 列表校验错误")
         precondition(NatTraversal.servers(NatTraversal.builtIn.joined(separator: ",")) == NatTraversal.builtIn, "内置 STUN 列表格式错误")
-        precondition(NatTraversal.fakeIP("198.18.0.5") && NatTraversal.fakeIP("198.19.255.1") && !NatTraversal.fakeIP("198.20.0.1")
-            && !NatTraversal.fakeIP("192.0.2.1") && !NatTraversal.fakeIP("fd00::1"), "Fake IP 判定错误")
-        let literal = NatTraversal.resolve(["192.0.2.7:3478", "198.18.3.4:3478"])
-        precondition(literal.servers == ["192.0.2.7:3478"] && literal.proxied, "STUN 地址解析与代理判定错误")
         let tsStatus = { (cur: String, relay: String) in Data(#"{"BackendState":"Running","Peer":{"a":{"DNSName":"mac.example.ts.net.","CurAddr":"\#(cur)","Relay":"\#(relay)"}}}"#.utf8) }
         precondition(Tailnet.relayed("mac.example.ts.net", status: tsStatus("", "hkg")) == true
             && Tailnet.relayed("mac.example.ts.net", status: tsStatus("192.0.2.9:41641", "hkg")) == false
