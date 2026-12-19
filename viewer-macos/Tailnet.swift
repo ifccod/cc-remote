@@ -7,29 +7,19 @@ public enum Tailnet {
         name.range(of: "^[a-zA-Z0-9.-]+$", options: .regularExpression) != nil
     }
 
-    private static func node(_ name: String, status: Data) -> [String: Any]? {
+    static func address(for name: String, status: Data) -> String? {
         guard matches(name), let root = try? JSONSerialization.jsonObject(with: status) as? [String: Any],
               root["BackendState"] as? String == "Running" else { return nil }
         let peers = root["Peer"] as? [String: [String: Any]] ?? [:]
         var nodes = Array(peers.values)
         if let me = root["Self"] as? [String: Any] { nodes.append(me) }
-        return nodes.first { node in
-            guard var dns = (node["DNSName"] as? String)?.lowercased() else { return false }
+        for node in nodes {
+            guard var dns = (node["DNSName"] as? String)?.lowercased() else { continue }
             if dns.hasSuffix(".") { dns.removeLast() }
-            return dns == name.lowercased()
+            guard dns == name.lowercased(), let addresses = node["TailscaleIPs"] as? [String] else { continue }
+            return addresses.first(where: validAddress)
         }
-    }
-
-    static func address(for name: String, status: Data) -> String? {
-        (node(name, status: status)?["TailscaleIPs"] as? [String])?.first(where: validAddress)
-    }
-
-    // 与主机 TSAccess.networkPath 同一判据：有 CurAddr 即直连，只有 Relay 时经 DERP 中继。无法判断时返回 nil。
-    static func relayed(_ name: String, status: Data) -> Bool? {
-        guard let node = node(name, status: status) else { return nil }
-        let text = { (key: String) in (node[key] as? String)?.trimmingCharacters(in: .whitespaces) ?? "" }
-        if !text("CurAddr").isEmpty { return false }
-        return text("Relay").isEmpty ? nil : true
+        return nil
     }
 
     private static func validAddress(_ address: String) -> Bool {
@@ -46,13 +36,12 @@ public enum Tailnet {
         return data
     }
 
-    static func status() -> Data? {
+    static func resolve(_ host: String) -> String? {
         let paths = ["/Applications/Tailscale.app/Contents/MacOS/Tailscale", "/Applications/Tailscale.localized/Tailscale.app/Contents/MacOS/Tailscale", "/opt/homebrew/bin/tailscale", "/usr/local/bin/tailscale"]
-        guard let cli = paths.first(where: FileManager.default.isExecutableFile) else { return nil }
-        return try? run(cli, ["status", "--json"])
+        guard let cli = paths.first(where: FileManager.default.isExecutableFile),
+              let data = try? run(cli, ["status", "--json"]) else { return nil }
+        return address(for: host, status: data)
     }
-
-    static func resolve(_ host: String) -> String? { status().flatMap { address(for: host, status: $0) } }
 
     static func curlArguments(_ request: URLRequest, address: String) throws -> [String] {
         guard let url = request.url, url.scheme == "https", let host = url.host, matches(host),

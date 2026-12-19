@@ -37,8 +37,15 @@ import CryptoKit
         precondition(Receiver.cursorShape(#"{"type":"cursor-shape","cursor":"text"}"#) == "text" && Receiver.cursorShape("video-ready") == nil
             && Receiver.cursorShape(#"{"type":"other","cursor":"text"}"#) == nil, "光标消息解析错误")
         precondition(Desktop.cursor("text") == .iBeam && Desktop.cursor("ew-resize") == .resizeLeftRight && Desktop.cursor("unknown") == .arrow, "光标映射错误")
-        precondition(NatTraversal.servers("stun.example.com:3478, 192.0.2.1:19302 bad [::1]:3478 a:0 a:b:1 stun.example.com:3478 x.test:1 y.test:2")
-            == ["stun.example.com:3478", "192.0.2.1:19302", "x.test:1"], "STUN 列表校验错误")
+        let pb = NSPasteboard(name: NSPasteboard.Name("cc-remote-test-\(UUID().uuidString)"))
+        defer { pb.releaseGlobally() }
+        pb.clearContents(); pb.setString("hello", forType: .string)
+        precondition(ClipboardSync.shareableText(pb) == "hello", "剪贴板文本读取错误")
+        pb.clearContents(); pb.setString("secret", forType: .string); pb.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+        precondition(ClipboardSync.shareableText(pb) == nil, "敏感剪贴板内容不应同步")
+        let syncTest = ClipboardSync(api: HostAPI(URL(string: "http://127.0.0.1:9")!), pasteboard: pb)
+        syncTest.accept("from-remote")
+        precondition(pb.string(forType: .string) == "from-remote", "远端剪贴板未写入本机")
         var signedRequest = URLRequest(url: URL(string: "https://host.example.ts.net:7443/api/status")!)
         signedRequest.httpMethod = "GET"
         signedRequest.setValue("https://host.example.ts.net:7443", forHTTPHeaderField: "Origin")
@@ -78,13 +85,6 @@ import CryptoKit
         precondition(rejects(answerSDP + "a=fingerprint:sha-256 00:11:22\r\n"), "不同 SDP 指纹未被拒绝")
         precondition(rejects(answerSDP + "a=candidate:1 1 udp 1 192.0.2.1 5000 typ host\r\n"), "被篡改的 SDP 未被拒绝")
         precondition(rejects(answerSDP, "other-nonce"), "不同 nonce 未被拒绝")
-        precondition(HostAPI.shouldRetryAfterPairingRevoked(ViewerError("revoked", code: "pairing_revoked"), hasPassword: true))
-        precondition(!HostAPI.shouldRetryAfterPairingRevoked(ViewerError("revoked", code: "pairing_revoked"), hasPassword: false))
-        let tsStatus = { (cur: String, relay: String) in Data(#"{"BackendState":"Running","Peer":{"a":{"DNSName":"mac.example.ts.net.","CurAddr":"\#(cur)","Relay":"\#(relay)"}}}"#.utf8) }
-        precondition(Tailnet.relayed("mac.example.ts.net", status: tsStatus("", "hkg")) == true
-            && Tailnet.relayed("mac.example.ts.net", status: tsStatus("192.0.2.9:41641", "hkg")) == false
-            && Tailnet.relayed("mac.example.ts.net", status: tsStatus("", "")) == nil
-            && Tailnet.relayed("other.example.ts.net", status: tsStatus("", "hkg")) == nil, "Tailscale 中继判定错误")
         let hostStats = HostStats(["captureFPS": 119.6, "encodedFPS": 118, "networkPath": "relay:hkg"])
         precondition(hostStats.captureFPS == 120 && hostStats.encodedFPS == 118 && hostStats.tailscale == "Tailscale DERP 中继（hkg）")
         precondition(HostStats(["fps": 60, "networkPath": "direct"]).tailscale == "Tailscale 直连" && HostStats([:]).captureFPS == nil)

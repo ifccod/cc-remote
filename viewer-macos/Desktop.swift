@@ -4,6 +4,7 @@ import AVFoundation
 final class Desktop: NSView {
     let input = RemoteInput()
     var captureChanged: ((String) -> Void)?
+    var controlChanged: ((Bool) -> Void)?
     var toolbar: NSView?
     var systemKeys = false {
         didSet {
@@ -158,6 +159,7 @@ final class Desktop: NSView {
         guard !controlling, clicked || !requiresClick, inside else { return }
         paused = false
         controlling = true
+        controlChanged?(true)
         Self.cursor(remoteCursor).set()
         if systemKeys && AXIsProcessTrusted() { installTap() }
         captureChanged?(tap != nil ? "远程控制 · 系统快捷键" : "远程控制 · 窗口快捷键")
@@ -165,8 +167,10 @@ final class Desktop: NSView {
 
     func releaseControl(pause: Bool = false) {
         if pause { paused = true }
+        let was = controlling
         if controlling { NSCursor.arrow.set() }
         controlling = false
+        if was { controlChanged?(false) }
         if let tap { CFMachPortInvalidate(tap); self.tap = nil }
         input.release()
         captureChanged?(paused ? "本机控制 · 点击画面恢复" : active && !autoCapture ? "本机控制 · 点击画面接管" : "本机控制")
