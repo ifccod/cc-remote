@@ -85,3 +85,11 @@ TailRTC RTP playout-delay 在 RTT 15–20 ms 时不再写入 `0xFFFF` 留用旧�
 主机数据通道回调现在在 C IO 回调中识别输入负载，直接投递到每个会话的 `.userInteractive` 串行队列。键盘、按钮、滚轮和手势保持到达顺序，`releaseHeld`/切换显示器在关闭或变更时同步排空队列。非输入控制消息继续在主线程处理。`PlatformInputSession` 的 `IsSecureEventInputEnabled()` 检查缓存 100ms，减少高频输入的 Carbon 调用。
 
 验证：release `BinaryInputTests/testGestureEventsUseDistinctRotateAndMagnifySubtypes` 通过，之后的 Viewer `--test` 会覆盖输入与释放回环。Swift 5 编译仍有项目既有的 XCTest 并发警告，没有新增编译错误。
+
+## 01:15 验证记录
+
+- Node 22：`~/.nvm/versions/node/v22.22.0/bin/node --test tests/*.test.mjs`，158/158 通过。
+- Web 资源：`python3 scripts/minify-web.py --check`，自测通过且 19 个 JS 文件校验通过。
+- Viewer：`SIGN_IDENTITY=- bash viewer-macos/build.sh --test`，Bonjour、信令、手势、H.264/H.265 工厂和三路回环均通过。
+- TailRTC：Release CTest 10/10 通过。
+- 完整 `TAILREMOTE_SKIP_WEBRTC=1 swift test --package-path macos --disable-automatic-resolution` 已完成构建，但当前签名机 Keychain 读取在既有 `DirectSameDeviceTests/testHostControllerStatusAndOfferSameDeviceRules` 处阻塞，未把该挂起过程记为通过。目标 BinaryInput 测试已单独通过。
