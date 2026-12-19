@@ -107,6 +107,8 @@ SWIFT
 3. 以约 3 秒作为候选尝试的初始实验值。成功后仅保留一个活动会话，失败则清理尝试、释放输入并回落到可用的 Tailscale 路径。无兜底时明确说明失败原因，保留重试入口。不得降级到无认证 HTTP、放开 IPv6 或修改系统网络设置。
 4. 测试同网段、异地不同出口、UDP 阻断、仅 IPv6 候选、Tailscale 不可用、网络切换和用户主动取消。每次检查旧会话回收、权限不扩大、输入不重复投递。保留浏览器旧版交互，未支持的路径不显示为已连接。
 
+**本地完成记录（当前提交后）**　媒体信令保留在已认证 Tailscale HTTPS 或用户显式开启的局域网直连，控制端继续过滤 IPv6 SDP 候选，不发公网 STUN。主机会话状态增加 `pathState`，枚举包含 `tailscale-signaling`、`direct-probing`、`direct-connected`、`direct-timeout`、`direct-cancelled`、`direct-credentials-invalid` 和 `tailscale-fallback`。新增 `MediaPathStateTests` 覆盖超时、取消、凭据失效和回落模拟。仓库没有 `research/nat-traversal.md`，异地公网 NAT 实测和外部 STUN 仍未启用。
+
 ## 发布前检查
 
 - [ ] 复核实测表、已知限制及两端权限说明。记录能复现的失败案例。更新 README 和新建 `docs/cc-remote-3.0.0.md`，分别列出已交付与尚未支持的功能。
