@@ -168,17 +168,14 @@ final class MediaEngine {
                 "captureWidth": capture.width,
                 "captureHeight": capture.height
             ]
-            let networkPath: String? = if session.direct { nil } else if let viewer = session.viewer {
-                TSAccess.connectionPath(for: viewer.ID, fallback: viewer.networkPath)
-            } else { nil }
-            summary["pathState"] = MediaPathState.sessionState(direct: session.direct, networkPath: networkPath).rawValue
             if let encoder = snap.encoder { summary["encoder"] = encoder; summary["encoderImplementation"] = encoder }
             if let width = snap.width { summary["width"] = width; summary["streamWidth"] = width }
             if let height = snap.height { summary["height"] = height; summary["streamHeight"] = height }
             if let framesEncoded = snap.framesEncoded { summary["framesEncoded"] = framesEncoded }
             if let fps = snap.fps { summary["fps"] = fps; summary["encodedFPS"] = fps }
-            if let networkPath {
-                summary["networkPath"] = networkPath
+            if !session.direct, let viewerID = session.viewer?.ID,
+               let path = TSAccess.connectionPath(for: viewerID, fallback: session.viewer?.networkPath) {
+                summary["networkPath"] = path
             }
             summaries.append(summary)
         }
@@ -375,11 +372,10 @@ final class MediaEngine {
         if let encoded = result["framesPerSecond"] { result["encodedFPS"] = encoded }
         if let width = result["frameWidth"] { result["streamWidth"] = width }
         if let height = result["frameHeight"] { result["streamHeight"] = height }
-        let networkPath: String? = if session.direct { nil } else if let viewer = session.viewer {
-            TSAccess.connectionPath(for: viewer.ID, fallback: viewer.networkPath)
-        } else { nil }
-        result["pathState"] = MediaPathState.sessionState(direct: session.direct, networkPath: networkPath).rawValue
-        if let networkPath { result["networkPath"] = networkPath }
+        if !session.direct, let viewerID = session.viewer?.ID,
+           let path = TSAccess.connectionPath(for: viewerID, fallback: session.viewer?.networkPath) {
+            result["networkPath"] = path
+        }
         #if !TAILREMOTE_RELEASE_APP
         if includeExtended {
             result["hostMonoMs"] = FrameTrace.nowMs
