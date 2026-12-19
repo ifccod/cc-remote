@@ -111,6 +111,7 @@ final class TailRTCSession {
         var maxBitrateCapBps: Int = 25_000_000
         var fixedBenchmarkBitrateBps: Int?
         var pendingBitrateBps: Int?
+        var directPath = false
         var pendingInboundDCBytes: Int = 0
         var pendingInboundDCItems: Int = 0
         var pacerActive = false
@@ -464,10 +465,13 @@ final class TailRTCSession {
             throw MediaError("No host IP available for TailRTC negotiation.")
         }
 
-        let capMbps = min(max(options.maxBitrateMbps ?? 25, 1), 50)
+        // A direct LAN/Tailscale path has enough headroom for a higher initial
+        // rate. Relay sessions retain the conservative 25 Mbps ceiling.
+        let defaultCapMbps = options.direct ? 40 : 25
+        let capMbps = min(max(options.maxBitrateMbps ?? defaultCapMbps, 1), 50)
         let capBps = capMbps * 1_000_000
         let fixedBps = options.fixedBenchmarkBitrateBps
-        let initialBitrateBps = fixedBps ?? min(capBps, 4_000_000)
+        let initialBitrateBps = fixedBps ?? min(capBps, options.direct ? 12_000_000 : 4_000_000)
 
         let requestedRaw = (options.codec ?? "auto").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         let preferredRaw = (options.preferredCodec ?? "H264").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
@@ -525,6 +529,7 @@ final class TailRTCSession {
         stateLock.withLock { state in
             state.maxBitrateCapBps = capBps
             state.fixedBenchmarkBitrateBps = fixedBps
+            state.directPath = options.direct
             state.targetBitrateBps = initialBitrateBps
             state.pendingBitrateBps = nil
             state.pendingKeyFrame = true

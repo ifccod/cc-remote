@@ -71,3 +71,7 @@ ScreenCaptureKit 的 `queueDepth` 从 6 降为 3，限制编码或传输短时�
 ## P5 修复播放延迟策略的区间空洞
 
 TailRTC RTP playout-delay 在 RTT 15–20 ms 时不再写入 `0xFFFF` 留用旧值，改为连续的 `<3 ms → 0`、`3–20 ms → 20 ms`、`≥20 ms → 100 ms` 上限。Release CMake/CTest 的 10 项 TailRTC 测试全部通过。
+
+## P4 局域网起始码率与运动期码率
+
+`MediaTransportOfferOptions.direct` 会将默认上限设为 40 Mbps、编码器初始目标设为 12 Mbps。中继路径仍使用 25 Mbps 和 4 Mbps。直连路径运动帧的临时码率折扣从 20% 收窄为 5%，中继安全折扣保持不变。现有 Viewer 回环、编译和 TailRTC CTest 均通过。实际网络 BWE 仍会根据 RTT、排队和丢包动态下调，未绕过拥塞控制。

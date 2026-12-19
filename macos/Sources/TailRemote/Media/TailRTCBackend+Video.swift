@@ -138,7 +138,10 @@ extension TailRTCSession {
         } else if isSettle {
             effectiveBps = bps
         } else {
-            effectiveBps = Int(Double(bps) * 0.80)
+            let directPath = stateLock.withLock { $0.directPath }
+            // Keep the relay safety margin, while avoiding an unnecessary
+            // 20% quality step-down on a clean direct path.
+            effectiveBps = Int(Double(bps) * (directPath ? 0.95 : 0.80))
         }
         let clamped = max(300_000, effectiveBps)
         _ = VTSessionSetProperty(
