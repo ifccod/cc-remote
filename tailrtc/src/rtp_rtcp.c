@@ -73,10 +73,10 @@ void tailrtc_rtp_sender_update_playout_delay(tailrtc_rtp_sender_t *sender,
     if (!sender || !(rtt_ms > 0.0)) {
         return;
     }
-    unsigned max_10ms = (rtt_ms < 3.0) ? 0u : (rtt_ms < 15.0) ? 2u : (rtt_ms >= 20.0) ? 10u : 0xFFFFu;
-    if (max_10ms <= 0xFFFu) {
-        tailrtc_rtp_sender_set_playout_delay_bounds(sender, 0u, max_10ms);
-    }
+    // Keep the LAN/WAN transition continuous. The old 15–20 ms interval
+    // encoded 0xFFFF and left the previous delay active indefinitely.
+    unsigned max_10ms = (rtt_ms < 3.0) ? 0u : (rtt_ms < 20.0) ? 2u : 10u;
+    tailrtc_rtp_sender_set_playout_delay_bounds(sender, 0u, max_10ms);
 }
 
 void tailrtc_rtp_sender_set_twcc(tailrtc_rtp_sender_t *sender,

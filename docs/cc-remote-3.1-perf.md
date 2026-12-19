@@ -67,3 +67,7 @@ TAILREMOTE_SKIP_WEBRTC=1 swift test -c release --package-path macos --disable-au
 ## P6 采集队列深度
 
 ScreenCaptureKit 的 `queueDepth` 从 6 降为 3，限制编码或传输短时落后时的采集积压。此改动不触碰已测得的 VideoToolbox HEVC 低延迟设置。`SIGN_IDENTITY=- bash viewer-macos/build.sh --test` 通过。
+
+## P5 修复播放延迟策略的区间空洞
+
+TailRTC RTP playout-delay 在 RTT 15–20 ms 时不再写入 `0xFFFF` 留用旧值，改为连续的 `<3 ms → 0`、`3–20 ms → 20 ms`、`≥20 ms → 100 ms` 上限。Release CMake/CTest 的 10 项 TailRTC 测试全部通过。
