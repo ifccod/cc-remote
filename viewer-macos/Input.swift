@@ -87,10 +87,12 @@ final class RemoteInput {
     func scroll(dx: Float, dy: Float, pixels: Bool, mods: UInt8,
                 phase: UInt8 = 0, momentum: UInt8 = 0, continuous: Bool = false) {
         var data: Data
+        let flags: UInt8 = pixels ? 3 : 2
         if inputFeatures.contains("wheel-phase") {
-            data = Data([7, mods, (pixels ? 1 : 0) | 2 | (continuous ? 4 : 0), phase, momentum])
+            let wheelFlags: UInt8 = continuous ? flags | 4 : flags
+            data = Data([7, mods, wheelFlags, phase, momentum])
         } else {
-            data = Data([4, mods, (pixels ? 1 : 0) | 2])
+            data = Data([4, mods, flags])
         }
         data.put(x)
         data.put(y)
