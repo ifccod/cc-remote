@@ -410,7 +410,7 @@ def main() -> int:
             mode_requests.clear()
             load_display_and_open_panel("mac-1")
             mac_before = read_match_state()
-            if mac_before != {"label": "Match my screen (1280 × 800)", "disabled": False, "dotHidden": False}:
+            if mac_before != {"label": "匹配本机屏幕 (1280 × 800)", "disabled": False, "dotHidden": False}:
                 raise RuntimeError(f"Notched macOS fullscreen pre-match mismatch: {mac_before!r}")
 
             cdp.evaluate("document.querySelector('#panel [data-match]').click()", session_id)
@@ -421,7 +421,7 @@ def main() -> int:
             if mode_requests[-1] != ("/api/displays/mac-1/mode", {"width": 1280, "height": 800, "hiDPI": True}):
                 raise RuntimeError(f"Unexpected macOS mode POST payload: {mode_requests[-1]!r}")
             mac_after = read_match_state()
-            if mac_after != {"label": "Matched (1280 × 800)", "disabled": True, "dotHidden": True}:
+            if mac_after != {"label": "已匹配 (1280 × 800)", "disabled": True, "dotHidden": True}:
                 raise RuntimeError(f"Notched macOS fullscreen post-match mismatch: {mac_after!r}")
 
             # 2) Notched MacBook fullscreen against Windows host
@@ -443,7 +443,7 @@ def main() -> int:
             mode_requests.clear()
             load_display_and_open_panel("win-1")
             win_before = read_match_state()
-            if win_before != {"label": "Match my screen (2560 × 1600)", "disabled": False, "dotHidden": False}:
+            if win_before != {"label": "匹配本机屏幕 (2560 × 1600)", "disabled": False, "dotHidden": False}:
                 raise RuntimeError(f"Notched Windows fullscreen pre-match mismatch: {win_before!r}")
 
             cdp.evaluate("document.querySelector('#panel [data-match]').click()", session_id)
@@ -482,7 +482,7 @@ def main() -> int:
             ]
             load_display_and_open_panel("ext-1")
             ext_state = read_match_state()
-            if ext_state != {"label": "Matched (1920 × 1080)", "disabled": True, "dotHidden": True}:
+            if ext_state != {"label": "已匹配 (1920 × 1080)", "disabled": True, "dotHidden": True}:
                 raise RuntimeError(f"External 1080p fullscreen match check failed: {ext_state!r}")
 
             # 4) Delayed stale /api/status across panel close + reopen while mode POST is in flight
@@ -543,7 +543,7 @@ def main() -> int:
             race_hooks.pop("mode_post_seen", None)
             race_hooks.pop("stale_status_gate", None)
             race_after = read_match_state()
-            if race_after != {"label": "Matched (1280 × 800)", "disabled": True, "dotHidden": True}:
+            if race_after != {"label": "已匹配 (1280 × 800)", "disabled": True, "dotHidden": True}:
                 raise RuntimeError(f"Stale /api/status overwrote applied mode after panel reopen: {race_after!r}")
 
             # 5) Regression (#42): connected Windows mode change stays on existing WebRTC session unless reconnectRequired
@@ -583,7 +583,7 @@ def main() -> int:
             offers_connected = len(offer_requests)
             cdp.evaluate(
                 """(() => {
-                  const sel = document.querySelector('#panel select');
+                  const sel = document.querySelector('#panel .displayMode select');
                   if (!sel) throw new Error('Windows resolution <select> not found');
                   sel.value = '2560 × 1664';
                   sel.dispatchEvent(new Event('change'));
@@ -604,7 +604,7 @@ def main() -> int:
             race_hooks["mode_reconnect_required"] = True
             cdp.evaluate(
                 """(() => {
-                  const sel = document.querySelector('#panel select');
+                  const sel = document.querySelector('#panel .displayMode select');
                   if (!sel) throw new Error('Windows resolution <select> not found');
                   sel.value = '2560 × 1600';
                   sel.dispatchEvent(new Event('change'));
