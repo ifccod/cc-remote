@@ -402,6 +402,7 @@ final class Receiver: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegat
     var onFrame: ((CVPixelBuffer) -> Void)?
     var onReady: (() -> Void)?
     var onFailure: ((String) -> Void)?
+    var onCursor: ((String) -> Void)?
     private let frameLock = NSLock()
     private var latest: CVPixelBuffer?
     private var frames = 0
@@ -498,6 +499,7 @@ final class Receiver: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegat
         onFailure = nil
         onFrame = nil
         onReady = nil
+        onCursor = nil
     }
 
     private func fail(_ message: String) { if !closed { onFailure?(message) } }
@@ -551,7 +553,16 @@ final class Receiver: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegat
         guard !buffer.isBinary, buffer.data.count < 128, let text = String(data: buffer.data, encoding: .utf8) else { return }
         if ["session-replaced", "direction-switched"].contains(text) {
             DispatchQueue.main.async { [weak self] in self?.fail("主机已切换会话。") }
+        } else if let cursor = Self.cursorShape(text) {
+            DispatchQueue.main.async { [weak self] in if self?.closed == false { self?.onCursor?(cursor) } }
         }
+    }
+
+    // 主机每 75 ms 比对一次系统光标，只在形状变化时发送 {"type":"cursor-shape","cursor":"text"}。
+    static func cursorShape(_ text: String) -> String? {
+        guard text.hasPrefix("{"), let json = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
+              json["type"] as? String == "cursor-shape", let cursor = json["cursor"] as? String else { return nil }
+        return cursor
     }
     func peerConnection(_ pc: RTCPeerConnection, didChange state: RTCSignalingState) {}
     func peerConnection(_ pc: RTCPeerConnection, didAdd stream: RTCMediaStream) {}

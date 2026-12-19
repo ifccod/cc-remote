@@ -32,6 +32,21 @@ final class Desktop: NSView {
     private var paused = false
     private var controlling = false
     private var format: CMVideoFormatDescription?
+    // 远端光标不画进视频，接管时用本机硬件光标显示远端形状，零延迟跟手。
+    var remoteCursor = "default" { didSet { if controlling { Self.cursor(remoteCursor).set() } } }
+    static func cursor(_ name: String) -> NSCursor {
+        switch name {
+        case "text": return .iBeam
+        case "pointer": return .pointingHand
+        case "grab": return .openHand
+        case "grabbing": return .closedHand
+        case "ew-resize": return .resizeLeftRight
+        case "ns-resize": return .resizeUpDown
+        case "crosshair": return .crosshair
+        case "not-allowed": return .operationNotAllowed
+        default: return .arrow
+        }
+    }
     var resolution: String { "\(Int(size.width))×\(Int(size.height))" }
     override var acceptsFirstResponder: Bool { true }
 
@@ -113,6 +128,7 @@ final class Desktop: NSView {
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
         video.flushAndRemoveImage()
+        remoteCursor = "default"
         format = nil
         size = .zero
         needsLayout = true
@@ -142,12 +158,14 @@ final class Desktop: NSView {
         guard !controlling, clicked || !requiresClick, inside else { return }
         paused = false
         controlling = true
+        Self.cursor(remoteCursor).set()
         if systemKeys && AXIsProcessTrusted() { installTap() }
         captureChanged?(tap != nil ? "远程控制 · 系统快捷键" : "远程控制 · 窗口快捷键")
     }
 
     func releaseControl(pause: Bool = false) {
         if pause { paused = true }
+        if controlling { NSCursor.arrow.set() }
         controlling = false
         if let tap { CFMachPortInvalidate(tap); self.tap = nil }
         input.release()
@@ -203,7 +221,13 @@ final class Desktop: NSView {
     override func mouseEntered(with event: NSEvent) { enter() }
     override func mouseExited(with event: NSEvent) { releaseControl() }
     override func mouseMoved(with event: NSEvent) {
-        if let toolbar { toolbar.isHidden = controlling && convert(event.locationInWindow, from: nil).y < bounds.maxY - 65 }
+        let local = convert(event.locationInWindow, from: nil)
+        if let toolbar { toolbar.isHidden = controlling && local.y < bounds.maxY - 65 }
+        // AppKit 会在跨越子视图时把光标重置为箭头，接管期间每次移动重新设置。
+        if controlling {
+            let overBar = toolbar.map { !$0.isHidden && $0.frame.contains(local) } == true
+            (overBar || !video.frame.contains(local) ? NSCursor.arrow : Self.cursor(remoteCursor)).set()
+        }
         if let p = point(event) { input.pointer(p, mods: RemoteInput.modifiers(event.modifierFlags)) }
     }
     override func mouseDragged(with event: NSEvent) { mouseMoved(with: event) }

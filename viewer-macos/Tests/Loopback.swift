@@ -33,6 +33,9 @@ import CoreVideo
             "P": ("candidate-pair", ["localCandidateId": "L", "remoteCandidateId": "R", "currentRoundTripTime": 0.0124]),
             "L": ("local-candidate", ["candidateType": "host"]), "R": ("remote-candidate", ["candidateType": "host", "address": "192.168.1.2"]),
             "V": ("inbound-rtp", ["kind": "video", "bytesReceived": NSNumber(value: bytes), "packetsReceived": NSNumber(value: received), "packetsLost": NSNumber(value: lost)])] }
+        precondition(Receiver.cursorShape(#"{"type":"cursor-shape","cursor":"text"}"#) == "text" && Receiver.cursorShape("video-ready") == nil
+            && Receiver.cursorShape(#"{"type":"other","cursor":"text"}"#) == nil, "光标消息解析错误")
+        precondition(Desktop.cursor("text") == .iBeam && Desktop.cursor("ew-resize") == .resizeLeftRight && Desktop.cursor("unknown") == .arrow, "光标映射错误")
         let hostStats = HostStats(["captureFPS": 119.6, "encodedFPS": 118, "networkPath": "relay:hkg"])
         precondition(hostStats.captureFPS == 120 && hostStats.encodedFPS == 118 && hostStats.tailscale == "Tailscale DERP 中继（hkg）")
         precondition(HostStats(["fps": 60, "networkPath": "direct"]).tailscale == "Tailscale 直连" && HostStats([:]).captureFPS == nil)
@@ -94,7 +97,7 @@ import CoreVideo
             defer { receiver.close(); sender.close() }
             let input = RemoteInput()
             input.send = { receiver.send($0, hover: $1) }
-            var frames = 0, sent = false
+            var frames = 0, sent = false, cursor = ""
             let collector = Messages()
             sender.onDataChannelMessage = { data in collector.add(data) }
             receiver.onFrame = { image in
@@ -103,6 +106,7 @@ import CoreVideo
                 frames += 1
             }
             receiver.onFailure = { print($0) }
+            receiver.onCursor = { cursor = $0 }
             let offer = try await receiver.offer(codec: codec, audio: false)
             precondition(!offer.contains("IN IP6") && offer == Receiver.ipv4SDP(offer))
             do {
@@ -128,9 +132,10 @@ import CoreVideo
                     input.release()
                     input.perform(.missionControl)
                     input.perform(.showDesktop)
+                    _ = sender.sendDataChannelText(#"{"type":"cursor-shape","cursor":"text"}"#)
                     sent = true
                 }
-                if frames >= 30 && collector.valid { break }
+                if frames >= 30 && collector.valid && cursor == "text" { break }
                 try await Task.sleep(nanoseconds: 16_666_667)
             }
             #if DECODER_PROBE
@@ -145,7 +150,7 @@ import CoreVideo
             precondition(later?.path == "本机回环" && later?.mbps != nil, "回环链路统计不可用")
             view.stop()
             print("\(codec) 1280×720，收到 \(frames) 帧，输入及释放校验 \(collector.valid)")
-            guard frames >= 30, collector.valid else { throw ViewerError("回环检查未通过") }
+            guard frames >= 30, collector.valid, cursor == "text" else { throw ViewerError("回环检查未通过，光标 \(cursor)") }
         }
     }
 }

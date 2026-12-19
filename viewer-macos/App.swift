@@ -844,6 +844,7 @@ extension Viewer: NSApplicationDelegate {}
         desktop.input.send = { [weak peer] data, hover in peer?.send(data, hover: hover) }
         peer.onFrame = { [weak self] image in self?.desktop.show(image) }
         peer.onFailure = { [weak self] error in self?.failed(error) }
+        peer.onCursor = { [weak self] name in self?.desktop.remoteCursor = name }
         let sdp = try await peer.offer(codec: preferred, audio: audio)
         try Task.checkCancellation()
         var request: [String: Any] = ["displayID": target.id, "sdp": sdp, "fps": rate, "showCursor": false,
