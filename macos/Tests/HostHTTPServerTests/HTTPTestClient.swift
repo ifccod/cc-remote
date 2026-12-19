@@ -21,7 +21,7 @@ final class TCPClient {
     private var fd: Int32
     private var buffer = Data()
 
-    init(host: String = "127.0.0.1", port: UInt16, localHost: String? = nil) throws {
+    init(host: String = "127.0.0.1", port: UInt16) throws {
         fd = socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { throw SocketFailure("socket") }
         var noSignal: Int32 = 1
@@ -29,19 +29,6 @@ final class TCPClient {
         var timeout = timeval(tv_sec: 10, tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout.size(ofValue: timeout)))
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout.size(ofValue: timeout)))
-        if let localHost {
-            var local = sockaddr_in()
-            local.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-            local.sin_family = sa_family_t(AF_INET)
-            local.sin_port = 0
-            local.sin_addr.s_addr = inet_addr(localHost)
-            let bound = withUnsafePointer(to: &local) {
-                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                    Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
-                }
-            }
-            guard bound == 0 else { close(); throw SocketFailure("bind") }
-        }
         var address = sockaddr_in()
         address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         address.sin_family = sa_family_t(AF_INET)

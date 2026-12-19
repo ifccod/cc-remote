@@ -2,7 +2,7 @@ import Foundation
 import XCTest
 @testable import TailRemote
 
-final class WakeOnLANTests: XCTestCase {
+final class WakeOnLANTests: SettingsIsolatedTestCase {
     func testMagicPacketExact102ByteFormat() {
         let mac = "aa:bb:cc:11:22:33"
         let packet = WakeOnLAN.magicPacket(mac: mac)

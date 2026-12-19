@@ -4,7 +4,7 @@ import Foundation
 import XCTest
 @testable import TailRemote
 
-final class DirectShortTokenTests: XCTestCase {
+final class DirectShortTokenTests: SettingsIsolatedTestCase {
     private var root: URL!
     private var server: HostHTTPServer!
     private var runTask: Task<Void, Error>!

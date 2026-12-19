@@ -4,7 +4,7 @@ import XCTest
 @testable import TailRemote
 
 @MainActor
-final class ServiceSettingsTests: XCTestCase {
+final class ServiceSettingsTests: SettingsIsolatedTestCase {
     private struct CapturedError: Equatable {
         let tag: String
         let title: String

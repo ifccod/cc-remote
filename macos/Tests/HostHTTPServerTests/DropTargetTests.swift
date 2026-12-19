@@ -2,7 +2,7 @@ import Foundation
 import XCTest
 @testable import TailRemote
 
-final class DropTargetTests: XCTestCase {
+final class DropTargetTests: SettingsIsolatedTestCase {
     @MainActor
     func testValidateFolderDestinationRequiresLiveProbeAndRejectsUnprobedHomeTraversalAndSymlinks() throws {
         let fm = FileManager.default

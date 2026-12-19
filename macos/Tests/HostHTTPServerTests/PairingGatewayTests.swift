@@ -4,7 +4,7 @@ import Foundation
 import XCTest
 @testable import TailRemote
 
-final class PairingGatewayTests: XCTestCase {
+final class PairingGatewayTests: SettingsIsolatedTestCase {
     @MainActor
     func testDirectGatewayAcceptsTrustedProofWithoutCookieAndRejectsReplayOrRevocation() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("TailRemote-pairing-gateway-\(UUID())")
@@ -106,7 +106,10 @@ final class PairingGatewayTests: XCTestCase {
         XCTAssertEqual(tamperedQuery.status, 401)
 
         XCTAssertTrue(host.revokePairing(deviceID: deviceID))
-        let revokedResponse = try await Self.requestAsync(path, port: directPort, headers: headers, sourceHost: "127.0.0.2")
+        // Rotate the direct token to clear the deliberately accumulated auth-failure
+        // window before checking the distinguishable revoked-device response.
+        try await server.configureDirect(DirectNetworkConfig(enabled: true, port: directPort, token: "B7N4Q2"))
+        let revokedResponse = try await Self.requestAsync(path, port: directPort, headers: headers)
         XCTAssertEqual(revokedResponse.status, 401)
         XCTAssertEqual(revokedResponse.json["code"] as? String, "pairing_revoked")
 
@@ -149,8 +152,8 @@ final class PairingGatewayTests: XCTestCase {
     }
 
     private static func request(_ path: String, method: String = "GET", port: UInt16,
-                                headers: [String: String] = [:], body: Data = Data(), sourceHost: String? = nil) throws -> WireResponse {
-        let client = try TCPClient(port: port, localHost: sourceHost)
+                                headers: [String: String] = [:], body: Data = Data()) throws -> WireResponse {
+        let client = try TCPClient(port: port)
         var fields = headers
         fields["Host"] = "127.0.0.1:\(port)"
         fields["Connection"] = "close"
@@ -161,8 +164,8 @@ final class PairingGatewayTests: XCTestCase {
     }
 
     private static func requestAsync(_ path: String, method: String = "GET", port: UInt16,
-                                     headers: [String: String] = [:], body: Data = Data(), sourceHost: String? = nil) async throws -> WireResponse {
-        try await Task.detached { try request(path, method: method, port: port, headers: headers, body: body, sourceHost: sourceHost) }.value
+                                     headers: [String: String] = [:], body: Data = Data()) async throws -> WireResponse {
+        try await Task.detached { try request(path, method: method, port: port, headers: headers, body: body) }.value
     }
 }
 

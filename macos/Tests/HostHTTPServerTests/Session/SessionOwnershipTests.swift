@@ -2,7 +2,7 @@ import Foundation
 import XCTest
 @testable import TailRemote
 
-final class SessionOwnershipTests: XCTestCase {
+final class SessionOwnershipTests: SettingsIsolatedTestCase {
     private let sampleSDP = [
         "v=0",
         "o=- 123456789 2 IN IP4 127.0.0.1",

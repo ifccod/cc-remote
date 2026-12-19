@@ -3,7 +3,7 @@ import Foundation
 import XCTest
 @testable import TailRemote
 
-final class DirectSameDeviceTests: XCTestCase {
+final class DirectSameDeviceTests: SettingsIsolatedTestCase {
     private var root: URL!
     private var server: HostHTTPServer?
     private var runTask: Task<Void, Error>?

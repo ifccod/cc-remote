@@ -2,7 +2,7 @@ import Foundation
 import XCTest
 @testable import TailRemote
 
-final class HostHTTPServerServeAvailabilityTests: XCTestCase {
+final class HostHTTPServerServeAvailabilityTests: SettingsIsolatedTestCase {
     private var root: URL!
     private var server: HostHTTPServer!
     private var task: Task<Void, Error>!

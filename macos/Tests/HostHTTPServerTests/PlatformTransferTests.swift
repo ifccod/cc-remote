@@ -4,7 +4,7 @@ import XCTest
 @testable import TailRemote
 
 @MainActor
-final class PlatformTransferTests: XCTestCase {
+final class PlatformTransferTests: SettingsIsolatedTestCase {
     private var savedItems: [[NSPasteboard.PasteboardType: Data]] = []
 
     override func setUp() async throws {

@@ -3,7 +3,7 @@ import Foundation
 import XCTest
 @testable import TailRemote
 
-final class LocalManagementAuthTests: XCTestCase {
+final class LocalManagementAuthTests: SettingsIsolatedTestCase {
     private var root: URL!
 
     override func setUp() async throws {

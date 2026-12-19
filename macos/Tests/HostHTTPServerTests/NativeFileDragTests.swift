@@ -4,7 +4,7 @@ import Foundation
 import XCTest
 @testable import TailRemote
 
-final class NativeFileDragTests: XCTestCase {
+final class NativeFileDragTests: SettingsIsolatedTestCase {
     func testComputeDragGeometryClampsEdgesAndCorners() {
         let bounds = CGRect(x: 0, y: 0, width: 1440, height: 900)
         let primaryHeight: CGFloat = 900

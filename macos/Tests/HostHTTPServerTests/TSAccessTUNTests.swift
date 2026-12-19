@@ -3,7 +3,7 @@ import Foundation
 import XCTest
 @testable import TailRemote
 
-final class TSAccessTUNTests: XCTestCase {
+final class TSAccessTUNTests: SettingsIsolatedTestCase {
     private var tempDir: URL!
 
     override func setUpWithError() throws {

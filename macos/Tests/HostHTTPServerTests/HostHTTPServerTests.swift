@@ -15,7 +15,7 @@ func payload(_ size: Int) -> Data {
     return data
 }
 
-final class HostHTTPServerTests: XCTestCase {
+final class HostHTTPServerTests: SettingsIsolatedTestCase {
     var root: URL!
     var uploads: URL!
     private var server: HostHTTPServer!

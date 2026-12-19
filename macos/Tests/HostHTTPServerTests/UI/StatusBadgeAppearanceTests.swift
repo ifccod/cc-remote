@@ -2,7 +2,7 @@ import AppKit
 import XCTest
 @testable import TailRemote
 
-final class StatusBadgeAppearanceTests: XCTestCase {
+final class StatusBadgeAppearanceTests: SettingsIsolatedTestCase {
     private struct RGBA {
         let r: CGFloat
         let g: CGFloat

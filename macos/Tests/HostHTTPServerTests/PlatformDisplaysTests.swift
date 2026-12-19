@@ -1,7 +1,7 @@
 import XCTest
 @testable import TailRemote
 
-final class PlatformDisplaysTests: XCTestCase {
+final class PlatformDisplaysTests: SettingsIsolatedTestCase {
     @MainActor
     func testNormalizedVirtualLogicalSizeScalesPhoneRequestsToDesktopFloor() {
         let portraitAndroid = PlatformDisplays.normalizedVirtualLogicalSize(width: 420, height: 933, hiDPI: true)

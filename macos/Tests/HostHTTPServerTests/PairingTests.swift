@@ -3,7 +3,7 @@ import Foundation
 import XCTest
 @testable import TailRemote
 
-final class PairingTests: XCTestCase {
+final class PairingTests: SettingsIsolatedTestCase {
     @MainActor
     func testHostIdentitySignatureBindsSessionAndFingerprintLine() throws {
         let host = HostController(displays: PlatformDisplays(settingsURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)))
