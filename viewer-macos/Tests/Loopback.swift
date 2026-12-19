@@ -43,6 +43,15 @@ import CoreVideo
             && Tailnet.relayed("mac.example.ts.net", status: tsStatus("192.0.2.9:41641", "hkg")) == false
             && Tailnet.relayed("mac.example.ts.net", status: tsStatus("", "")) == nil
             && Tailnet.relayed("other.example.ts.net", status: tsStatus("", "hkg")) == nil, "Tailscale 中继判定错误")
+        let pb = NSPasteboard(name: NSPasteboard.Name("cc-remote-test-\(UUID().uuidString)"))
+        defer { pb.releaseGlobally() }
+        pb.clearContents(); pb.setString("hello", forType: .string)
+        precondition(ClipboardSync.shareableText(pb) == "hello", "剪贴板文本读取错误")
+        pb.clearContents(); pb.setString("secret", forType: .string); pb.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+        precondition(ClipboardSync.shareableText(pb) == nil, "敏感剪贴板内容不应同步")
+        let syncTest = ClipboardSync(api: HostAPI(URL(string: "http://127.0.0.1:9")!), pasteboard: pb)
+        syncTest.accept("from-remote")
+        precondition(pb.string(forType: .string) == "from-remote", "远端剪贴板未写入本机")
         let hostStats = HostStats(["captureFPS": 119.6, "encodedFPS": 118, "networkPath": "relay:hkg"])
         precondition(hostStats.captureFPS == 120 && hostStats.encodedFPS == 118 && hostStats.tailscale == "Tailscale DERP 中继（hkg）")
         precondition(HostStats(["fps": 60, "networkPath": "direct"]).tailscale == "Tailscale 直连" && HostStats([:]).captureFPS == nil)

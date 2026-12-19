@@ -30,7 +30,7 @@ unzip -q "$zip" 'WebRTC.xcframework/macos-*/*' 'WebRTC.xcframework/LICENSE' -d "
 sdk="$work/sdk/WebRTC.xcframework/macos-x86_64_arm64"
 common=(-target arm64-apple-macosx13.0 -F "$sdk" macos/Tests/MediaTransportTests/ReceiverDecoder.swift
     macos/Sources/TailRemote/Media/NativeVideoDecoder.swift
-    macos/Sources/TailRemote/Platform/MacKeyCodes.swift viewer-macos/{Input,Tailnet,Connection,Desktop}.swift)
+    macos/Sources/TailRemote/Platform/MacKeyCodes.swift viewer-macos/{Input,Tailnet,Connection,Desktop,Clipboard}.swift)
 if [[ ${1:-} == --unified ]]; then
     swiftc -O -whole-module-optimization -parse-as-library -D CC_UNIFIED -module-name CCViewer \
         -emit-module -emit-module-path "$work/CCViewer.swiftmodule" -emit-object -o "$work/CCViewer.o" \
