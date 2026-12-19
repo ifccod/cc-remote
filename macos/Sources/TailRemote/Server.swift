@@ -13,6 +13,7 @@ struct HostRequest: Sendable {
     let clientIP: String?
     let hostHeader: String?
     let query: [String: String]
+    let headers: [String: String]
 
     init(
         method: String,
@@ -23,7 +24,8 @@ struct HostRequest: Sendable {
         directToken: String?,
         clientIP: String?,
         hostHeader: String?,
-        query: [String: String] = [:]
+        query: [String: String] = [:],
+        headers: [String: String] = [:]
     ) {
         self.method = method
         self.path = path
@@ -34,6 +36,7 @@ struct HostRequest: Sendable {
         self.clientIP = clientIP
         self.hostHeader = hostHeader
         self.query = query
+        self.headers = headers
     }
 }
 
@@ -738,7 +741,8 @@ actor HostHTTPServer {
                     directToken: token,
                     clientIP: clientIP,
                     hostHeader: hostHeader,
-                    query: request.query
+                    query: request.query,
+                    headers: request.headers
                 )
                 return try await handler(input)
             } catch HTTPBodyError.payloadTooLarge {
@@ -765,7 +769,8 @@ actor HostHTTPServer {
                    direct: direct,
                    directToken: direct ? directConfig.token : nil,
                    clientIP: clientIP,
-                   hostHeader: hostHeader
+                   hostHeader: hostHeader,
+                   headers: request.headers
                )),
                statusResp.status == 200,
                let inlined = Self.inlineStatusHTML(body, statusJSON: statusResp.body) {

@@ -26,6 +26,7 @@ final class HostController {
     }
     private var deviceName: String { Host.current().localizedName ?? "Mac" }
     var access: TSAccess?
+    let pairing = PairingStore()
     var networkError: String?
     var displayError: String?
     var directConfig: DirectNetworkConfig = SettingsStore.loadDirectNetwork()
@@ -36,6 +37,16 @@ final class HostController {
     private var directWaiters: [@MainActor () -> Void] = []
     private var restoreTask: Task<Void, Never>?
     private var restoreTaskID: UInt64 = 0
+    private struct PendingPairing {
+        let id: String
+        let deviceID: String
+        let name: String
+        let publicKey: String
+        let fingerprint: String
+        let code: String
+        let expiresAt: Date
+    }
+    private var pendingPairings: [String: PendingPairing] = [:]
     var displayRestoreDelay: Duration = .seconds(3)
     lazy var media: MediaEngine = {
         let engine = MediaEngine()
@@ -251,6 +262,93 @@ final class HostController {
         }
     }
 
+    private func verifyPairingIfPresent(_ req: HostRequest) throws {
+        guard let deviceID = req.headers["x-tailremote-device-id"] else { return }
+        guard let timestamp = req.headers["x-tailremote-device-timestamp"],
+              let nonce = req.headers["x-tailremote-device-nonce"],
+              let signature = req.headers["x-tailremote-device-signature"],
+              pairing.verify(deviceID: deviceID, timestamp: timestamp, nonce: nonce, method: req.method,
+                             path: req.path, body: req.body, signature: signature) else {
+            throw PlatformError("Trusted device proof is invalid or has been revoked.", status: 401)
+        }
+    }
+
+    private func pairingDevicePayload(_ device: PairingDevice) -> [String: Any] {
+        ["id": device.id, "name": device.name, "fingerprint": device.fingerprint,
+         "publicKey": device.publicKey, "pairedAt": ISO8601DateFormatter().string(from: device.pairedAt)]
+    }
+
+    private func handlePairing(_ req: HostRequest) throws -> Any {
+        if req.method == "GET" && req.path == "/api/pairing" {
+            var result: [String: Any] = [
+                "supported": true,
+                "hostPublicKey": pairing.publicKey,
+                "hostFingerprint": pairing.fingerprint,
+                "devices": pairing.devices.map(pairingDevicePayload)
+            ]
+            if req.local {
+                result["pending"] = pendingPairings.values.map { pending in
+                    ["id": pending.id, "deviceID": pending.deviceID, "name": pending.name,
+                     "fingerprint": pending.fingerprint, "code": pending.code,
+                     "expiresAt": ISO8601DateFormatter().string(from: pending.expiresAt)]
+                }
+            }
+            return result
+        }
+        if req.method == "POST" && req.path == "/api/pairing/request" {
+            let body = try JSONObject.decode(req.body)
+            guard let deviceID = try JSONObject.optString(body, "deviceID"),
+                  deviceID.range(of: "^[A-Za-z0-9_-]{8,128}$", options: .regularExpression) != nil,
+                  let name = try JSONObject.optString(body, "name"), !name.isEmpty,
+                  let publicKey = try JSONObject.optString(body, "publicKey"),
+                  let keyData = Data(base64Encoded: publicKey), keyData.count == 32 else {
+                throw PlatformError("Invalid pairing device identity.", status: 400)
+            }
+            let id = UUID().uuidString
+            let code = DirectNetworkConfig.generateToken()
+            let pending = PendingPairing(id: id, deviceID: deviceID, name: String(name.prefix(80)),
+                                         publicKey: publicKey, fingerprint: PairingStore.fingerprint(keyData),
+                                         code: code, expiresAt: Date().addingTimeInterval(300))
+            pendingPairings[id] = pending
+            NotificationCenter.default.post(name: .tailRemotePairingPending, object: self,
+                                            userInfo: ["requestID": id, "deviceID": pending.deviceID,
+                                                       "name": pending.name, "fingerprint": pending.fingerprint,
+                                                       "expiresAt": pending.expiresAt])
+            return ["requestID": id, "deviceID": pending.deviceID, "name": pending.name,
+                    "hostPublicKey": pairing.publicKey, "hostFingerprint": pairing.fingerprint,
+                    "deviceFingerprint": pending.fingerprint, "code": code,
+                    "expiresAt": ISO8601DateFormatter().string(from: pending.expiresAt)]
+        }
+        let parts = req.path.split(separator: "/")
+        guard parts.count == 4 else { throw PlatformError("Unknown pairing endpoint.", status: 404) }
+        let requestID = String(parts[2])
+        if req.method == "POST" && parts[3] == "confirm" {
+            guard req.local else { throw PlatformError("Pairing confirmation must be done on the host.", status: 403) }
+            guard let pending = pendingPairings[requestID], pending.expiresAt > Date() else {
+                throw PlatformError("Pairing request expired.", status: 404)
+            }
+            let body = try JSONObject.decode(req.body)
+            if let code = try JSONObject.optString(body, "code"), code != pending.code {
+                throw PlatformError("Pairing confirmation code does not match.", status: 403)
+            }
+            let device = PairingDevice(id: pending.deviceID, name: pending.name, publicKey: pending.publicKey,
+                                       fingerprint: pending.fingerprint, pairedAt: Date())
+            pairing.add(device)
+            pendingPairings.removeValue(forKey: requestID)
+            NotificationCenter.default.post(name: .tailRemotePairingChanged, object: self,
+                                            userInfo: ["action": "confirmed", "deviceID": device.id])
+            return ["ok": true, "device": pairingDevicePayload(device)]
+        }
+        if req.method == "DELETE" && parts[3] == "revoke" {
+            guard req.local else { throw PlatformError("Device revocation must be done on the host.", status: 403) }
+            guard pairing.revoke(id: requestID) else { throw PlatformError("Trusted device not found.", status: 404) }
+            NotificationCenter.default.post(name: .tailRemotePairingChanged, object: self,
+                                            userInfo: ["action": "revoked", "deviceID": requestID])
+            return ["ok": true, "revoked": requestID]
+        }
+        throw PlatformError("Unknown pairing endpoint.", status: 404)
+    }
+
     @inline(never)
     private func handleSyncRoute(_ req: HostRequest) throws -> Any? {
         switch (req.method, req.path) {
@@ -303,6 +401,8 @@ final class HostController {
             "connections": media.sessionCount, "sessions": sessions,
             "displays": displays.list(),
             "codecs": media.supportedCodecs, "localSettings": req.local,
+            "pairingSupported": true,
+            "pairingHostFingerprint": pairing.fingerprint,
             "update": AppUpdater.shared.remoteStatusPayload(),
             "direct": directStatusPayload(includeToken: req.local),
             "lan": localLANs.map(\.dictionary)
@@ -675,6 +775,7 @@ final class HostController {
 
     func handle(_ req: HostRequest) async -> HostResponse {
         do {
+            try verifyPairingIfPresent(req)
             if let syncPayload = try handleSyncRoute(req) {
                 return try .json(syncPayload)
             }
@@ -683,6 +784,12 @@ final class HostController {
             case ("GET", "/api/status"):
                 let sessions = await media.sessionSummaries()
                 response = buildStatusPayload(req, sessions: sessions)
+            case ("GET", "/api/pairing"), ("POST", "/api/pairing/request"):
+                response = try handlePairing(req)
+            case ("POST", let p) where p.hasPrefix("/api/pairing/") && p.hasSuffix("/confirm"):
+                response = try handlePairing(req)
+            case ("DELETE", let p) where p.hasPrefix("/api/pairing/") && p.hasSuffix("/revoke"):
+                response = try handlePairing(req)
             case ("POST", "/api/wake"):
                 response = try await handleWake(req)
             case ("POST", "/api/update/check"):
