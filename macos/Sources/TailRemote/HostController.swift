@@ -503,6 +503,7 @@ final class HostController {
             "connections": media.sessionCount, "sessions": sessions,
             "displays": displays.list(),
             "codecs": media.supportedCodecs, "localSettings": req.local,
+            "inputFeatures": ["wheel-phase", "rotate", "smart-zoom"],
             "pairingSupported": true,
             "pairingHostFingerprint": pairing.fingerprint,
             "update": AppUpdater.shared.remoteStatusPayload(),

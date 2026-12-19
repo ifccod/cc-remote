@@ -26,6 +26,8 @@ enum RemoteAction: String, CaseIterable {
 
 final class RemoteInput {
     var send: (Data, Bool) -> Void = { _, _ in }
+    /// Capabilities advertised by the host. An empty set means an older host.
+    var inputFeatures: Set<String> = []
     private var keys = Set<UInt16>()
     private var buttons = Set<UInt8>()
     private var seq: UInt32 = 0
@@ -84,7 +86,12 @@ final class RemoteInput {
 
     func scroll(dx: Float, dy: Float, pixels: Bool, mods: UInt8,
                 phase: UInt8 = 0, momentum: UInt8 = 0, continuous: Bool = false) {
-        var data = Data([7, mods, (pixels ? 1 : 0) | 2 | (continuous ? 4 : 0), phase, momentum])
+        var data: Data
+        if inputFeatures.contains("wheel-phase") {
+            data = Data([7, mods, (pixels ? 1 : 0) | 2 | (continuous ? 4 : 0), phase, momentum])
+        } else {
+            data = Data([4, mods, (pixels ? 1 : 0) | 2])
+        }
         data.put(x)
         data.put(y)
         data.put((-dx).bitPattern)
@@ -132,11 +139,18 @@ final class RemoteInput {
     func smartZoom(at point: CGPoint) {
         guard pinch == nil, buttons.isEmpty, point.x.isFinite, point.y.isFinite else { return }
         let restore = lastSmartZoom.map { hypot($0.x - point.x, $0.y - point.y) < 0.04 } ?? false
-        sendSmartZoom(at: point, restore: restore)
+        if inputFeatures.contains("smart-zoom") {
+            sendSmartZoom(at: point, restore: restore)
+        } else {
+            sendMagnify("begin", at: point)
+            sendMagnify("change", at: point, amount: restore ? -0.5 : 1)
+            sendMagnify("end", at: point)
+        }
         lastSmartZoom = restore ? nil : point
     }
 
     func rotate(at point: CGPoint, amount: CGFloat, phase: NSEvent.Phase) {
+        guard inputFeatures.contains("rotate") else { return }
         guard point.x.isFinite, point.y.isFinite, amount.isFinite else { return }
         if phase.contains(.cancelled) { sendRotate("end", at: point); return }
         if phase.contains(.began) { sendRotate("begin", at: point) }

@@ -14,6 +14,7 @@ import AppKit
         _ = TestApplication.shared
         let desktop = Desktop(frame: .zero)
         let input = desktop.input
+        input.inputFeatures = ["wheel-phase", "rotate", "smart-zoom"]
         var frames = [Data]()
         input.send = { data, hover in
             precondition(!hover)
@@ -143,6 +144,17 @@ import AppKit
         input.scroll(dx: 1, dy: 2, pixels: true, mods: 0, phase: 1, momentum: 2, continuous: true)
         precondition(frames.count == 1 && frames[0].first == 7 && frames[0][3] == 1 && frames[0][4] == 2)
         frames.removeAll()
+        let legacyInput = RemoteInput()
+        var legacyFrames = [Data]()
+        legacyInput.send = { data, _ in legacyFrames.append(data) }
+        legacyInput.scroll(dx: 1, dy: 2, pixels: true, mods: 0, phase: 1, momentum: 2, continuous: true)
+        precondition(legacyFrames.count == 1 && legacyFrames[0].first == 4 && legacyFrames[0].count == 15)
+        legacyInput.smartZoom(at: point)
+        precondition(legacyFrames.count == 4)
+        let legacyZoom = legacyFrames[1...3].compactMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        precondition(legacyZoom.map { $0["type"] as? String } == ["magnify", "magnify", "magnify"])
+        legacyInput.rotate(at: point, amount: 12, phase: .changed)
+        precondition(legacyFrames.count == 4)
         let rect = CGRect(x: 0, y: 0, width: 320, height: 180)
         let window = TestWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)
         window.contentView = desktop

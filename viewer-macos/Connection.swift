@@ -84,6 +84,7 @@ struct Host: Decodable {
     let sameDevice, screenRecording, accessibility: Bool?
     let pairingSupported: Bool?
     let pairingHostFingerprint: String?
+    let inputFeatures: [String]?
 }
 
 struct Answer: Decodable { let sessionID, sdp: String }
@@ -186,6 +187,7 @@ final class HostAPI {
     private var pairingLoaded = false
     private var hostFingerprint: String?
     private var pendingClientNonce: Data?
+    private(set) var inputFeatures: Set<String> = []
     init(_ origin: URL) {
         self.origin = origin
         let mappings = UserDefaults.standard.dictionary(forKey: "CCRemoteViewer.hostFingerprintByOrigin") as? [String: String]
@@ -285,6 +287,7 @@ final class HostAPI {
             data = try await request("api/status")
         }
         let host = try JSONDecoder().decode(Host.self, from: data)
+        inputFeatures = Set(host.inputFeatures ?? [])
         if let fingerprint = host.pairingHostFingerprint {
             if let previous = hostFingerprint, previous != fingerprint, pairing?.trusted == true, token.isEmpty {
                 throw ViewerError(hostIdentityChanged)

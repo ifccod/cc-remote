@@ -299,6 +299,7 @@ final class Desktop: NSView {
         let mods = RemoteInput.modifiers(event.modifierFlags)
         input.pointer(p, mods: mods)
         func scrollPhase(_ phase: NSEvent.Phase) -> UInt8 {
+            if phase.contains(.mayBegin) { return 128 }
             if phase.contains(.began) { return 1 }
             if phase.contains(.changed) { return 2 }
             if phase.contains(.ended) { return 4 }

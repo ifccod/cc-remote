@@ -145,6 +145,7 @@ import CryptoKit
             let receiver = Receiver()
             defer { receiver.close(); sender.close() }
             let input = RemoteInput()
+            input.inputFeatures = ["wheel-phase", "rotate", "smart-zoom"]
             input.send = { receiver.send($0, hover: $1) }
             var frames = 0, sent = false, cursor = ""
             let collector = Messages()
