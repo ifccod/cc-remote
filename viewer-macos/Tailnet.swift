@@ -63,6 +63,11 @@ public enum Tailnet {
         var args = ["-q", "--silent", "--noproxy", "*", "--proto", "=https", "--connect-timeout", "6", "--max-time", String(min(12, Int(request.timeoutInterval))),
                     "--max-filesize", "4194304", "--resolve", "\(host):\(url.port ?? 443):\(address)",
                     "--request", method, "--header", "Origin: \(origin)", "--include", "--write-out", "%{http_code}"]
+        for (name, value) in request.allHTTPHeaderFields ?? [:]
+            where name.lowercased().hasPrefix("x-tailremote-") &&
+                  !value.contains("\r") && !value.contains("\n") {
+            args += ["--header", "\(name): \(value)"]
+        }
         if request.httpBody != nil { args += ["--header", "Content-Type: application/json", "--data-binary", "@-"] }
         let data = try run("/usr/bin/curl", args + ["--url", url.absoluteString], input: request.httpBody)
         guard data.count >= 3, let code = Int(String(decoding: data.suffix(3), as: UTF8.self)) else { throw ViewerError("Tailscale 主机响应无效。") }

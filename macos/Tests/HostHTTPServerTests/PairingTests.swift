@@ -34,7 +34,9 @@ final class PairingTests: XCTestCase {
         XCTAssertEqual(pendingResponse.status, 200)
         let pending = try XCTUnwrap(try JSONSerialization.jsonObject(with: pendingResponse.body) as? [String: Any])
         let requestID = try XCTUnwrap(pending["requestID"] as? String)
-        let code = try XCTUnwrap(pending["code"] as? String)
+        let hostPublicKey = try XCTUnwrap(pending["hostPublicKey"] as? String)
+        let clientPublicKey = key.publicKey.rawRepresentation.base64EncodedString()
+        let code = PairingStore.pairingCode(hostPublicKey: hostPublicKey, clientPublicKey: clientPublicKey, requestID: requestID)
 
         let confirmBody = try JSONSerialization.data(withJSONObject: ["code": code])
         let confirm = HostRequest(method: "POST", path: "/api/pairing/\(requestID)/confirm", body: confirmBody,

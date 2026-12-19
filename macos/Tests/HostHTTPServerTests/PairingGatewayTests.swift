@@ -21,11 +21,12 @@ final class PairingGatewayTests: XCTestCase {
                                         guard let deviceID = headers["x-tailremote-device-id"],
                                               let timestamp = headers["x-tailremote-device-timestamp"],
                                               let nonce = headers["x-tailremote-device-nonce"],
-                                              let signature = headers["x-tailremote-device-signature"] else { return false }
+                                              let signature = headers["x-tailremote-device-signature"] else { return HostHTTPServer.PairingVerification.invalid }
                                         return await MainActor.run {
-                                            host.pairing.verifyDigest(deviceID: deviceID, timestamp: timestamp, nonce: nonce,
-                                                                      method: method, path: path, bodyHash: bodyHash, signature: signature,
-                                                                      consumeNonce: path.hasPrefix("/api/files/download"))
+                                            guard host.pairing.device(id: deviceID) != nil else { return HostHTTPServer.PairingVerification.revoked }
+                                            return host.pairing.verifyDigest(deviceID: deviceID, timestamp: timestamp, nonce: nonce,
+                                                                             method: method, path: path, bodyHash: bodyHash, signature: signature,
+                                                                             consumeNonce: true) ? HostHTTPServer.PairingVerification.valid : HostHTTPServer.PairingVerification.invalid
                                         }
                                     })
         let task = Task { try await server.run() }
@@ -46,7 +47,9 @@ final class PairingGatewayTests: XCTestCase {
                                                      clientIP: "192.168.1.8", hostHeader: "192.168.1.2:\(directPort)"))
         let pendingJSON = try XCTUnwrap(try JSONSerialization.jsonObject(with: pending.body) as? [String: Any])
         let requestID = try XCTUnwrap(pendingJSON["requestID"] as? String)
-        let code = try XCTUnwrap(pendingJSON["code"] as? String)
+        let hostPublicKey = try XCTUnwrap(pendingJSON["hostPublicKey"] as? String)
+        let clientPublicKey = key.publicKey.rawRepresentation.base64EncodedString()
+        let code = PairingStore.pairingCode(hostPublicKey: hostPublicKey, clientPublicKey: clientPublicKey, requestID: requestID)
         let confirmed = await host.handle(HostRequest(method: "POST", path: "/api/pairing/\(requestID)/confirm",
                                                        body: try JSONSerialization.data(withJSONObject: ["code": code]),
                                                        local: true, direct: false, directToken: nil, clientIP: nil,

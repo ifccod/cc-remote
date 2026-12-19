@@ -6,7 +6,8 @@ import WebRTC
 
 struct ViewerError: LocalizedError {
     let message: String
-    init(_ message: String) { self.message = message }
+    let code: String?
+    init(_ message: String, code: String? = nil) { self.message = message; self.code = code }
     var errorDescription: String? { message }
 }
 
@@ -118,7 +119,10 @@ private enum ViewerPairingKeychain {
     private static let service = "com.ifccod.lanremote.viewer-pairing"
 
     static func load(hostFingerprint: String) -> ViewerPairingRecord? {
-        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: hostFingerprint, kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitOne]
+        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
+                                    kSecAttrAccount as String: hostFingerprint,
+                                    kSecAttrSynchronizable as String: kCFBooleanFalse as Any,
+                                    kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitOne]
         var result: CFTypeRef?
         guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess, let data = result as? Data else { return nil }
         return try? JSONDecoder().decode(ViewerPairingRecord.self, from: data)
@@ -126,22 +130,38 @@ private enum ViewerPairingKeychain {
 
     static func save(_ record: ViewerPairingRecord) {
         guard let data = try? JSONEncoder().encode(record) else { return }
-        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: record.hostFingerprint]
-        SecItemDelete(query as CFDictionary)
-        var item = query
-        item[kSecValueData as String] = data
-        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        SecItemAdd(item as CFDictionary, nil)
+        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
+                                    kSecAttrAccount as String: record.hostFingerprint,
+                                    kSecAttrSynchronizable as String: kCFBooleanFalse as Any]
+        if SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary) == errSecItemNotFound {
+            var item = query
+            item[kSecValueData as String] = data
+            item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            _ = SecItemAdd(item as CFDictionary, nil)
+        }
     }
 
     static func remove(hostFingerprint: String) {
-        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: hostFingerprint]
+        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
+                                    kSecAttrAccount as String: hostFingerprint,
+                                    kSecAttrSynchronizable as String: kCFBooleanFalse as Any]
         SecItemDelete(query as CFDictionary)
     }
 
     static func create(hostFingerprint: String) -> ViewerPairingRecord {
         let key = Curve25519.Signing.PrivateKey()
         return ViewerPairingRecord(deviceID: UUID().uuidString, hostFingerprint: hostFingerprint, hostPublicKey: nil, trusted: false, privateKey: key.rawRepresentation.base64EncodedString())
+    }
+
+    static func pairingCode(hostPublicKey: String, clientPublicKey: String, requestID: String) -> String {
+        let input = Data("cc-pair-sas-v1\n\(hostPublicKey)\(clientPublicKey)\(requestID)".utf8)
+        let digest = SHA256.hash(data: input)
+        let value = digest.prefix(4).reduce(UInt32(0)) { ($0 << 8) | UInt32($1) } % 1_000_000
+        return String(format: "%06u", value)
+    }
+
+    static func fingerprint(_ key: Data) -> String {
+        SHA256.hash(data: key).map { String(format: "%02x", $0) }.joined()
     }
 
     static func signedHeaders(_ record: ViewerPairingRecord, method: String, path: String, body: Data) -> [String: String]? {
@@ -166,7 +186,7 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
 }
 
 // 不要引导用户直接输口令：若是有人冒充主机，口令会落到对方手里。
-let hostIdentityChanged = "主机身份与配对时不一致，可能是主机重装了 CC 远程，也可能有设备在冒充它。请先到主机上确认，再输入口令重新配对。"
+let hostIdentityChanged = "主机身份与配对时不一致，可能是主机重装了 CC 远程，也可能有设备在冒充它。请先到主机上确认设备列表或重新配对。"
 
 final class HostAPI {
     private let origin: URL
@@ -177,7 +197,6 @@ final class HostAPI {
     private var pairing: ViewerPairingRecord?
     private var pairingLoaded = false
     private var hostFingerprint: String?
-    private(set) var lastResponseHeaders: [String: String] = [:]
     init(_ origin: URL) {
         self.origin = origin
         let mappings = UserDefaults.standard.dictionary(forKey: "CCRemoteViewer.hostFingerprintByOrigin") as? [String: String]
@@ -187,9 +206,18 @@ final class HostAPI {
     deinit { session.finishTasksAndInvalidate() }
 
     @discardableResult
-    func request(_ path: String, _ body: [String: Any]? = nil, delete: Bool = false,
-                 extraHeaders: [String: String] = [:]) async throws -> Data {
-        var req = URLRequest(url: origin.appendingPathComponent(path), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 12)
+    func requestWithResponse(_ path: String, _ body: [String: Any]? = nil, delete: Bool = false,
+                             extraHeaders: [String: String] = [:]) async throws -> (data: Data, headers: [String: String], requestNonce: String?) {
+        let requestURL: URL
+        if path.contains("?") {
+            guard let url = URL(string: origin.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/" + path) else {
+                throw ViewerError("主机请求地址无效。")
+            }
+            requestURL = url
+        } else {
+            requestURL = origin.appendingPathComponent(path)
+        }
+        var req = URLRequest(url: requestURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 12)
         req.httpMethod = delete ? "DELETE" : body == nil ? "GET" : "POST"
         req.setValue(origin.absoluteString, forHTTPHeaderField: "Origin")
         if !pairingLoaded { pairingLoaded = true }
@@ -204,6 +232,7 @@ final class HostAPI {
         if let pairing, let headers = ViewerPairingKeychain.signedHeaders(pairing, method: req.httpMethod ?? "GET", path: "/" + path, body: bodyData ?? Data()) {
             for (name, value) in headers { req.setValue(value, forHTTPHeaderField: name) }
         }
+        let requestNonce = req.value(forHTTPHeaderField: "X-TailRemote-Device-Nonce")
         for (name, value) in extraHeaders { req.setValue(value, forHTTPHeaderField: name) }
         let data: Data, status: Int, responseHeaders: [String: String]
         if let tailnetAddress {
@@ -229,15 +258,25 @@ final class HostAPI {
                 throw ViewerError(isTailnet ? "无法访问 Tailscale 域名。请检查两端登录、MagicDNS 和代理的 .ts.net 分流。" : "无法连接主机，请检查地址、端口和网络。")
             }
         }
-        lastResponseHeaders = responseHeaders
         switch status {
-        case 200..<300: return data
-        case 401: throw ViewerError("口令错误或已失效，请重新复制主机链接。")
+        case 200..<300: return (data, responseHeaders, requestNonce)
+        case 401:
+            let code = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["code"] as? String
+            if code == "pairing_revoked" {
+                throw ViewerError("此设备已被主机撤销，请输入口令重新连接。", code: code)
+            }
+            throw ViewerError("口令错误或已失效，请重新复制主机链接。", code: code)
         case 403: throw ViewerError(isTailnet ? "主机拒绝了 Tailscale 请求，请检查分享地址和设备访问规则。" : "主机拒绝连接，请检查地址和访问权限。")
         case 409: throw ViewerError("主机当前无法建立此会话，请检查已有连接。")
         case 429: throw ViewerError("尝试次数过多，请稍后再试。")
         default: throw ViewerError("主机请求失败（HTTP \(status)）。")
         }
+    }
+
+    @discardableResult
+    func request(_ path: String, _ body: [String: Any]? = nil, delete: Bool = false,
+                 extraHeaders: [String: String] = [:]) async throws -> Data {
+        try await requestWithResponse(path, body, delete: delete, extraHeaders: extraHeaders).data
     }
 
     func load(_ token: String) async throws -> Host {
@@ -249,7 +288,13 @@ final class HostAPI {
             try Task.checkCancellation()
         }
         if !token.isEmpty { try await request("api/auth", ["token": token]) }
-        let data = try await request("api/status")
+        let data: Data
+        do {
+            data = try await request("api/status")
+        } catch let error as ViewerError where error.code == "pairing_revoked" && !token.isEmpty {
+            forgetPairing()
+            data = try await request("api/status")
+        }
         let host = try JSONDecoder().decode(Host.self, from: data)
         if let fingerprint = host.pairingHostFingerprint {
             if let previous = hostFingerprint, previous != fingerprint, pairing?.trusted == true, token.isEmpty {
@@ -273,15 +318,23 @@ final class HostAPI {
     func requestPairing(deviceName: String) async throws -> [String: Any] {
         if pairing == nil { pairing = ViewerPairingKeychain.create(hostFingerprint: hostFingerprint ?? "pending") }
         guard let pairing, let raw = Data(base64Encoded: pairing.privateKey), let key = try? Curve25519.Signing.PrivateKey(rawRepresentation: raw) else { throw ViewerError("无法创建配对身份。") }
-        let data = try await request("api/pairing/request", ["deviceID": pairing.deviceID, "name": String(deviceName.prefix(80)), "publicKey": key.publicKey.rawRepresentation.base64EncodedString()])
+        let clientPublicKey = key.publicKey.rawRepresentation.base64EncodedString()
+        let data = try await request("api/pairing/request", ["deviceID": pairing.deviceID, "name": String(deviceName.prefix(80)), "publicKey": clientPublicKey])
         guard var result = try JSONSerialization.jsonObject(with: data) as? [String: Any], let fingerprint = result["hostFingerprint"] as? String, !fingerprint.isEmpty else { throw ViewerError("主机配对响应无效。") }
+        guard let hostPublicKey = result["hostPublicKey"] as? String,
+              let hostKeyData = Data(base64Encoded: hostPublicKey), hostKeyData.count == 32,
+              ViewerPairingKeychain.fingerprint(hostKeyData) == fingerprint else {
+            throw ViewerError(hostIdentityChanged)
+        }
+        guard let requestID = result["requestID"] as? String else { throw ViewerError("主机配对响应无效。") }
         var updated = pairing
         updated.hostFingerprint = fingerprint
-        updated.hostPublicKey = result["hostPublicKey"] as? String
+        updated.hostPublicKey = hostPublicKey
         ViewerPairingKeychain.save(updated)
         self.pairing = updated
         self.hostFingerprint = fingerprint
         result["trusted"] = false
+        result["code"] = ViewerPairingKeychain.pairingCode(hostPublicKey: hostPublicKey, clientPublicKey: clientPublicKey, requestID: requestID)
         return result
     }
 
@@ -289,10 +342,20 @@ final class HostAPI {
         let extra: [String: String] = pairing.map { ["X-TailRemote-Pairing-Device-ID": $0.deviceID] } ?? [:]
         let data = try await request("api/pairing", extraHeaders: extra)
         guard var result = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw ViewerError("主机配对状态无效。") }
+        guard let hostPublicKey = result["hostPublicKey"] as? String,
+              let hostKeyData = Data(base64Encoded: hostPublicKey), hostKeyData.count == 32,
+              let hostFingerprint = result["hostFingerprint"] as? String,
+              ViewerPairingKeychain.fingerprint(hostKeyData) == hostFingerprint else {
+            throw ViewerError(hostIdentityChanged)
+        }
+        if let pairing, let previous = pairing.hostPublicKey, previous != hostPublicKey {
+            throw ViewerError(hostIdentityChanged)
+        }
         if var pairing, let devices = result["devices"] as? [[String: Any]], devices.contains(where: { ($0["id"] as? String) == pairing.deviceID }) {
             pairing.trusted = true
-            pairing.hostPublicKey = result["hostPublicKey"] as? String
-            if let fingerprint = result["hostFingerprint"] as? String { pairing.hostFingerprint = fingerprint; hostFingerprint = fingerprint }
+            pairing.hostPublicKey = hostPublicKey
+            pairing.hostFingerprint = hostFingerprint
+            self.hostFingerprint = hostFingerprint
             ViewerPairingKeychain.save(pairing)
             self.pairing = pairing
             result["trusted"] = true
@@ -303,20 +366,29 @@ final class HostAPI {
     var hasTrustedPairing: Bool { pairing?.trusted == true }
     var isTrusted: Bool { pairing?.trusted == true }
 
-    func verifyHostIdentity(sessionID: String, sdp: String, signature: String?) throws {
+    func verifyHostIdentity(sessionID: String, offerSDP: String, answerSDP: String, signature: String?, requestNonce: String?) throws {
         guard hasTrustedPairing else { return }
         guard let signature, let sig = Data(base64Encoded: signature),
               let raw = pairing?.hostPublicKey.flatMap({ Data(base64Encoded: $0) }),
               let key = try? Curve25519.Signing.PublicKey(rawRepresentation: raw),
-              let fingerprint = sdp.split(whereSeparator: \.isNewline).first(where: { $0.hasPrefix("a=fingerprint:") }) else {
+              let requestNonce, !requestNonce.isEmpty else {
             throw ViewerError(hostIdentityChanged)
         }
-        let message = Data("\(sessionID)\n\(fingerprint)".utf8)
+        let fingerprints = answerSDP.split(whereSeparator: \.isNewline)
+            .filter { $0.hasPrefix("a=fingerprint:") }
+            .map(String.init)
+        guard !fingerprints.isEmpty, Set(fingerprints).count == 1 else { throw ViewerError(hostIdentityChanged) }
+        let offerHash = SHA256.hash(data: Data(offerSDP.utf8)).map { String(format: "%02x", $0) }.joined()
+        let answerHash = SHA256.hash(data: Data(answerSDP.utf8)).map { String(format: "%02x", $0) }.joined()
+        let message = Data("cc-offer-answer-v1\n\(sessionID)\n\(offerHash)\n\(answerHash)\n\(requestNonce)".utf8)
         guard key.isValidSignature(sig, for: message) else { throw ViewerError(hostIdentityChanged) }
     }
 
     func forgetPairing() {
         if let hostFingerprint { ViewerPairingKeychain.remove(hostFingerprint: hostFingerprint) }
+        var mappings = UserDefaults.standard.dictionary(forKey: "CCRemoteViewer.hostFingerprintByOrigin") as? [String: String] ?? [:]
+        mappings.removeValue(forKey: origin.absoluteString)
+        UserDefaults.standard.set(mappings, forKey: "CCRemoteViewer.hostFingerprintByOrigin")
         pairing = nil
         pairingLoaded = true
     }

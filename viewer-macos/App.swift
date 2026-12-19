@@ -906,11 +906,13 @@ extension Viewer: NSApplicationDelegate {}
         if !stun.isEmpty { request["natTraversal"] = true; request["stunServers"] = stun }
         if codecChoice > 0 { request["codec"] = preferred }
         for (key, value) in target.limit(qualityChoice) { request[key] = value }
-        let data = try await api.request("api/offer", request)
-        let answer = try JSONDecoder().decode(Answer.self, from: data)
+        let offerResponse = try await api.requestWithResponse("api/offer", request)
+        let answer = try JSONDecoder().decode(Answer.self, from: offerResponse.data)
         try api.verifyHostIdentity(sessionID: answer.sessionID,
-                                   sdp: answer.sdp,
-                                   signature: api.lastResponseHeaders["x-tailremote-host-signature"])
+                                   offerSDP: sdp,
+                                   answerSDP: answer.sdp,
+                                   signature: offerResponse.headers["x-tailremote-host-signature"],
+                                   requestNonce: offerResponse.requestNonce)
         guard !Task.isCancelled else { Task { await api.retire(answer.sessionID) }; return }
         sessionID = answer.sessionID
         let actual = answer.sdp.contains(" H265/90000") ? "H.265" : "H.264"

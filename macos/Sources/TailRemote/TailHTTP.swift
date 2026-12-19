@@ -87,6 +87,7 @@ final class HTTPTransferPacer: @unchecked Sendable {
 struct HTTPRequest: Sendable {
     let method: String
     let path: String
+    let rawQuery: String
     let query: [String: String]
     let headers: [String: String]
     let clientIP: String
@@ -445,6 +446,7 @@ final class TailHTTPConnection: @unchecked Sendable {
         return HTTPRequest(
             method: method,
             path: components?.path ?? target,
+            rawQuery: components?.percentEncodedQuery ?? "",
             query: query,
             headers: headers,
             clientIP: ip,

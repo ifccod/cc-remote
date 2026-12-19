@@ -225,7 +225,7 @@ final class MediaEngine {
     }
 
     func answer(sdp: String, displayID: CGDirectDisplayID, fps: Int, maxBitrateMbps: Int? = nil, showCursor: Bool = false, codec: String?,
-                preferredCodec: String? = nil, hevcLevel: Int? = nil, maxCaptureSize: (width: Int, height: Int)? = nil, audio: Bool, hostIPs: [String], viewer: TSAccess.Node?, direct: Bool = false, ownerClientIP: String? = nil, switchDirection: Bool, clientID: String? = nil, trace: Bool = false) async throws -> (sessionID: String, sdp: String) {
+                preferredCodec: String? = nil, hevcLevel: Int? = nil, maxCaptureSize: (width: Int, height: Int)? = nil, audio: Bool, hostIPs: [String], viewer: TSAccess.Node?, direct: Bool = false, ownerClientIP: String? = nil, switchDirection: Bool, clientID: String? = nil, pairingDeviceID: String? = nil, trace: Bool = false) async throws -> (sessionID: String, sdp: String) {
         let id = UUID().uuidString
         let transport = try backend.makeSession()
         let capture = MediaCapture(transport: transport)
@@ -241,7 +241,8 @@ final class MediaEngine {
             viewer: viewer,
             direct: direct,
             ownerClientIP: ownerClientIP,
-            clientID: clientID
+            clientID: clientID,
+            pairingDeviceID: pairingDeviceID
         )
         session.didFinish = { [weak self] in Task { @MainActor in self?.close(sessionID: id) } }
         session.didCaptureStop = { [weak self] in self?.scheduleCaptureRestart() }
@@ -407,6 +408,13 @@ final class MediaEngine {
             onAllSessionsClosed?()
         }
     }
+
+    func closeSessions(pairingDeviceID: String) {
+        let ids = sessions.compactMap { id, session in
+            session.pairingDeviceID == pairingDeviceID ? id : nil
+        }
+        for id in ids { close(sessionID: id) }
+    }
 }
 
 @MainActor
@@ -421,6 +429,7 @@ private final class ActiveSession {
     let direct: Bool
     let ownerClientIP: String?
     let clientID: String?
+    let pairingDeviceID: String?
     private let controls: PlatformInputSession
 
     var didFinish: (() -> Void)?
@@ -436,7 +445,7 @@ private final class ActiveSession {
     private var cursorTask: Task<Void, Never>?
     private var lastCursorShape: String = "default"
 
-    init(transport: TailRTCSession, capture: MediaCapture, displayID: CGDirectDisplayID, viewer: TSAccess.Node?, direct: Bool, ownerClientIP: String? = nil, clientID: String? = nil) {
+    init(transport: TailRTCSession, capture: MediaCapture, displayID: CGDirectDisplayID, viewer: TSAccess.Node?, direct: Bool, ownerClientIP: String? = nil, clientID: String? = nil, pairingDeviceID: String? = nil) {
         self.transport = transport
         self.capture = capture
         self.displayID = displayID
@@ -444,6 +453,7 @@ private final class ActiveSession {
         self.direct = direct
         self.ownerClientIP = ownerClientIP
         self.clientID = clientID
+        self.pairingDeviceID = pairingDeviceID
         self.controls = PlatformInputSession(display: displayID)
     }
 
