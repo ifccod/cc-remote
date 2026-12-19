@@ -111,3 +111,5 @@ TAILREMOTE_WEBRTC_LOCAL_PATH=<WebRTC.xcframework> swift test -c release --packag
 ```
 
 四项均通过。当前输出为 H.264 1280×720 decoded=45、29.8 distinct fps、capture-to-render p50/p95 11.6/18.7ms，HEVC decoded=30、30.0 distinct fps、8.4/11.6ms；带宽阶跃 available 12.22→1.02→10.88Mbps、offered 2.33→1.66→2.40Mbps、接收 2.48→1.59→2.39Mbps、distinct fps 30.0/25.4/29.7、平均队列 19.9ms、队列丢弃 52。与基线相比，测试仍未暴露 p99 和独立解码耗时。
+
+完整 `MediaTransportTests` 11/11 也已通过。当前 scorecard 包括 DataChannel 双向 64KiB、晚开音频协商、3% 丢包+80ms 恢复、生命周期并发、静态画面抖动、快速断开和文件描述符回收。代表性结果为 H.264 29.9fps / p50-p95 11.5/16.7ms，HEVC 29.8fps / 8.4/12.1ms，带宽阶跃队列平均 18.3ms、丢弃 37。
