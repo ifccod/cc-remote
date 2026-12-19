@@ -87,6 +87,21 @@ struct Host: Decodable {
 
 struct Answer: Decodable { let sessionID, sdp: String }
 
+// 用户填写的 STUN 服务器，形如 host:端口，最多 3 个。不接受 IPv6 和带路径的地址。
+enum NatTraversal {
+    static func servers(_ raw: String) -> [String] {
+        let entries = raw.split(whereSeparator: { $0 == "," || $0.isWhitespace }).compactMap { item -> String? in
+            let parts = item.split(separator: ":", omittingEmptySubsequences: false)
+            guard parts.count == 2, let port = Int(parts[1]), (1...65535).contains(port),
+                  parts[0].count <= 253, parts[0].range(of: "^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$", options: .regularExpression) != nil
+            else { return nil }
+            return "\(parts[0].lowercased()):\(port)"
+        }
+        var seen = Set<String>()
+        return Array(entries.filter { seen.insert($0).inserted }.prefix(3))
+    }
+}
+
 private struct ViewerPairingRecord: Codable {
     let deviceID: String
     var hostFingerprint: String
@@ -407,13 +422,14 @@ final class Receiver: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegat
     private var latest: CVPixelBuffer?
     private var frames = 0
 
-    @MainActor func offer(codec: String, audio: Bool) async throws -> String {
+    @MainActor func offer(codec: String, audio: Bool, stun: [String] = []) async throws -> String {
         try Task.checkCancellation()
         let config = RTCConfiguration()
         config.sdpSemantics = .unifiedPlan
         config.tcpCandidatePolicy = .disabled
         config.disableIPV6OnWiFi = true
         config.maxIPv6Networks = 0
+        if !stun.isEmpty { config.iceServers = [RTCIceServer(urlStrings: stun.map { "stun:" + $0 })] }
         let constraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
         let failed = ViewerError("无法初始化 WebRTC 接收端。")
         guard let pc = Self.factory.peerConnection(with: config, constraints: constraints, delegate: self) else { throw failed }
@@ -437,7 +453,8 @@ final class Receiver: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegat
         try Task.checkCancellation()
         try await pc.setLocalDescription(offer)
         // 主机的应答携带直连候选，无需等待公网 STUN。
-        for _ in 0..<50 where pc.iceGatheringState != .complete {
+        // 启用 STUN 时等公网映射，最多 1.5 秒；否则主机应答已带直连候选，0.5 秒足够。
+        for _ in 0..<(stun.isEmpty ? 50 : 150) where pc.iceGatheringState != .complete {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
         guard let sdp = pc.localDescription?.sdp, sdp.contains(" \(codec)/90000") else { throw failed }
