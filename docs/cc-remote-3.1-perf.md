@@ -9,6 +9,7 @@
 | Viewer 发布包 | 6,355,710 bytes，6.061 MiB | `SIGN_IDENTITY=- WEBRTC_ZIP=... bash viewer-macos/build.sh` 后运行 `python3 scripts/cc-package-size.py viewer-macos/.build/LanRemote-Viewer-3.0.0-arm64.zip` |
 | Viewer 中 WebRTC | 压缩 5.685 MiB，解压 12.199 MiB，96 个文件，占包 93.8% | `cc-package-size.py` |
 | Viewer 主程序 | 压缩 0.321 MiB，解压 0.921 MiB | `cc-package-size.py` |
+| 一体版当前产物 | 6,887,046 bytes（6.568 MiB）；WebRTC 5.619 MiB，主程序 0.823 MiB，网页 0.090 MiB | `SIGN_IDENTITY=- bash viewer-macos/build.sh --unified` 后对 `macos/.build/LanRemote.app` 执行 `ditto` 和 `cc-package-size.py` |
 | Viewer 回环 | H.265 30 帧、H.264 30 帧，均为本机回环，RTT 0 ms | `bash viewer-macos/build.sh --test` |
 | 自研 H.264 路径 | 默认 WebRTC 路径解码 0 帧，`CC_NATIVE_H264=1` 解码 30 帧 | `bash viewer-macos/build.sh --test` |
 | native 视频单元 | H.264/H.265 RTP 回环通过 | `bash viewer-macos/build.sh --test-native` |
