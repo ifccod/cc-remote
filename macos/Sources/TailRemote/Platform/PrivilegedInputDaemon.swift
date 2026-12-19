@@ -139,6 +139,21 @@ final class PrivilegedInputClient: @unchecked Sendable {
                 "modifiers": Int(mods), "phase": Int(phase),
                 "momentumPhase": Int(momentum), "continuous": continuous
             ]
+        case .magnify(let phase, let x, let y, let amount):
+            return [
+                "type": "magnify", "phase": phase == 1 ? "begin" : phase == 2 ? "change" : "end",
+                "x": Double(x) / 65535.0, "y": Double(y) / 65535.0, "amount": Double(amount)
+            ]
+        case .rotate(let phase, let x, let y, let rotation):
+            return [
+                "type": "rotate", "phase": phase == 1 ? "begin" : phase == 2 ? "change" : "end",
+                "x": Double(x) / 65535.0, "y": Double(y) / 65535.0, "rotation": Double(rotation)
+            ]
+        case .smartZoom(let restore, let x, let y):
+            return [
+                "type": "smartZoom", "restore": restore,
+                "x": Double(x) / 65535.0, "y": Double(y) / 65535.0
+            ]
         case .key(let down, let mods, let isRepeat, let code):
             return [
                 "type": "key",

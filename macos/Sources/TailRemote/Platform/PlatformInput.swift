@@ -7,6 +7,9 @@ enum BinaryInputFrame: Equatable {
     case wheel(modifiers: UInt8, isPixel: Bool, hasCoords: Bool, x: UInt16, y: UInt16, dx: Float, dy: Float)
     case wheelExtended(modifiers: UInt8, isPixel: Bool, hasCoords: Bool, continuous: Bool,
                        phase: UInt8, momentum: UInt8, x: UInt16, y: UInt16, dx: Float, dy: Float)
+    case magnify(phase: UInt8, x: UInt16, y: UInt16, amount: Float)
+    case rotate(phase: UInt8, x: UInt16, y: UInt16, rotation: Float)
+    case smartZoom(restore: Bool, x: UInt16, y: UInt16)
     case key(down: Bool, modifiers: UInt8, isRepeat: Bool, code: String)
 
     static func decode(_ data: Data) -> BinaryInputFrame? {
@@ -85,6 +88,21 @@ enum BinaryInputFrame: Equatable {
                 return .wheelExtended(modifiers: mods, isPixel: (flags & 1) != 0, hasCoords: (flags & 2) != 0,
                                       continuous: (flags & 4) != 0, phase: base[3], momentum: base[4],
                                       x: x, y: y, dx: dx, dy: dy)
+            case 0x08, 0x09:
+                guard count == 10 else { return nil }
+                let phase = base[1]
+                let x = UInt16(base[2]) | (UInt16(base[3]) << 8)
+                let y = UInt16(base[4]) | (UInt16(base[5]) << 8)
+                let bits = UInt32(base[6]) | (UInt32(base[7]) << 8) | (UInt32(base[8]) << 16) | (UInt32(base[9]) << 24)
+                let value = Float(bitPattern: bits)
+                guard value.isFinite else { return nil }
+                return tag == 0x08 ? .magnify(phase: phase, x: x, y: y, amount: value)
+                                   : .rotate(phase: phase, x: x, y: y, rotation: value)
+            case 0x0A:
+                guard count == 6 else { return nil }
+                let x = UInt16(base[2]) | (UInt16(base[3]) << 8)
+                let y = UInt16(base[4]) | (UInt16(base[5]) << 8)
+                return .smartZoom(restore: base[1] != 0, x: x, y: y)
             default:
                 return nil
             }
@@ -471,6 +489,23 @@ final class PlatformInputSession: NSObject, @unchecked Sendable {
                             let xRaw, let yRaw, let dx, let dy):
             postWheel(mods: mods, isPixel: isPixel, hasCoords: hasCoords, continuous: continuous,
                       phase: phase, momentum: momentum, xRaw: xRaw, yRaw: yRaw, dx: dx, dy: dy)
+
+        case .magnify(let phase, let xRaw, let yRaw, let amount):
+            guard let point = point(normalizedX: Double(xRaw) / 65535.0,
+                                    normalizedY: Double(yRaw) / 65535.0) else { return }
+            postMagnify(at: point, phase: Int64(phase), amount: Double(amount))
+
+        case .rotate(let phase, let xRaw, let yRaw, let rotation):
+            guard let point = point(normalizedX: Double(xRaw) / 65535.0,
+                                    normalizedY: Double(yRaw) / 65535.0) else { return }
+            postRotate(at: point, phase: Int64(phase), rotation: Double(rotation))
+
+        case .smartZoom(let restore, let xRaw, let yRaw):
+            guard let point = point(normalizedX: Double(xRaw) / 65535.0,
+                                    normalizedY: Double(yRaw) / 65535.0) else { return }
+            postMagnify(at: point, phase: 1, amount: 0)
+            postMagnify(at: point, phase: 2, amount: restore ? -0.5 : 1)
+            postMagnify(at: point, phase: 4, amount: 0)
 
         case .key(let down, let mods, let isRepeat, let code):
             postKey(code: code, down: down, modifiers: Int(mods), isRepeat: isRepeat)

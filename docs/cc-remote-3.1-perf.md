@@ -93,3 +93,9 @@ TailRTC RTP playout-delay 在 RTT 15–20 ms 时不再写入 `0xFFFF` 留用旧�
 - Viewer：`SIGN_IDENTITY=- bash viewer-macos/build.sh --test`，Bonjour、信令、手势、H.264/H.265 工厂和三路回环均通过。
 - TailRTC：Release CTest 10/10 通过。
 - 完整 `TAILREMOTE_SKIP_WEBRTC=1 swift test --package-path macos --disable-automatic-resolution` 已完成构建，但当前签名机 Keychain 读取在既有 `DirectSameDeviceTests/testHostControllerStatusAndOfferSameDeviceRules` 处阻塞，未把该挂起过程记为通过。目标 BinaryInputTests 全部 18/18 已单独通过。
+
+## P8 高频捏合与旋转二进制帧
+
+主机状态新增 `gesture-binary` 能力。控制端在协商到该能力时，用 10 字节的 `magnify`/`rotate` 帧携带 phase、归一化坐标和 Float32 增量，连续 change 帧走无序 mouse 通道，边界帧仍走可靠 input。旧主机没有该能力时继续发送原有 JSON，smartZoom 继续回退为 begin/change/end magnify 序列。特权输入守护进程同步转换新帧为旧 JSON。
+
+验证：`BinaryInputTests` 新增二进制手势解析和原生事件测试，Viewer `--test` 的旧 JSON、二进制手势、回环和旧能力回退均通过。

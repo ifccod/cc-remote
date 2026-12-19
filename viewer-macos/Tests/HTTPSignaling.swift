@@ -78,7 +78,7 @@ private final class MockHost {
         case "GET /api/status":
             if cookie == nil { return response("{}", status: "401 Unauthorized") }
             precondition(cookie == session)
-            return response(#"{"platform":"darwin","displays":[{"id":"d1","name":"Mock","pixelWidth":3840,"pixelHeight":2160}],"inputFeatures":["wheel-phase","rotate","smart-zoom"]}"#)
+            return response(#"{"platform":"darwin","displays":[{"id":"d1","name":"Mock","pixelWidth":3840,"pixelHeight":2160}],"inputFeatures":["wheel-phase","rotate","smart-zoom","gesture-binary"]}"#)
         case "POST /api/offer":
             precondition(cookie == session)
             let offer = try! JSONSerialization.jsonObject(with: body) as! [String: Any]
@@ -125,7 +125,7 @@ private final class MockHost {
         try await rejected(api, "bad-code", "口令")
         try await rejected(api, "redirect", "307")
         let host = try await api.load(endpoint.token)
-        precondition(host.inputFeatures == ["wheel-phase", "rotate", "smart-zoom"] && api.inputFeatures.contains("wheel-phase"))
+        precondition(host.inputFeatures == ["wheel-phase", "rotate", "smart-zoom", "gesture-binary"] && api.inputFeatures.contains("wheel-phase"))
         let display = host.displays[0]
         try await rejected(HostAPI(endpoint.origin), "", "口令")
         var offer: [String: Any] = ["displayID": display.id, "sdp": "mock-offer", "fps": 60,

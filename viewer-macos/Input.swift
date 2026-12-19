@@ -90,6 +90,24 @@ final class RemoteInput {
         y = UInt16((min(1, max(0, point.y)) * 65535).rounded())
     }
 
+    private func gestureFrame(tag: UInt8, phase: UInt8, at point: CGPoint, value: CGFloat) -> Data {
+        updatePointer(point)
+        var data = Data([tag, phase])
+        data.put(x)
+        data.put(y)
+        data.put(Float(value).bitPattern)
+        return data
+    }
+
+    private func gesturePhase(_ phase: String) -> UInt8 {
+        switch phase {
+        case "begin": return 1
+        case "change": return 2
+        case "end": return 4
+        default: return 8
+        }
+    }
+
     func scroll(dx: Float, dy: Float, pixels: Bool, mods: UInt8,
                 phase: UInt8 = 0, momentum: UInt8 = 0, continuous: Bool = false) {
         var data: Data
@@ -113,11 +131,19 @@ final class RemoteInput {
     }
 
     private func sendMagnify(_ phase: String, at point: CGPoint, amount: CGFloat = 0) {
+        if inputFeatures.contains("gesture-binary") {
+            send(gestureFrame(tag: 8, phase: gesturePhase(phase), at: point, value: amount), phase == "change")
+            return
+        }
         let message: [String: Any] = ["type": "magnify", "phase": phase, "amount": amount, "x": point.x, "y": point.y]
         if let data = try? JSONSerialization.data(withJSONObject: message) { send(data, false) }
     }
 
     private func sendRotate(_ phase: String, at point: CGPoint, rotation: CGFloat = 0) {
+        if inputFeatures.contains("gesture-binary") {
+            send(gestureFrame(tag: 9, phase: gesturePhase(phase), at: point, value: rotation), phase == "change")
+            return
+        }
         let message: [String: Any] = ["type": "rotate", "phase": phase, "rotation": rotation,
                                       "x": point.x, "y": point.y]
         if let data = try? JSONSerialization.data(withJSONObject: message) { send(data, false) }

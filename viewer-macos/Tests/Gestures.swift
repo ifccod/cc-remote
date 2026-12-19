@@ -164,6 +164,22 @@ import AppKit
         precondition(legacyZoom.map { $0["type"] as? String } == ["magnify", "magnify", "magnify"])
         legacyInput.rotate(at: point, amount: 12, phase: .changed)
         precondition(legacyFrames.count == 4)
+        let binaryInput = RemoteInput()
+        binaryInput.inputFeatures = ["gesture-binary", "rotate"]
+        var binaryFrames = [Data]()
+        binaryInput.send = { data, hover in
+            binaryFrames.append(data)
+            if data.first == 8 || data.first == 9 { precondition(hover == (data[1] == 2)) }
+        }
+        binaryInput.magnify(at: point, amount: 0.25, phase: .began)
+        binaryInput.magnify(at: point, amount: 0.5, phase: .changed)
+        binaryInput.magnify(at: point, amount: 0, phase: .ended)
+        binaryInput.rotate(at: point, amount: 12, phase: .began)
+        binaryInput.rotate(at: point, amount: 6, phase: .changed)
+        binaryInput.rotate(at: point, amount: 0, phase: .ended)
+        if !(binaryFrames.map { $0.first } == [8, 8, 8, 8, 9, 9, 9] && binaryFrames.allSatisfy { $0.count == 10 }) {
+            fatalError("binary gestures \(binaryFrames.map { ($0.first ?? 0, $0.count, $0[1]) })")
+        }
         let rect = CGRect(x: 0, y: 0, width: 320, height: 180)
         let window = TestWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)
         window.contentView = desktop

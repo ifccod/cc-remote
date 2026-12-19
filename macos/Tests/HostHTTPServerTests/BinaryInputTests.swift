@@ -128,6 +128,35 @@ final class BinaryInputTests: XCTestCase {
                                       phase: 2, momentum: 3, x: 0x8000, y: 0x4000, dx: -1.5, dy: 2.25))
     }
 
+    func testDecodeBinaryGestureFrames() {
+        var rotate = Data([0x09, 0x02, 0x00, 0x80, 0x00, 0x40])
+        var rotation = Float(12.5).bitPattern.littleEndian
+        withUnsafeBytes(of: &rotation) { rotate.append(contentsOf: $0) }
+        XCTAssertEqual(BinaryInputFrame.decode(rotate),
+                       .rotate(phase: 2, x: 0x8000, y: 0x4000, rotation: 12.5))
+        XCTAssertEqual(BinaryInputFrame.decode(Data([0x0A, 0x01, 0x00, 0x80, 0x00, 0x40])),
+                       .smartZoom(restore: true, x: 0x8000, y: 0x4000))
+        XCTAssertNil(BinaryInputFrame.decode(Data([0x08, 0x02, 0, 0, 0, 0, 0, 0, 0])))
+    }
+
+    @MainActor
+    func testBinaryGestureFramesPostNativeEvents() {
+        var posted: [CGEvent] = []
+        let session = PlatformInputSession(bounds: CGRect(x: 0, y: 0, width: 1001, height: 1001)) {
+            posted.append($0)
+        }
+        var rotate = Data([0x09, 0x02, 0x00, 0x80, 0x00, 0x40])
+        var rotation = Float(12.5).bitPattern.littleEndian
+        withUnsafeBytes(of: &rotation) { rotate.append(contentsOf: $0) }
+        session.handleDirect(rotate)
+        XCTAssertEqual(posted.count, 1)
+        XCTAssertEqual(posted[0].getIntegerValueField(CGEventField(rawValue: 110)!), 5)
+        XCTAssertEqual(posted[0].getDoubleValueField(CGEventField(rawValue: 114)!), 12.5, accuracy: 0.001)
+        session.handleDirect(Data([0x0A, 0x00, 0x00, 0x80, 0x00, 0x40]))
+        XCTAssertEqual(posted.count, 4)
+        XCTAssertEqual(posted.suffix(3).map { $0.getIntegerValueField(CGEventField(rawValue: 110)!) }, [8, 8, 8])
+    }
+
     func testDecodeKeyDownAndUp() {
         let downCode = Array("KeyA".utf8)
         let downBytes: [UInt8] = [0x05, 0x09, 0x01, UInt8(downCode.count)] + downCode
