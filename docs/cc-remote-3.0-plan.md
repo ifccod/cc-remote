@@ -100,6 +100,10 @@ SWIFT
 
 ## P1-3 · IPv4 直连与 Tailscale 回落
 
+**决策（2026-12-19，用户确认）**　跨网 IPv4 打洞推迟到 3.1，3.0 跨网只使用 Tailscale，同网段仍走局域网直连。原因是代理增强模式会让打洞失效，且需要更方便的使用方式。已完成的控制端开关、内置 STUN 与 Fake IP 检测保存在 `next/nat-traversal-ui` 分支，主机侧草稿在 `next/nat-traversal`，均未进入 3.0。
+
+已得到的结论留给 3.1：在大陆宽带上绕开代理直连实测（每个 10 轮），哔哩哔哩、小米、Twilio、Cloudflare 四家 STUN 均 10/10 可达，中位 RTT 分别约 27、35、98、189 ms；`stun.qq.com` 无响应，Google 有约四成轮次需重试且两个地址同 IP。测试机为 EIM（宽松）映射。开着代理 TUN 与 Fake IP（198.18.0.0/15）时，STUN 只能看到代理出口，必须对打洞 socket 使用 `IP_BOUND_IF` 绑定物理网卡并绕开 Fake IP 解析，或提示用户为 CC 远程设置直连规则。
+
 **现有边界**　`tailrtc` 已有针对协商候选的连通性检查。独立公网 IPv4 映射发现、自动打洞和自动回落还没有接入。`tailrtc_set_tailscale_only` 保护当前 Tailscale 会话，保留这项限制。应用的 IPv4 约束涵盖当前 macOS 主机直连监听及媒体候选，不能保证操作系统、浏览器或 Tailscale 进程完全不产生 IPv6 流量。
 
 **建议按以下顺序实现并验证。**
