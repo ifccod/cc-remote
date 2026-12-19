@@ -56,8 +56,9 @@ if [[ ${1:-} == --test ]]; then
         if [[ ! -e macos/Package.resolved && -f "$work/Package.resolved" ]]; then cp "$work/Package.resolved" macos/; fi
     }
     trap 'restore_lock; rm -rf "$work"' EXIT
-    TAILREMOTE_SKIP_WEBRTC=1 swift build --package-path macos --product TailRemote
-    b=$(TAILREMOTE_SKIP_WEBRTC=1 swift build --package-path macos --show-bin-path)
+    # shortcut: Swift 6.4 默认 swiftbuild 后端不生成下面链接用的 Modules 和 Objects.LinkFileList，SwiftPM 移除 native 后端前需改为链接 swiftbuild 产物。
+    TAILREMOTE_SKIP_WEBRTC=1 swift build --build-system native --package-path macos --product TailRemote
+    b=$(TAILREMOTE_SKIP_WEBRTC=1 swift build --build-system native --package-path macos --show-bin-path)
     restore_lock
     swiftc "${common[@]}" -D LOOPBACK_TEST -D DECODER_PROBE -Xlinker -rpath -Xlinker "$sdk" -I "$b" -I "$b/CTailRTC.build" \
         -I "$b/VirtualDisplay.build" -I "$b/Modules" viewer-macos/App.swift viewer-macos/Tests/Loopback.swift \
