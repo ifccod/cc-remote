@@ -36,7 +36,7 @@ Viewer 构建产物在签名之前移除 WebRTC.framework 的 Headers/Modules，
 
 每个性能提交在此表追加前后数据，并记录是否改变了编码器、采集节奏、渲染节奏或包体组成。
 
-## 手势链路提交 `待提交`
+## 手势链路提交 `2a4bf50`、`fe8094a`、`a353d36`、`f4ed7e2`
 
 滚轮帧优先使用已有的 `mouse` DataChannel。该通道是 unordered、`maxRetransmits=0`，主机未打开时由 Viewer 自动回退到可靠的 `input` 通道。键盘和按钮仍使用可靠通道。当前本机手势模拟和三路回环通过，双机丢包/队头阻塞前后数据待 agy 测量。
 
