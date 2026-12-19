@@ -97,7 +97,7 @@ final class PairingPrompt: NSObject {
               let device = host.pairedDevices.first(where: { $0.id == id }) else { return }
         let alert = NSAlert()
         alert.messageText = "撤销「\(device.name)」？"
-        alert.informativeText = "撤销后这台设备需要重新输入口令或重新配对。正在进行的远程会话不受影响，如需立即断开，请在主窗口结束会话。"
+        alert.informativeText = "撤销后，这台设备正在进行的远程会话会立即断开，以后需要重新输入口令或重新配对。"
         alert.addButton(withTitle: "取消").keyEquivalent = "\r"
         alert.addButton(withTitle: "撤销").hasDestructiveAction = true
         NonModalAlert.present(alert, tag: "pairing-revoke-" + id, onResponse: { [weak self] response in
