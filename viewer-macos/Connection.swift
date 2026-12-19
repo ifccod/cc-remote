@@ -596,6 +596,7 @@ final class Receiver: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegat
         ready = false
         input?.delegate = nil
         track?.remove(self)
+        audioTrack = nil
         track = nil
         peer?.delegate = nil
         peer?.close()
@@ -633,7 +634,19 @@ final class Receiver: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegat
             if !self.hasFrame { self.hasFrame = true; self.checkReady() }
         }
     }
+    private var audioTrack: RTCAudioTrack?
+    // 会话中静音只停用远端音轨，不重新协商，也不影响主机采集。
+    var muted = false { didSet { audioTrack?.isEnabled = !muted } }
+
     func peerConnection(_ pc: RTCPeerConnection, didAdd r: RTCRtpReceiver, streams: [RTCMediaStream]) {
+        if let audio = r.track as? RTCAudioTrack {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !self.closed else { return }
+                self.audioTrack = audio
+                audio.isEnabled = !self.muted
+            }
+            return
+        }
         guard let video = r.track as? RTCVideoTrack else { return }
         DispatchQueue.main.async { [weak self] in
             guard let self, !self.closed else { return }
