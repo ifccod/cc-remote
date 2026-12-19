@@ -92,6 +92,9 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     private var dropRetryTimer: DispatchSourceTimer?
     private var inPostStopPhase = false
     private var activeStreamID: ObjectIdentifier?
+    private var capturedFrames = 0
+    private var firstCapturedTimestampNs: Int64 = 0
+    private var lastCapturedTimestampNs: Int64 = 0
 
     deinit {
         settleTimer?.cancel()
@@ -263,6 +266,9 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         queue.sync {
             self.queueFps = max(1, fps)
             self.recentMotionIntervalMs = 0
+            self.capturedFrames = 0
+            self.firstCapturedTimestampNs = 0
+            self.lastCapturedTimestampNs = 0
         }
         self.limits = limits
         self.maxSize = maxSize
@@ -598,6 +604,7 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
                 #endif
                 return
             }
+            if stamp.isValid { recordCapturedFrame(timestampNs: stamp.value) }
             Self.tagColorSpace(image, wideGamut: queueWideGamut)
             if awaitingFirstPicture { firstPictureBuffer = image }
             handleCapturedFrameLocked(image, timestampNs: stamp.value, forceKeyFrame: false)
@@ -624,6 +631,22 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         #if !TAILREMOTE_RELEASE_APP
         trace?.append("\(Double(stamp.value) / 1_000_000),\(entered),\(FrameTrace.nowMs),\(status),\(displayed)")
         #endif
+    }
+
+    private func recordCapturedFrame(timestampNs: Int64) {
+        capturedFrames += 1
+        if firstCapturedTimestampNs == 0 { firstCapturedTimestampNs = timestampNs }
+        lastCapturedTimestampNs = timestampNs
+    }
+
+    @MainActor
+    func metrics() -> (requestedFPS: Int, captureFPS: Double, width: Int, height: Int) {
+        let snapshot = queue.sync {
+            (capturedFrames, firstCapturedTimestampNs, lastCapturedTimestampNs)
+        }
+        let elapsed = snapshot.2 > snapshot.1 ? Double(snapshot.2 - snapshot.1) / 1_000_000_000.0 : 0
+        let actual = elapsed > 0.05 ? Double(snapshot.0 - 1) / elapsed : 0
+        return (fps, actual, nativePixelSize.width, nativePixelSize.height)
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {

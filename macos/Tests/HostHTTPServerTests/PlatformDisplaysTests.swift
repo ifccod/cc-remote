@@ -163,6 +163,30 @@ final class PlatformDisplaysTests: XCTestCase {
     }
 
     @MainActor
+    func testRestoreVirtualRepairsActiveOneTimesVirtualDisplay() async throws {
+        let (displays, fake, _, dir) = try makeTempDisplays()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        try await displays.setVirtual(width: 1710, height: 1074, hiDPI: true)
+        let appliesBeforeWake = fake.appliedSpecs.count
+        // Simulate WindowServer restoring the logical mode while losing HiDPI.
+        fake.currentMode = PlatformDisplayMode(
+            id: 99, width: 1710, height: 1074,
+            pixelWidth: 1710, pixelHeight: 1074, refreshRate: 60
+        )
+
+        try await displays.restoreVirtual()
+
+        XCTAssertGreaterThan(fake.appliedSpecs.count, appliesBeforeWake)
+        let repaired = try XCTUnwrap(displays.row(try XCTUnwrap(displays.resolve("virtual"))))
+        XCTAssertEqual(repaired["width"] as? Int, 1710)
+        XCTAssertEqual(repaired["height"] as? Int, 1074)
+        XCTAssertEqual(repaired["pixelWidth"] as? Int, 3420)
+        XCTAssertEqual(repaired["pixelHeight"] as? Int, 2148)
+        XCTAssertEqual(repaired["modeStatus"] as? String, "ok")
+    }
+
+    @MainActor
     func testHostControllerScheduleDisplayRestoreAndCancellation() async throws {
         let (displays, fake, _, dir) = try makeTempDisplays()
         defer { try? FileManager.default.removeItem(at: dir) }
