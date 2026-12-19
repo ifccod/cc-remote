@@ -23,6 +23,21 @@ import CoreVideo
         precondition(linkFromPeer?.hostIPs == ["100.64.0.1"])
         precondition((try? TSAccess.Link(hostIPs: ["fd7a:115c:a1e0::1"], viewer: node)) == nil)
         Viewer.checkLayout()
+        for (local, remote, address, path) in [("host", "host", "192.168.1.2", "局域网直连"), ("host", "host", "100.100.1.1", "Tailscale 隧道"),
+            ("host", "host", "203.0.113.5", "IPv4 直连"), ("srflx", "prflx", "203.0.113.5", "IPv4 打洞"), ("host", "relay", "10.0.0.1", "TURN 中继"),
+            ("host", "host", "fd7a::1", "未知"), ("host", nil, nil, "未知")] {
+            precondition(LinkStats.path(local: local, remote: remote, remoteAddress: address) == path, "媒体路径归类错误 \(path)")
+        }
+        let statsEntries: (Double, Double, Double) -> [String: LinkStats.Entry] = { bytes, received, lost in [
+            "T": ("transport", ["selectedCandidatePairId": "P"]),
+            "P": ("candidate-pair", ["localCandidateId": "L", "remoteCandidateId": "R", "currentRoundTripTime": 0.0124]),
+            "L": ("local-candidate", ["candidateType": "host"]), "R": ("remote-candidate", ["candidateType": "host", "address": "192.168.1.2"]),
+            "V": ("inbound-rtp", ["kind": "video", "bytesReceived": NSNumber(value: bytes), "packetsReceived": NSNumber(value: received), "packetsLost": NSNumber(value: lost)])] }
+        let first = LinkStats(statsEntries(1_000_000, 900, 0), at: 10, previous: nil)
+        precondition(first.path == "局域网直连" && first.rttMs == 12 && first.mbps == nil && first.lossPercent == nil)
+        let second = LinkStats(statsEntries(3_500_000, 1890, 10), at: 12, previous: first)
+        precondition(second.mbps == 10 && second.lossPercent == 1, "码率或丢包计算错误")
+        precondition(LinkStats(statsEntries(10, 1, 0), at: 13, previous: second).mbps == nil, "重连后计数回退应显示未知")
         let view = Desktop(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
         let source = CGSize(width: 1280, height: 720)
         precondition(Desktop.fitted(source, in: view.bounds, fill: false) == CGRect(x: 0, y: 45, width: 1440, height: 810))
@@ -119,6 +134,10 @@ import CoreVideo
             precondition(native ? decoded >= 30 : decoded == 0)
             #endif
             precondition(view.resolution == "1280×720")
+            let sample = await receiver.linkStats(previous: nil)
+            let later = await receiver.linkStats(previous: sample)
+            print("\(codec) 媒体路径 \(later?.path ?? "无")，RTT \(later?.rttMs.map(String.init) ?? "无") ms")
+            precondition(later?.path == "本机回环" && later?.mbps != nil, "回环链路统计不可用")
             view.stop()
             print("\(codec) 1280×720，收到 \(frames) 帧，输入及释放校验 \(collector.valid)")
             guard frames >= 30, collector.valid else { throw ViewerError("回环检查未通过") }

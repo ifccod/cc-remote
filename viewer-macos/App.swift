@@ -182,6 +182,7 @@ extension Viewer: NSApplicationDelegate {}
     private static let toolbarItems: [(String, String, Selector)] = [
         ("cursorarrow.rays", "释放键鼠（⌃⌥Esc）", #selector(releaseKeys)),
         ("rectangle.3.group", "桌面操作：切换空间、调度中心等", #selector(desktopActions(_:))),
+        ("gauge.with.dots.needle.33percent", "性能与网络", #selector(showStats(_:))),
         ("slider.horizontal.3", "连接设置", #selector(settings)),
         ("arrow.clockwise", "刷新画面", #selector(refresh)),
         ("plus.rectangle.on.rectangle", "新建标签页", #selector(addTab)),
@@ -213,6 +214,9 @@ extension Viewer: NSApplicationDelegate {}
     private var task: Task<Void, Never>?
     private var resize: Timer?, watchdog: Timer?, counter: Timer?
     private var lastSample: TimeInterval = 0
+    private var link: LinkStats?, decodedFps = 0, streamCodec = ""
+    private let statsPopover = NSPopover()
+    private var statsValues = [NSTextField](), statsNote = NSTextField(wrappingLabelWithString: "")
     private var smartSize: CGSize?
     private var smart: Bool { host?.platform == "macos" && display.indexOfSelectedItem == host?.displays.count }
 
@@ -275,6 +279,7 @@ extension Viewer: NSApplicationDelegate {}
         let menu = viewer.desktopActionsMenu()
         precondition(menu.items.map(\.title) == RemoteAction.allCases.map(\.rawValue) && menu.items.allSatisfy { $0.target === viewer }, "桌面操作菜单不完整")
         precondition(viewer.bar.arrangedSubviews.contains { ($0 as? NSButton)?.action == #selector(desktopActions(_:)) }, "浮条缺少桌面操作")
+        precondition(viewer.bar.arrangedSubviews.contains { ($0 as? NSButton)?.action == #selector(showStats(_:)) }, "浮条缺少性能与网络")
         viewer.address.stringValue = ""
         viewer.updateEntry()
         viewer.form.isHidden = true
@@ -548,6 +553,65 @@ extension Viewer: NSApplicationDelegate {}
         desktop.performRemoteAction(action)
     }
 
+    private func statsRows() -> [(String, String)] {
+        let unknown = "未知"
+        let entry = signalingOrigin.map { Self.signalingEntry($0).components(separatedBy: " · ")[0] } ?? unknown
+        return [
+            ("媒体路径", link?.path ?? unknown),
+            ("信令入口", entry),
+            ("往返时延", link?.rttMs.map { "\($0) ms" } ?? unknown),
+            ("接收码率", link?.mbps.map { String(format: "%.1f Mbps", $0) } ?? unknown),
+            ("视频丢包", link?.lossPercent.map { String(format: "%.1f%%", $0) } ?? unknown),
+            ("解码帧率", "\(decodedFps) fps"),
+            ("画面尺寸", desktop.resolution),
+            ("视频编码", streamCodec),
+        ]
+    }
+
+    private func renderStats() {
+        let rtt = link?.rttMs.map { " · \($0) ms" } ?? ""
+        stats.stringValue = "\(streamCodec) · \(desktop.resolution) · \(decodedFps) fps\(rtt)"
+        guard statsPopover.isShown else { return }
+        for (label, row) in zip(statsValues, statsRows()) { label.stringValue = row.1 }
+        statsNote.stringValue = link?.path == "Tailscale 隧道"
+            ? "媒体经过 Tailscale，无法判断底层是直连还是 DERP 中继。"
+            : "每秒刷新，重连后清零。不显示真实 IP 和设备域名。"
+    }
+
+    @objc private func showStats(_ sender: NSButton) {
+        guard receiver?.ready == true else { return }
+        if statsPopover.isShown { statsPopover.performClose(nil); return }
+        let rows = statsRows()
+        statsValues = rows.map { _ in
+            let value = NSTextField(labelWithString: "")
+            value.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+            return value
+        }
+        let grid = NSGridView(views: zip(rows, statsValues).map { row, value -> [NSView] in
+            let name = NSTextField(labelWithString: row.0)
+            name.textColor = .secondaryLabelColor
+            name.font = .systemFont(ofSize: 12)
+            return [name, value]
+        })
+        grid.rowSpacing = 6
+        grid.columnSpacing = 14
+        grid.column(at: 0).xPlacement = .trailing
+        statsNote.font = .systemFont(ofSize: 11)
+        statsNote.textColor = .tertiaryLabelColor
+        statsNote.preferredMaxLayoutWidth = 230
+        let stack = NSStackView(views: [grid, statsNote])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 10
+        stack.edgeInsets = NSEdgeInsets(top: 14, left: 16, bottom: 14, right: 16)
+        let controller = NSViewController()
+        controller.view = stack
+        statsPopover.contentViewController = controller
+        statsPopover.behavior = .transient
+        statsPopover.show(relativeTo: sender.bounds, of: sender, preferredEdge: sender.isFlipped ? .maxY : .minY)
+        renderStats()
+    }
+
     @objc private func releaseKeys() { desktop.releaseControl(pause: true) }
     @objc private func fullScreen() { window.toggleFullScreen(nil) }
     @objc private func toggleFit(_ sender: Any?) {
@@ -573,6 +637,8 @@ extension Viewer: NSApplicationDelegate {}
         resize?.invalidate()
         watchdog?.invalidate()
         counter?.invalidate()
+        statsPopover.performClose(nil)
+        link = nil
         desktop.stop(keepPause: keepPause)
         if let sheet = window.attachedSheet { window.endSheet(sheet, returnCode: .abort) }
         receiver?.close()
@@ -730,6 +796,8 @@ extension Viewer: NSApplicationDelegate {}
         desktop.isHidden = false
         bar.isHidden = false
         stats.stringValue = actual
+        streamCodec = actual
+        link = nil
         applyInputPreferences()
         desktop.layoutSubtreeIfNeeded()
         desktop.start()
@@ -741,7 +809,11 @@ extension Viewer: NSApplicationDelegate {}
                 let now = ProcessInfo.processInfo.systemUptime
                 let rate = Double(peer.takeFrameCount()) / max(0.01, now - self.lastSample)
                 self.lastSample = now
-                self.stats.stringValue = "\(actual) · \(self.desktop.resolution) · \(Int(rate.rounded())) fps"
+                let link = await peer.linkStats(previous: self.link)
+                guard peer === self.receiver else { return }
+                self.link = link
+                self.decodedFps = Int(rate.rounded())
+                self.renderStats()
             }
         }
         scheduleResize()
