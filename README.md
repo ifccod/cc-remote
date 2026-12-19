@@ -16,6 +16,10 @@
 
 本项目基于 Lewis Orton 的 TailRemote v2.3.1 开发。下方折叠的上游说明和性能基准不是本版实测。GitHub 发布包采用项目自签名证书，未通过 Apple 公证。首次安装请检查下载来源和 SHA256SUMS。建议把应用放在 `~/Applications`，不要和旧版 LanRemote 或上游主机同时运行。
 
+## 参与 3.0 开发
+
+开发代码在 `feature/stream-scale` 分支。换一台 Mac 接手时，先按[换机开发指南](docs/cc-remote-handoff.md)检出代码、构建并运行本机回环，再查阅 [3.0 开发计划与验收表](docs/cc-remote-3.0-plan.md)。下文介绍的是当前分支的功能，已发布版本请以 [Release 说明](https://github.com/ifccod/cc-remote/releases/latest)为准。
+
 ## 快速连接
 
 - **局域网**：在被控端选择「直连网络 → 复制链接」，到另一台 Mac 的「控制其他电脑」粘贴链接。也能用浏览器打开。含口令的链接不要公开或发到 Issue。
