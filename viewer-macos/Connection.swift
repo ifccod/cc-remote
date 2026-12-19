@@ -51,6 +51,14 @@ struct Display: Decodable {
     let refreshRate: Double?
     let isVirtual: Bool?
     let primary: Bool?
+    let modeStatus: String?
+    let actualScale: Double?
+
+    // 主机报告虚拟屏未达到所选倍率（例如唤醒后掉成 1×）。旧主机无此字段。
+    var degradedNote: String? {
+        guard modeStatus == "degraded" else { return nil }
+        return actualScale.map { "  ⚠ 当前 \(String(format: "%g", $0))×，未达所选倍率" } ?? "  ⚠ 未达所选模式"
+    }
 
     var usable: Bool {
         !id.isEmpty && (2...65536).contains(pixelWidth) && (2...65536).contains(pixelHeight)
@@ -147,9 +155,33 @@ final class HostAPI {
         return host
     }
 
+    // 主机侧采集、编码帧率与 Tailscale 路径。旧主机缺字段时返回 nil 值，由 UI 显示未知。
+    func hostStats(_ id: String) async -> HostStats? {
+        guard id.range(of: "^[A-Za-z0-9_-]{1,128}$", options: .regularExpression) != nil,
+              let data = try? await request("api/sessions/\(id)/stats"),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        return HostStats(json)
+    }
+
     func retire(_ id: String) async {
         guard id.range(of: "^[A-Za-z0-9_-]{1,128}$", options: .regularExpression) != nil else { return }
         _ = try? await request("api/sessions/" + id, delete: true)
+    }
+}
+
+struct HostStats {
+    var captureFPS, encodedFPS: Int?
+    var tailscale: String?
+
+    init(_ json: [String: Any]) {
+        captureFPS = (json["captureFPS"] as? NSNumber).map { Int($0.doubleValue.rounded()) }
+        encodedFPS = ((json["encodedFPS"] ?? json["framesPerSecond"] ?? json["fps"]) as? NSNumber).map { Int($0.doubleValue.rounded()) }
+        // TSAccess 只报告 direct 或 relay:<DERP 区域>，区域代号不含地址信息。
+        switch json["networkPath"] as? String {
+        case "direct": tailscale = "Tailscale 直连"
+        case let path? where path.hasPrefix("relay:"): tailscale = "Tailscale DERP 中继（\(path.dropFirst(6))）"
+        default: tailscale = nil
+        }
     }
 }
 

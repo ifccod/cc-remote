@@ -214,7 +214,7 @@ extension Viewer: NSApplicationDelegate {}
     private var task: Task<Void, Never>?
     private var resize: Timer?, watchdog: Timer?, counter: Timer?
     private var lastSample: TimeInterval = 0
-    private var link: LinkStats?, decodedFps = 0, streamCodec = ""
+    private var link: LinkStats?, hostStats: HostStats?, decodedFps = 0, streamCodec = ""
     private let statsPopover = NSPopover()
     private var statsValues = [NSTextField](), statsNote = NSTextField(wrappingLabelWithString: "")
     private var smartSize: CGSize?
@@ -557,12 +557,14 @@ extension Viewer: NSApplicationDelegate {}
         let unknown = "未知"
         let entry = signalingOrigin.map { Self.signalingEntry($0).components(separatedBy: " · ")[0] } ?? unknown
         return [
-            ("媒体路径", link?.path ?? unknown),
+            ("媒体路径", link?.path == "Tailscale 隧道" ? hostStats?.tailscale ?? "Tailscale 隧道" : link?.path ?? unknown),
             ("信令入口", entry),
             ("往返时延", link?.rttMs.map { "\($0) ms" } ?? unknown),
             ("接收码率", link?.mbps.map { String(format: "%.1f Mbps", $0) } ?? unknown),
             ("视频丢包", link?.lossPercent.map { String(format: "%.1f%%", $0) } ?? unknown),
-            ("解码帧率", "\(decodedFps) fps"),
+            ("主机采集", hostStats?.captureFPS.map { "\($0) fps" } ?? unknown),
+            ("主机编码", hostStats?.encodedFPS.map { "\($0) fps" } ?? unknown),
+            ("本机解码", "\(decodedFps) fps"),
             ("画面尺寸", desktop.resolution),
             ("视频编码", streamCodec),
         ]
@@ -573,7 +575,7 @@ extension Viewer: NSApplicationDelegate {}
         stats.stringValue = "\(streamCodec) · \(desktop.resolution) · \(decodedFps) fps\(rtt)"
         guard statsPopover.isShown else { return }
         for (label, row) in zip(statsValues, statsRows()) { label.stringValue = row.1 }
-        statsNote.stringValue = link?.path == "Tailscale 隧道"
+        statsNote.stringValue = link?.path == "Tailscale 隧道" && hostStats?.tailscale == nil
             ? "媒体经过 Tailscale，无法判断底层是直连还是 DERP 中继。"
             : "每秒刷新，重连后清零。不显示真实 IP 和设备域名。"
     }
@@ -639,6 +641,7 @@ extension Viewer: NSApplicationDelegate {}
         counter?.invalidate()
         statsPopover.performClose(nil)
         link = nil
+        hostStats = nil
         desktop.stop(keepPause: keepPause)
         if let sheet = window.attachedSheet { window.endSheet(sheet, returnCode: .abort) }
         receiver?.close()
@@ -715,7 +718,7 @@ extension Viewer: NSApplicationDelegate {}
                     api = service
                     display.removeAllItems()
                     for (i, screen) in remote.displays.enumerated() {
-                        display.addItem(withTitle: "\(i + 1) · \(screen.name)   \(screen.pixelWidth)×\(screen.pixelHeight)")
+                        display.addItem(withTitle: "\(i + 1) · \(screen.name)   \(screen.pixelWidth)×\(screen.pixelHeight)\(screen.degradedNote ?? "")")
                     }
                     if remote.platform == "macos" { display.addItem(withTitle: "智能适配 · 创建或调整 Retina 2× 虚拟屏") }
                     display.selectItem(at: remote.displays.firstIndex { $0.primary == true } ?? 0)
@@ -810,8 +813,12 @@ extension Viewer: NSApplicationDelegate {}
                 let rate = Double(peer.takeFrameCount()) / max(0.01, now - self.lastSample)
                 self.lastSample = now
                 let link = await peer.linkStats(previous: self.link)
+                // 主机统计走信令 HTTP，只在面板打开时每秒拉取。
+                var host: HostStats?
+                if self.statsPopover.isShown, let api = self.api, let id = self.sessionID { host = await api.hostStats(id) }
                 guard peer === self.receiver else { return }
                 self.link = link
+                if let host { self.hostStats = host }
                 self.decodedFps = Int(rate.rounded())
                 self.renderStats()
             }
