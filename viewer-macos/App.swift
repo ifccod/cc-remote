@@ -189,6 +189,7 @@ extension Viewer: NSApplicationDelegate {}
         ("slider.horizontal.3", "连接设置", #selector(settings)),
         ("arrow.clockwise", "刷新画面", #selector(refresh)),
         ("plus.rectangle.on.rectangle", "新建标签页", #selector(addTab)),
+        ("display.2", "切换显示器", #selector(switchDisplay(_:))),
         ("speaker.wave.2.fill", "静音主机声音", #selector(toggleMute(_:))),
         ("crop", "裁剪铺满", #selector(toggleFit(_:))),
         ("arrow.up.left.and.arrow.down.right", "全屏", #selector(fullScreen)),
@@ -292,6 +293,15 @@ extension Viewer: NSApplicationDelegate {}
         precondition(viewer.bar.arrangedSubviews.contains { ($0 as? NSButton)?.action == #selector(desktopActions(_:)) }, "浮条缺少桌面操作")
         precondition(viewer.bar.arrangedSubviews.contains { ($0 as? NSButton)?.action == #selector(showStats(_:)) }, "浮条缺少性能与网络")
         precondition(viewer.muteButton?.action == #selector(toggleMute(_:)), "浮条缺少静音按钮")
+        precondition(viewer.bar.arrangedSubviews.contains { ($0 as? NSButton)?.action == #selector(switchDisplay(_:)) }, "浮条缺少切换显示器")
+        viewer.display.removeAllItems()
+        viewer.display.addItems(withTitles: ["1 · 内建", "2 · 外接", "智能适配"])
+        viewer.display.selectItem(at: 1)
+        let screens = viewer.displayMenu()
+        precondition(screens.items.map(\.title) == ["1 · 内建", "2 · 外接", "智能适配"] && screens.items[1].state == .on
+            && screens.items.allSatisfy { $0.target === viewer }, "切换显示器菜单错误")
+        viewer.display.removeAllItems()
+        viewer.display.addItem(withTitle: "连接后选择显示器")
         viewer.address.stringValue = ""
         viewer.updateEntry()
         viewer.form.isHidden = true
@@ -546,6 +556,31 @@ extension Viewer: NSApplicationDelegate {}
         desktop.systemKeys = systemKeys.state == .on
         desktop.forwardGestures = gestures.state == .on
         desktop.autoCapture = autoCapture.state == .on
+    }
+
+    // 与连接表单共用显示器列表，选中其他项后只重连当前窗口。
+    func displayMenu() -> NSMenu {
+        let menu = NSMenu(title: "切换显示器")
+        for (i, title) in display.itemTitles.enumerated() {
+            let item = NSMenuItem(title: title, action: #selector(pickDisplay(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = i
+            item.state = i == display.indexOfSelectedItem ? .on : .off
+            menu.addItem(item)
+        }
+        return menu
+    }
+
+    @objc private func switchDisplay(_ sender: NSButton) {
+        guard receiver?.ready == true, display.numberOfItems > 1 else { return }
+        displayMenu().popUp(positioning: nil, at: NSPoint(x: 0, y: sender.isFlipped ? sender.bounds.maxY + 6 : -6), in: sender)
+    }
+
+    @objc private func pickDisplay(_ item: NSMenuItem) {
+        guard item.tag != display.indexOfSelectedItem,
+              (0..<display.numberOfItems).contains(item.tag) else { return }
+        display.selectItem(at: item.tag)
+        refresh()
     }
 
     private func desktopActionsMenu() -> NSMenu {
