@@ -185,7 +185,7 @@ jobs:
         run: |
           ./tailrtc/scripts/build_mbedtls_min.sh
           TAILREMOTE_UI_TEST=1 ./macos/build.sh --release
-          python3 tests/macos/ui_smoke_fuzz.py --app macos/.build/TailRemote.app
+          python3 tests/macos/ui_smoke_fuzz.py --app macos/.build/LanRemote.app
 
       - name: Build and package macOS app
         env:
@@ -194,7 +194,8 @@ jobs:
 
       - name: macOS Release smoke gate
         run: |
-          BIN="macos/.build/TailRemote.app/Contents/MacOS/TailRemote"
+          python3 -I tests/macos/check_bundle.py macos/.build/LanRemote.app "${{ needs.meta.outputs.version }}"
+          BIN="macos/.build/LanRemote.app/Contents/MacOS/LanRemote"
           LOG="${RUNNER_TEMP:-/tmp}/tailremote-smoke.log"
           OBJC_META=$(otool -ov "$BIN")
           for sym in HubWindow MainWindowController; do
@@ -211,7 +212,7 @@ jobs:
             STATUS=0
             wait "$PID" || STATUS=$?
             cat "$LOG" || true
-            echo "::error::TailRemote exited prematurely during launch smoke test (status ${STATUS})."
+            echo "::error::LanRemote exited prematurely during launch smoke test (status ${STATUS})."
             exit 1
           fi
           kill -TERM "$PID"
@@ -221,9 +222,9 @@ jobs:
 
       - name: macOS size ledger
         run: |
-          DMG="macos/dist/TailRemote-${{ needs.meta.outputs.version }}-arm64.dmg"
-          APP="macos/.build/TailRemote.app"
-          BIN_BYTES=$(stat -f%z "$APP/Contents/MacOS/TailRemote")
+          DMG="macos/dist/LanRemote-${{ needs.meta.outputs.version }}-arm64.dmg"
+          APP="macos/.build/LanRemote.app"
+          BIN_BYTES=$(stat -f%z "$APP/Contents/MacOS/LanRemote")
           WEB_BYTES=$(find "$APP/Contents/Resources/Web" -type f -exec stat -f%z {} + | awk '{s+=$1} END {print s+0}')
           DMG_BYTES=$(stat -f%z "$DMG")
           {
@@ -231,7 +232,7 @@ jobs:
             echo "| Segment | Bytes | KB |"
             echo "| --- | ---: | ---: |"
             awk -v b="$BIN_BYTES" -v w="$WEB_BYTES" -v d="$DMG_BYTES" 'BEGIN {
-              printf "| Binary (`TailRemote`) | %d | %.1f |\n", b, b/1000
+              printf "| Binary (`LanRemote`) | %d | %.1f |\n", b, b/1000
               printf "| Web assets | %d | %.1f |\n", w, w/1000
               printf "| Installer (`.dmg`) | %d | %.1f |\n", d, d/1000
             }'
@@ -242,9 +243,9 @@ jobs:
           name: macos-arm64
           if-no-files-found: error
           path: |
-            macos/dist/TailRemote-${{ needs.meta.outputs.version }}-arm64.zip
-            macos/dist/TailRemote-${{ needs.meta.outputs.version }}-arm64.tar.xz
-            macos/dist/TailRemote-${{ needs.meta.outputs.version }}-arm64.dmg
+            macos/dist/LanRemote-${{ needs.meta.outputs.version }}-arm64.zip
+            macos/dist/LanRemote-${{ needs.meta.outputs.version }}-arm64.tar.xz
+            macos/dist/LanRemote-${{ needs.meta.outputs.version }}-arm64.dmg
 
   build-windows:
     needs: meta
@@ -437,9 +438,9 @@ jobs:
         run: |
           mkdir -p latest-aliases
           V="${{ needs.meta.outputs.version }}"
-          [[ -f "release-artifacts/TailRemote-${V}-arm64.dmg" ]] && cp "release-artifacts/TailRemote-${V}-arm64.dmg" "latest-aliases/TailRemote-arm64.dmg"
-          [[ -f "release-artifacts/TailRemote-${V}-arm64.zip" ]] && cp "release-artifacts/TailRemote-${V}-arm64.zip" "latest-aliases/TailRemote-arm64.zip"
-          [[ -f "release-artifacts/TailRemote-${V}-arm64.tar.xz" ]] && cp "release-artifacts/TailRemote-${V}-arm64.tar.xz" "latest-aliases/TailRemote-arm64.tar.xz"
+          [[ -f "release-artifacts/LanRemote-${V}-arm64.dmg" ]] && cp "release-artifacts/LanRemote-${V}-arm64.dmg" "latest-aliases/LanRemote-arm64.dmg"
+          [[ -f "release-artifacts/LanRemote-${V}-arm64.zip" ]] && cp "release-artifacts/LanRemote-${V}-arm64.zip" "latest-aliases/LanRemote-arm64.zip"
+          [[ -f "release-artifacts/LanRemote-${V}-arm64.tar.xz" ]] && cp "release-artifacts/LanRemote-${V}-arm64.tar.xz" "latest-aliases/LanRemote-arm64.tar.xz"
           [[ -f "release-artifacts/TailRemote-${V}-windows-x64-setup.exe" ]] && cp "release-artifacts/TailRemote-${V}-windows-x64-setup.exe" "latest-aliases/TailRemote-windows-x64-setup.exe"
           [[ -f "release-artifacts/TailRemote-${V}-windows-x64.zip" ]] && cp "release-artifacts/TailRemote-${V}-windows-x64.zip" "latest-aliases/TailRemote-windows-x64.zip"
           shopt -s nullglob
@@ -447,8 +448,8 @@ jobs:
             cp "$pkg" "latest-aliases/tailremote-x86_64.pkg.tar.zst"
             break
           done
-          (cd release-artifacts && shopt -s nullglob && sha256sum TailRemote-* tailremote-*.pkg.tar.zst > SHA256SUMS.txt)
-          (cd latest-aliases && shopt -s nullglob && for f in TailRemote-* tailremote-*; do sha256sum "$f" > "${f}.sha256"; done)
+          (cd release-artifacts && shopt -s nullglob && sha256sum LanRemote-* TailRemote-* tailremote-*.pkg.tar.zst > SHA256SUMS.txt)
+          (cd latest-aliases && shopt -s nullglob && for f in LanRemote-* TailRemote-* tailremote-*; do sha256sum "$f" > "${f}.sha256"; done)
           ls -la release-artifacts latest-aliases
 
       - name: Create GitHub Release
@@ -499,6 +500,7 @@ jobs:
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
+            release-artifacts/LanRemote-*
             release-artifacts/TailRemote-*
             release-artifacts/tailremote-*.pkg.tar.zst
             release-artifacts/SHA256SUMS.txt

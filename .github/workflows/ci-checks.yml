@@ -20,6 +20,9 @@ on:
       - 'tailrtc/**'
       - 'linux/**'
       - 'macos/**'
+      - 'viewer-macos/**'
+      - 'scripts/release-lanremote.sh'
+      - 'tests/macos/test_lanremote_release.sh'
       - 'shared/**'
       - '.github/workflows/ci-checks.yml'
       - '.github/workflows/release.yml'
@@ -115,7 +118,7 @@ jobs:
               linux/*|tests/linux/test_tailhttp_contract.py)
                 linux=true
                 ;;
-              macos/*|tests/macos/*|.github/workflows/release.yml)
+              macos/*|viewer-macos/*|scripts/release-lanremote.sh|tests/macos/*|.github/workflows/release.yml)
                 macos=true
                 ;;
             esac
@@ -239,3 +242,16 @@ jobs:
 
       - name: Run macOS release contract tests
         run: python3 -m unittest -v tests/macos/test_release_contract.py
+
+      - name: Check CC Remote packages without publishing
+        env:
+          SIGN_IDENTITY: '-'
+          ESBUILD_VERSION: '0.28.2'
+        run: |
+          npm install --prefix "$RUNNER_TEMP/cc-esbuild" --no-save --ignore-scripts "esbuild@$ESBUILD_VERSION"
+          export ESBUILD_PATH="$RUNNER_TEMP/cc-esbuild/node_modules/.bin/esbuild"
+          bash viewer-macos/build.sh --unified
+          bash viewer-macos/build.sh
+          'viewer-macos/.build/LanRemote Viewer.app/Contents/MacOS/LanRemoteViewer' --check
+          bash -n scripts/release-lanremote.sh
+          codesign --verify --deep --strict macos/.build/LanRemote.app

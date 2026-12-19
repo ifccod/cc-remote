@@ -319,7 +319,7 @@ extension UpdaterMenuTests {
         XCTAssertFalse(remainingAfterCopyFail.contains { $0.contains(".backup-") || $0.contains(".new-") })
     }
 
-    func testVerifyAndStageUpdateAcceptsSignedNewerAppAndRejectsInvalidArchive() throws {
+    func testVerifyAndStageUpdateRejectsAdHocAndInvalidArchive() throws {
         let fm = FileManager.default
         let installedAppURL = try createAppBundle(
             at: fixtureRoot.appendingPathComponent("archive-test/Installed/TailRemote.app", isDirectory: true),
@@ -328,7 +328,7 @@ extension UpdaterMenuTests {
         )
         let installed = try XCTUnwrap(InstalledAppBundle.validate(appBundleURL: installedAppURL))
 
-        // Valid ad-hoc signed 2.1.0 archive
+        // 临时签名没有可验证的发布者身份。
         let validApp = try createAppBundle(
             at: fixtureRoot.appendingPathComponent("archive-test/ValidSrc/TailRemote.app", isDirectory: true),
             version: "2.1.0",
@@ -337,9 +337,7 @@ extension UpdaterMenuTests {
         let validZip = fixtureRoot.appendingPathComponent("archive-test/valid.zip")
         try zipDirectory(validApp, to: validZip)
         let validHex = try sha256Hex(of: validZip)
-        let staged = try AppUpdater.verifyAndStageUpdate(zipURL: validZip, expectedHex: validHex, installedApp: installed)
-        defer { try? fm.removeItem(at: staged.stageDir) }
-        XCTAssertEqual(InstalledAppBundle.validate(appBundleURL: staged.extractedApp)?.version, "2.1.0")
+        XCTAssertThrowsError(try AppUpdater.verifyAndStageUpdate(zipURL: validZip, expectedHex: validHex, installedApp: installed))
 
         // Wrong bundle ID archive must be rejected
         let wrongIDApp = try createAppBundle(

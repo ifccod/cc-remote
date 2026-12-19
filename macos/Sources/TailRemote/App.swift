@@ -2,11 +2,26 @@ import AppKit
 import Carbon
 import Network
 import ServiceManagement
+#if CC_UNIFIED
+import CCViewer
+#endif
 
 @main
 @MainActor
 enum TailRemoteApp {
     static func main() {
+        #if CC_UNIFIED
+        if CommandLine.arguments.contains("--check") {
+            Viewer.checkLayout()
+            let model = HubViewModel(host: HostController(), onSyncTailnet: { _ in }, onOpenPeer: { _ in }, onPeersUpdated: { _ in }, readRecent: { [:] })
+            let hub = HubViewController(model: model)
+            hub.view.frame = NSRect(x: 0, y: 0, width: HubTheme.windowWidth, height: HubTheme.initialHeight)
+            hub.view.layoutSubtreeIfNeeded()
+            precondition(hub.naturalContentHeight() > 100)
+            print("CC 远程主界面与多窗口检查通过")
+            return
+        }
+        #endif
         if CommandLine.arguments.contains("--daemon") {
             PrivilegedInputDaemon.run()
         }
@@ -26,6 +41,12 @@ enum TailRemoteApp {
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    #if CC_UNIFIED
+    private let viewer = Viewer()
+    @objc private func openConnection(_ note: Notification) { viewer.open(note.object as? String ?? "") }
+    @objc private func newConnection() { viewer.open("") }
+    func applicationDidResignActive(_ notification: Notification) { viewer.releaseFocus() }
+    #endif
     private let host = HostController()
     private let updater: AppUpdater
     var statusItem: NSStatusItem!
@@ -64,11 +85,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     static func installMainMenu(on app: NSApplication, target: AnyObject? = nil) {
-        app.mainMenu = makeMainMenu(target: target ?? app)
+        let menu = makeMainMenu(target: target ?? app)
+        #if CC_UNIFIED
+        if let delegate = app.delegate as? AppDelegate {
+            menu.items.first?.submenu?.insertItem(withTitle: "检查更新…", action: #selector(checkForUpdates), keyEquivalent: "", at: 0).target = delegate
+            delegate.viewer.installMenus(menu)
+        }
+        #endif
+        app.mainMenu = menu
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Self.installMainMenu(on: NSApp)
+        #if CC_UNIFIED
+        updater.hasActiveSessions = { [weak self] in (self?.host.media.sessionCount ?? 0) > 0 || self?.viewer.isConnected == true }
+        NotificationCenter.default.addObserver(self, selector: #selector(openConnection(_:)), name: Notification.Name("CCRemoteConnect"), object: nil)
+        #endif
         #if !TAILREMOTE_RELEASE_APP || TAILREMOTE_UI_TEST
         let uiTestMode = UITestHarness.isEnabled(CommandLine.arguments)
         #else
@@ -79,7 +111,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             .paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue == AEKeyword(keyAELaunchedAsLogInItem)
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         statusItem.button?.image = Self.makeStatusBarIcon()
-        statusItem.button?.toolTip = "TailRemote"
+        statusItem.button?.toolTip = "CC 远程"
         let menu = NSMenu()
         menu.delegate = self
         statusItem.menu = menu
@@ -93,7 +125,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
                 defaults.set(true, forKey: "ConfiguredLoginItem")
             } catch {
-                NSLog("TailRemote login item: %@", error.localizedDescription)
+                NSLog("LanRemote login item: %@", error.localizedDescription)
             }
         }
 
@@ -140,7 +172,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             do { try await server.run() }
             catch {
                 startupError = error.localizedDescription
-                NSLog("TailRemote HTTP: %@", error.localizedDescription)
+                NSLog("LanRemote HTTP: %@", error.localizedDescription)
             }
         }
         if !loginLaunch { showMainWindow(refreshPeers: false) }
@@ -169,7 +201,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 if self.host.directConfig.enabled {
                     self.host.updateDirect(enabled: true) { [weak self] result in
                         if case .failure(let error) = result {
-                            NSLog("TailRemote Direct Network: %@", error.localizedDescription)
+                            NSLog("LanRemote Direct Network: %@", error.localizedDescription)
                         } else {
                             self?.mainWindow?.model.refreshLocal()
                         }
@@ -233,6 +265,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        #if CC_UNIFIED
+        viewer.disconnectAll()
+        #endif
         #if !TAILREMOTE_RELEASE_APP || TAILREMOTE_UI_TEST
         let uiTestMode = UITestHarness.isEnabled(CommandLine.arguments)
         #else
@@ -286,7 +321,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             host.access = nil
             host.networkError = error.localizedDescription
             if logErrors {
-                NSLog("TailRemote Tailscale: %@", error.localizedDescription)
+                NSLog("LanRemote Tailscale: %@", error.localizedDescription)
             }
         }
         mainWindow?.model.refreshLocal()
@@ -348,6 +383,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             : AppLanguage.t("menu.connected", ["count": "\(host.media.sessionCount)"]))
         menu.addItem(withTitle: title, action: nil, keyEquivalent: "")
         menu.addItem(.separator())
+        #if CC_UNIFIED
+        menu.addItem(withTitle: "控制其他电脑…", action: #selector(newConnection), keyEquivalent: "n").target = self
+        #endif
         for item in makePeerItems() {
             menu.addItem(item)
         }
@@ -356,6 +394,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if host.networkError != nil {
             menu.addItem(withTitle: AppLanguage.t("menu.connectTailscale"), action: #selector(connectAgain), keyEquivalent: "").target = self
         }
+        let languages = NSMenu()
+        let selected = AppLanguage.shared.overrideCode ?? "system"
+        for (code, title) in [("zh-Hans", "简体中文"), ("en", "English"), ("system", "跟随系统 / System")] {
+            let item = languages.addItem(withTitle: title, action: #selector(changeLanguage(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = code
+            item.state = selected == code ? .on : .off
+        }
+        menu.addItem(withTitle: "语言 / Language", action: nil, keyEquivalent: "").submenu = languages
         let updateTitle: String?
         switch updater.state {
         case .available(let release):
@@ -374,6 +421,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         menu.addItem(.separator())
         menu.addItem(withTitle: AppLanguage.t("menu.quit"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+    }
+
+    @objc private func changeLanguage(_ sender: NSMenuItem) {
+        guard let code = sender.representedObject as? String else { return }
+        AppLanguage.shared.selectLanguage(code)
+        discoveryMessage = AppLanguage.t("menu.looking")
+        Self.installMainMenu(on: NSApp)
     }
 
     @objc private func checkForUpdates() {
@@ -482,7 +536,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private static func matchesViewerTitle(_ title: String, prefixes: [String]) -> Bool {
         let lower = title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard lower.contains("tailremote") else { return false }
+        guard lower.contains("lanremote") || lower.contains("tailremote") else { return false }
         return prefixes.contains { lower.hasPrefix($0) }
     }
 
@@ -555,6 +609,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         peerName: String,
         completion: @escaping @MainActor ((opened: Bool, focusedExisting: Bool)) -> Void
     ) {
+        #if CC_UNIFIED
+        viewer.open(url.absoluteString)
+        completion((true, false))
+        #else
         if focusExistingViewerWindow(peerName: peerName, host: url.host) {
             completion((true, true))
             return
@@ -589,6 +647,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         completion((NSWorkspace.shared.open(url), false))
+        #endif
     }
 
     private func openPeer(id: String, fallbackTitle: String) {
@@ -765,7 +824,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return true
         }
         image.isTemplate = true
-        image.accessibilityDescription = "TailRemote"
+        image.accessibilityDescription = "LanRemote"
         return image
     }
 }

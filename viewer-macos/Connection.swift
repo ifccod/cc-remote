@@ -1,0 +1,304 @@
+import Foundation
+import VideoToolbox
+import WebRTC
+
+struct ViewerError: LocalizedError {
+    let message: String
+    init(_ message: String) { self.message = message }
+    var errorDescription: String? { message }
+}
+
+struct Endpoint {
+    let origin: URL
+    let token: String
+
+    init(_ text: String, code: String) throws {
+        let raw = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let bare = !raw.contains("://")
+        let invalid = ViewerError("请输入主机复制的直连链接，或地址和口令。")
+        guard var parts = URLComponents(string: bare ? "http://" + raw : raw),
+              let scheme = parts.scheme?.lowercased(), ["http", "https"].contains(scheme),
+              let host = parts.host, !host.isEmpty, parts.user == nil, parts.password == nil,
+              parts.fragment == nil, (1...65535).contains(parts.port ?? 7444) else { throw invalid }
+        let tailnet = Tailnet.matches(host)
+        if tailnet && (!bare && scheme != "https" || parts.port == 7444) {
+            throw ViewerError("请使用 Tailscale 卡片的 HTTPS 域名链接。直连请用 IP 地址和口令。")
+        }
+        let path = parts.path.split(separator: "/")
+        let explicit = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        if path.count == 2 && path[0].lowercased() == "t" && parts.query == nil {
+            token = explicit.isEmpty ? String(path[1]) : explicit
+        } else if path.isEmpty {
+            token = explicit.isEmpty ? parts.queryItems?.first(where: { $0.name == "token" })?.value ?? "" : explicit
+        } else { throw invalid }
+        guard token.utf8.count <= 256 else { throw invalid }
+        parts.path = ""
+        parts.query = nil
+        if tailnet && !token.isEmpty { throw ViewerError("Tailscale HTTPS 使用设备身份，请清空口令并粘贴完整链接。") }
+        parts.scheme = tailnet ? "https" : scheme
+        parts.host = host.lowercased()
+        if bare && parts.port == nil { parts.port = tailnet ? 7443 : 7444 }
+        if parts.port == (parts.scheme == "http" ? 80 : 443) { parts.port = nil }
+        guard let url = parts.url else { throw invalid }
+        origin = url
+    }
+}
+
+struct Display: Decodable {
+    let id, name: String
+    let pixelWidth, pixelHeight: Int
+    let refreshRate: Double?
+    let isVirtual: Bool?
+    let primary: Bool?
+
+    var usable: Bool {
+        !id.isEmpty && (2...65536).contains(pixelWidth) && (2...65536).contains(pixelHeight)
+    }
+
+    func limit(_ quality: Int) -> [String: Int] {
+        guard quality > 0 else { return [:] }
+        let budget = quality == 1 ? 2560.0 * 1440 : 1920.0 * 1080
+        let scale = min(1, sqrt(budget / (Double(pixelWidth) * Double(pixelHeight))))
+        return ["maxWidth": Int(Double(pixelWidth) * scale / 2) * 2,
+                "maxHeight": Int(Double(pixelHeight) * scale / 2) * 2]
+    }
+}
+
+struct Host: Decodable {
+    let name: String?
+    let platform: String
+    let displays: [Display]
+    let codecs: [String]?
+    let sameDevice, screenRecording, accessibility: Bool?
+}
+
+struct Answer: Decodable { let sessionID, sdp: String }
+
+// 每次连接使用独立的临时 Cookie 容器。禁止跟随重定向，口令只发给用户指定的主机。
+private final class NoRedirect: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
+final class HostAPI {
+    private let origin: URL
+    private var tailnetAddress: String?
+    private var isTailnet: Bool { origin.scheme == "https" && Tailnet.matches(origin.host ?? "") }
+    private let session = URLSession(configuration: .ephemeral, delegate: NoRedirect(), delegateQueue: nil)
+    let clientID = UUID().uuidString
+    init(_ origin: URL) { self.origin = origin }
+    deinit { session.finishTasksAndInvalidate() }
+
+    @discardableResult
+    func request(_ path: String, _ body: [String: Any]? = nil, delete: Bool = false) async throws -> Data {
+        var req = URLRequest(url: origin.appendingPathComponent(path), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 12)
+        req.httpMethod = delete ? "DELETE" : body == nil ? "GET" : "POST"
+        req.setValue(origin.absoluteString, forHTTPHeaderField: "Origin")
+        if let body {
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
+        let data: Data, status: Int
+        if let tailnetAddress {
+            let request = req
+            (data, status) = try await withCheckedThrowingContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    continuation.resume(with: Result { try Tailnet.request(request, address: tailnetAddress) })
+                }
+            }
+        } else {
+            do {
+                let (bytes, response) = try await session.data(for: req)
+                guard let http = response as? HTTPURLResponse else { throw ViewerError("主机响应无效。") }
+                (data, status) = (bytes, http.statusCode)
+            } catch is URLError {
+                throw ViewerError(isTailnet ? "无法访问 Tailscale 域名。请检查两端登录、MagicDNS 和代理的 .ts.net 分流。" : "无法连接主机，请检查地址、端口和网络。")
+            }
+        }
+        switch status {
+        case 200..<300: return data
+        case 401: throw ViewerError("口令错误或已失效，请重新复制主机链接。")
+        case 403: throw ViewerError(isTailnet ? "主机拒绝了 Tailscale 请求，请检查分享地址和设备访问规则。" : "主机拒绝连接，请检查地址和访问权限。")
+        case 409: throw ViewerError("主机当前无法建立此会话，请检查已有连接。")
+        case 429: throw ViewerError("尝试次数过多，请稍后再试。")
+        default: throw ViewerError("主机请求失败（HTTP \(status)）。")
+        }
+    }
+
+    func load(_ token: String) async throws -> Host {
+        if isTailnet, let host = origin.host {
+            guard token.isEmpty else { throw ViewerError("Tailscale HTTPS 无需口令。") }
+            tailnetAddress = await withCheckedContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async { continuation.resume(returning: Tailnet.resolve(host)) }
+            }
+            try Task.checkCancellation()
+        }
+        if !token.isEmpty { try await request("api/auth", ["token": token]) }
+        let data = try await request("api/status")
+        let host = try JSONDecoder().decode(Host.self, from: data)
+        guard host.sameDevice != true else { throw ViewerError("请在另一台 Mac 上连接这台主机。") }
+        guard host.screenRecording != false else { throw ViewerError("请先在主机授权屏幕录制。") }
+        guard !host.displays.isEmpty, host.displays.allSatisfy(\.usable) else {
+            throw ViewerError("主机没有可用显示器。")
+        }
+        return host
+    }
+
+    func retire(_ id: String) async {
+        guard id.range(of: "^[A-Za-z0-9_-]{1,128}$", options: .regularExpression) != nil else { return }
+        _ = try? await request("api/sessions/" + id, delete: true)
+    }
+}
+
+final class Receiver: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegate, RTCVideoRenderer {
+    private static let factory: RTCPeerConnectionFactory = {
+        RTCInitializeSSL()
+        let factory = RTCPeerConnectionFactory(encoderFactory: nil, decoderFactory: ReceiverVideoDecoderFactory())
+        let options = RTCPeerConnectionFactoryOptions()
+        options.ignoreVPNNetworkAdapter = false
+        #if LOOPBACK_TEST
+        options.ignoreLoopbackNetworkAdapter = false
+        #endif
+        factory.setOptions(options)
+        return factory
+    }()
+    private var peer: RTCPeerConnection!
+    private var input, mouse: RTCDataChannel?
+    private var track: RTCVideoTrack?
+    private(set) var closed = false
+    private(set) var ready = false
+    private var hasFrame = false
+    var onFrame: ((CVPixelBuffer) -> Void)?
+    var onReady: (() -> Void)?
+    var onFailure: ((String) -> Void)?
+    private let frameLock = NSLock()
+    private var latest: CVPixelBuffer?
+    private var frames = 0
+
+    @MainActor func offer(codec: String, audio: Bool) async throws -> String {
+        try Task.checkCancellation()
+        let config = RTCConfiguration()
+        config.sdpSemantics = .unifiedPlan
+        config.tcpCandidatePolicy = .disabled
+        let constraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
+        let failed = ViewerError("无法初始化 WebRTC 接收端。")
+        guard let pc = Self.factory.peerConnection(with: config, constraints: constraints, delegate: self) else { throw failed }
+        peer = pc
+        let recv = RTCRtpTransceiverInit()
+        recv.direction = .recvOnly
+        guard let video = pc.addTransceiver(of: .video, init: recv) else { throw failed }
+        let caps = Self.factory.rtpReceiverCapabilities(forKind: "video").codecs
+        let preferred = caps.filter { $0.name.uppercased() == codec }
+        guard !preferred.isEmpty else { throw ViewerError("接收端不支持所选编码。") }
+        try video.setCodecPreferences(preferred + caps.filter { !preferred.contains($0) }, error: ())
+        if audio { _ = pc.addTransceiver(of: .audio, init: recv) }
+        let fast = RTCDataChannelConfiguration()
+        fast.isOrdered = false
+        fast.maxRetransmits = 0
+        input = pc.dataChannel(forLabel: "input", configuration: RTCDataChannelConfiguration())
+        mouse = pc.dataChannel(forLabel: "mouse", configuration: fast)
+        guard let input, mouse != nil else { throw failed }
+        input.delegate = self
+        let offer = try await pc.offer(for: constraints)
+        try Task.checkCancellation()
+        try await pc.setLocalDescription(offer)
+        // 主机的应答携带直连候选，无需等待公网 STUN。
+        for _ in 0..<50 where pc.iceGatheringState != .complete {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        guard let sdp = pc.localDescription?.sdp, sdp.contains(" \(codec)/90000") else { throw failed }
+        return sdp
+    }
+
+    @MainActor func apply(_ answer: String) async throws {
+        try await peer.setRemoteDescription(RTCSessionDescription(type: .answer, sdp: answer))
+    }
+
+    func send(_ bytes: Data, hover: Bool = false, binary: Bool = true) {
+        guard !closed, let input, input.readyState == .open else { return }
+        let channel = hover && mouse?.readyState == .open ? mouse! : input
+        if !channel.sendData(RTCDataBuffer(data: bytes, isBinary: binary)), !hover {
+            DispatchQueue.main.async { [weak self] in self?.fail("输入通道中断。") }
+        }
+    }
+
+    func checkReady() {
+        guard !closed, !ready, input?.readyState == .open else { return }
+        guard hasFrame else { send(Data("request-keyframe".utf8), binary: false); return }
+        send(Data("video-ready".utf8), binary: false)
+        ready = true
+        onReady?()
+    }
+
+    func close() {
+        guard !closed else { return }
+        closed = true
+        ready = false
+        input?.delegate = nil
+        track?.remove(self)
+        track = nil
+        peer?.delegate = nil
+        peer?.close()
+        onFailure = nil
+        onFrame = nil
+        onReady = nil
+    }
+
+    private func fail(_ message: String) { if !closed { onFailure?(message) } }
+    func takeFrameCount() -> Int { frameLock.withLock { defer { frames = 0 }; return frames } }
+    func setSize(_ size: CGSize) {}
+    func renderFrame(_ frame: RTCVideoFrame?) {
+        guard let buffer = (frame?.buffer as? RTCCVPixelBuffer)?.pixelBuffer else { return }
+        // 主线程来不及显示时只保留最新解码帧，避免窗口缩放积压旧画面。
+        let pending = frameLock.withLock { () -> Bool in
+            frames += 1
+            let pending = latest != nil
+            latest = buffer
+            return pending
+        }
+        if pending { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.closed else { return }
+            let image = self.frameLock.withLock { defer { self.latest = nil }; return self.latest }
+            guard let image else { return }
+            self.onFrame?(image)
+            if !self.hasFrame { self.hasFrame = true; self.checkReady() }
+        }
+    }
+    func peerConnection(_ pc: RTCPeerConnection, didAdd r: RTCRtpReceiver, streams: [RTCMediaStream]) {
+        guard let video = r.track as? RTCVideoTrack else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.closed else { return }
+            self.track = video
+            video.add(self)
+        }
+    }
+    func peerConnection(_ pc: RTCPeerConnection, didChange state: RTCPeerConnectionState) {
+        if [.failed, .disconnected, .closed].contains(state) {
+            DispatchQueue.main.async { [weak self] in self?.fail("连接已断开，请重新连接。") }
+        }
+    }
+    func dataChannelDidChangeState(_ dc: RTCDataChannel) {
+        DispatchQueue.main.async { [weak self] in
+            if dc.readyState == .open { self?.checkReady() }
+            else if dc.readyState != .connecting { self?.fail("输入通道已关闭。") }
+        }
+    }
+    func dataChannel(_ dc: RTCDataChannel, didReceiveMessageWith buffer: RTCDataBuffer) {
+        guard !buffer.isBinary, buffer.data.count < 128, let text = String(data: buffer.data, encoding: .utf8) else { return }
+        if ["session-replaced", "direction-switched"].contains(text) {
+            DispatchQueue.main.async { [weak self] in self?.fail("主机已切换会话。") }
+        }
+    }
+    func peerConnection(_ pc: RTCPeerConnection, didChange state: RTCSignalingState) {}
+    func peerConnection(_ pc: RTCPeerConnection, didAdd stream: RTCMediaStream) {}
+    func peerConnection(_ pc: RTCPeerConnection, didRemove stream: RTCMediaStream) {}
+    func peerConnectionShouldNegotiate(_ pc: RTCPeerConnection) {}
+    func peerConnection(_ pc: RTCPeerConnection, didChange state: RTCIceConnectionState) {}
+    func peerConnection(_ pc: RTCPeerConnection, didChange state: RTCIceGatheringState) {}
+    func peerConnection(_ pc: RTCPeerConnection, didGenerate candidate: RTCIceCandidate) {}
+    func peerConnection(_ pc: RTCPeerConnection, didRemove candidates: [RTCIceCandidate]) {}
+    func peerConnection(_ pc: RTCPeerConnection, didOpen channel: RTCDataChannel) {}
+}

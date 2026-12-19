@@ -69,6 +69,24 @@ test('desktop viewer requests physical screen dimensions', () => {
   }
 });
 
+test('桌面串流按总像素等比缩小至偶数，不放大，也不覆盖触屏和省流逻辑', () => {
+  const host = { pixelWidth: 3456, pixelHeight: 2234 };
+  withScreenEnv({ width: 1728, height: 1117 }, 2, () => {
+    assert.deepEqual(resolveOfferMaxSize(false, host, false, 'original'), { maxWidth: 3456, maxHeight: 2234 });
+    assert.deepEqual(resolveOfferMaxSize(false, host, false, 'balanced'), { maxWidth: 2388, maxHeight: 1542 });
+    assert.deepEqual(resolveOfferMaxSize(false, host, true, 'fast'), { maxWidth: 1790, maxHeight: 1156 });
+    assert.deepEqual(resolveOfferMaxSize(true, host, false, 'fast'), { maxWidth: 3840, maxHeight: 2160 });
+    assert.deepEqual(resolveOfferMaxSize(true, host, true, 'balanced'), { maxWidth: 1920, maxHeight: 1080 });
+  });
+  withScreenEnv({ width: 1080, height: 1920 }, 2, () => {
+    assert.deepEqual(resolveOfferMaxSize(false, host, false, 'balanced'), { maxWidth: 1440, maxHeight: 2560 });
+    assert.deepEqual(resolveOfferMaxSize(false, host, false, 'fast'), { maxWidth: 1080, maxHeight: 1920 });
+  });
+  withScreenEnv({ width: 1367, height: 769 }, 1, () => {
+    assert.deepEqual(resolveOfferMaxSize(false, host, false, 'fast'), { maxWidth: 1366, maxHeight: 768 });
+  });
+});
+
 test('releaseAll releases all held keys and mouse buttons without leftovers', () => {
   const { input, sent, dispatchKey, dispatchStage } = createInputHarness();
   dispatchKey('keydown', { code: 'ControlLeft', ctrlKey: true });

@@ -325,13 +325,16 @@ export function createDesktopView(stage, video, extent, getHostScale) {
       applyLayout(0, 0, 0, 0);
       return;
     }
+    const crop = viewMode === 'crop';
+    const fit = crop ? Math.max : Math.min;
     const scale = viewMode === 'actual'
       ? Math.max(1, Math.round(dpr / currentHostScale())) / dpr
-      : Math.min(width / videoWidth, height / videoHeight);
-    imageWidth = videoWidth * scale;
-    imageHeight = videoHeight * scale;
-    imageLeft = snapCenter(width, imageWidth, dpr);
-    imageTop = snapCenter(height, imageHeight, dpr);
+      : fit(width / videoWidth, height / videoHeight);
+    imageWidth = viewMode === 'stretch' ? width : videoWidth * scale;
+    imageHeight = viewMode === 'stretch' ? height : videoHeight * scale;
+    // 裁剪时保留画面在视口外的部分，鼠标和拖放共用完整画面的坐标。
+    imageLeft = crop ? (width - imageWidth) / 2 : snapCenter(width, imageWidth, dpr);
+    imageTop = crop ? (height - imageHeight) / 2 : snapCenter(height, imageHeight, dpr);
     cachedScrollLeft = 0;
     cachedScrollTop = 0;
     cachedFrame = {
@@ -379,6 +382,7 @@ export function createDesktopView(stage, video, extent, getHostScale) {
     get viewMode() { return viewMode; },
     setViewMode(next) {
       viewMode = next;
+      video.style.objectFit = next === 'stretch' ? 'fill' : 'contain';
       stage.classList.toggle('actualPixels', next === 'actual');
       stage.scrollTo(0, 0);
       measure();

@@ -474,11 +474,16 @@ def _compute_i18n_packs(i18n_dir: str) -> tuple[str, dict[str, bytes]]:
     h = hashlib.sha256()
     packs: dict[str, bytes] = {}
     for lang in EXTERNAL_I18N_LOCALES:
-        path = os.path.join(i18n_dir, f"{lang}.json")
+        # 简体中文随网页模块离线加载，同时沿用 JSON 导出和版本校验。
+        path = (os.path.join(os.path.dirname(i18n_dir), "zh-Hans.js") if lang == "zh-Hans"
+                else os.path.join(i18n_dir, f"{lang}.json"))
         if not os.path.isfile(path):
             raise ValueError(f"Missing i18n locale pack: {path}")
         with open(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
+            raw = f.read().strip()
+            if lang == "zh-Hans":
+                raw = raw.removeprefix("export default ").removesuffix(";")
+            data = json.loads(raw)
         if not isinstance(data, dict) or not data:
             raise ValueError(f"Invalid i18n locale pack (expected non-empty object): {path}")
         for k, v in data.items():

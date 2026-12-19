@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { t as translate } from '../web/i18n.js';
 
 globalThis.window ??= { addEventListener() {}, removeEventListener() {} };
 globalThis.document ??= {
@@ -540,7 +541,7 @@ test('resolveHostCaptureCause maps session-locked and ignores unrelated status',
     lastSessionError: 'BitBlt desktop (HRESULT 0x80070006)',
   });
   assert.equal(cause?.code, 'session-locked');
-  assert.match(cause?.message || '', /locked/i);
+  assert.equal(cause?.message || '', translate('conn.sessionLocked'));
   assert.equal(cause?.rawError, 'BitBlt desktop (HRESULT 0x80070006)');
   assert.equal(resolveHostCaptureCause({ lastSessionError: 'BitBlt desktop (HRESULT 0x80070006)' }), null);
   assert.equal(resolveHostCaptureCause(null), null);
@@ -647,7 +648,7 @@ test('overlay resolves session-locked cause during slow connect and failure, pre
     ctrl.startSlowConnectDiag(curSession);
     t.mock.timers.tick(4000);
     await flush();
-    assert.match(elements.get('connectionSub').textContent, /locked/i);
+    assert.equal(elements.get('connectionSub').textContent, translate('conn.sessionLocked'));
     assert.equal(elements.get('connectionSub').hidden, false);
     assert.equal(elements.get('dataSaverButton').hidden, true);
     assert.equal(elements.get('fallbackH264Button').hidden, true);
@@ -655,7 +656,7 @@ test('overlay resolves session-locked cause during slow connect and failure, pre
 
     ctrl.showConnection('Connection lost.', true, { context: 'WebRTC session', error: 'Connection failed' });
     await flush();
-    assert.match(elements.get('connectionTitle').textContent, /locked/i);
+    assert.equal(elements.get('connectionTitle').textContent, translate('conn.sessionLocked'));
     assert.equal(elements.get('copyForAI').hidden, false);
     await elements.get('copyForAI').onclick();
     assert.match(copiedText, /hostCause=session-locked/);

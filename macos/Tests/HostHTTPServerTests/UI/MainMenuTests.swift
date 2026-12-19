@@ -39,6 +39,21 @@ final class MainMenuTests: XCTestCase {
         )
     }
 
+    func testLanguagePreference() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let language = AppLanguage(defaults: defaults)
+        XCTAssertEqual(language.t("menu.quit"), "退出 CC 远程")
+        language.selectLanguage("en")
+        language.overrideCode = "ja"
+        XCTAssertEqual(AppLanguage(defaults: defaults).resolvedCode, "en")
+        language.selectLanguage("system")
+        XCTAssertNil(AppLanguage(defaults: defaults).overrideCode)
+        language.selectLanguage("zh-Hans")
+        XCTAssertEqual(AppLanguage(defaults: defaults).resolvedCode, "zh-Hans")
+    }
+
     func testMakeMainMenuStructure() throws {
         let spy = TerminateSpy()
         let mainMenu = AppDelegate.makeMainMenu(target: spy)

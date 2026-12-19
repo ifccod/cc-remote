@@ -26,6 +26,10 @@ final class HubViewController: NSViewController {
     private let documentView = ThemedView(flipped: true)
     private let bodyStack = HubTheme.makeStack(orientation: .vertical, alignment: .width, spacing: 18)
 
+    #if CC_UNIFIED
+    private let remoteAddress = NSTextField()
+    #endif
+
     // Share section
     private let shareTitleLabel = HubTheme.makeLabel("", size: 12, weight: .semibold, color: .secondaryLabelColor)
     var permissionsBanner: PermissionsBanner!
@@ -112,7 +116,12 @@ final class HubViewController: NSViewController {
         statusPill.addSubview(statusStack)
         statusStack.pinEdges(to: statusPill, horizontal: 10, vertical: 5)
 
-        titlebarBar.addSubview(titlebarTabsContainer)
+        #if CC_UNIFIED
+        let titlebarCenter = HubTheme.makeLabel("CC 远程", size: 13, weight: .semibold)
+        #else
+        let titlebarCenter = titlebarTabsContainer
+        #endif
+        titlebarBar.addSubview(titlebarCenter)
         titlebarBar.addSubview(statusPill)
 
         NSLayoutConstraint.activate([
@@ -126,10 +135,10 @@ final class HubViewController: NSViewController {
             titlebarBar.trailingAnchor.constraint(equalTo: titlebarContainer.trailingAnchor),
             titlebarBar.heightAnchor.constraint(equalToConstant: 36),
 
-            titlebarTabsContainer.centerXAnchor.constraint(equalTo: titlebarBar.centerXAnchor),
-            titlebarTabsContainer.centerYAnchor.constraint(equalTo: titlebarBar.centerYAnchor),
+            titlebarCenter.centerXAnchor.constraint(equalTo: titlebarBar.centerXAnchor),
+            titlebarCenter.centerYAnchor.constraint(equalTo: titlebarBar.centerYAnchor),
 
-            statusPill.leadingAnchor.constraint(greaterThanOrEqualTo: titlebarTabsContainer.trailingAnchor, constant: 8),
+            statusPill.leadingAnchor.constraint(greaterThanOrEqualTo: titlebarCenter.trailingAnchor, constant: 8),
             statusPill.trailingAnchor.constraint(equalTo: titlebarBar.trailingAnchor, constant: -13),
             statusPill.centerYAnchor.constraint(equalTo: titlebarBar.centerYAnchor)
         ])
@@ -149,13 +158,34 @@ final class HubViewController: NSViewController {
         documentView.widthAnchor.constraint(equalTo: scrollView.contentView.widthAnchor).isActive = true
         bodyStack.pinEdges(to: documentView, top: 10, leading: 18, bottom: 18, trailing: 18)
 
+        #if CC_UNIFIED
+        let controlTitle = HubTheme.makeLabel("控制其他电脑", size: 12, weight: .semibold, color: .secondaryLabelColor)
+        remoteAddress.placeholderString = "粘贴链接或输入 IP 地址和端口"
+        remoteAddress.setAccessibilityLabel("远程电脑链接或 IP 地址")
+        remoteAddress.translatesAutoresizingMaskIntoConstraints = false
+        remoteAddress.usesSingleLineMode = true
+        remoteAddress.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        remoteAddress.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        remoteAddress.target = self
+        remoteAddress.action = #selector(connectToRemote)
+        let connectButton = ModernButton(variant: .primary, compact: true, title: "连接")
+        connectButton.onClick = { [weak self] in self?.connectToRemote() }
+        let controlRow = HubTheme.makeStack([remoteAddress, connectButton], orientation: .horizontal, alignment: .centerY, spacing: 8)
+        bodyStack.addArrangedSubview(HubTheme.makeStack([controlTitle, controlRow], orientation: .vertical, alignment: .width, spacing: 9))
+        #endif
+
         // Share section
         permissionsBanner = PermissionsBanner { [weak self] kind in self?.model.requestPermission(kind) }
         let shareCardContent = HubTheme.makeStack([tailscaleCard.view, directCard.view], orientation: .vertical, alignment: .width, spacing: 0)
         shareCard.addSubview(shareCardContent)
         shareCardContent.pinEdges(to: shareCard, inset: 16)
 
-        let shareSection = HubTheme.makeStack([shareTitleLabel, permissionsBanner.view, shareCard], orientation: .vertical, alignment: .width, spacing: 9)
+        #if CC_UNIFIED
+        let shareHeader = HubTheme.makeStack([shareTitleLabel, HubTheme.makeSpacer(), titlebarTabsContainer], orientation: .horizontal, alignment: .centerY, spacing: 8)
+        #else
+        let shareHeader = shareTitleLabel
+        #endif
+        let shareSection = HubTheme.makeStack([shareHeader, permissionsBanner.view, shareCard], orientation: .vertical, alignment: .width, spacing: 9)
         bodyStack.addArrangedSubview(shareSection)
 
         // Devices section
@@ -229,6 +259,20 @@ final class HubViewController: NSViewController {
             footerBar.bottomAnchor.constraint(equalTo: rootView.bottomAnchor)
         ])
     }
+
+    #if CC_UNIFIED
+    @objc private func connectToRemote() {
+        let address = (remoteAddress.currentEditor()?.string ?? remoteAddress.stringValue)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !address.isEmpty else {
+            remoteAddress.selectText(nil)
+            return
+        }
+        remoteAddress.abortEditing()
+        remoteAddress.stringValue = ""
+        NotificationCenter.default.post(name: Notification.Name("CCRemoteConnect"), object: address)
+    }
+    #endif
 
     private func bindCallbacks() {
         tailscaleCard.onCopyLink = { [weak self] in self?.model.copyURL() }
@@ -444,9 +488,13 @@ final class HubViewController: NSViewController {
                 updater.retryInstall()
             }
         case .idle, .checking:
-            let btn = makeFooterHoverControl(hoverTint: .labelColor, hoverAlpha: 0.06)
             let versionLabel = HubTheme.makeLabel("v\(state.appVersion)", size: 12, weight: .medium, monospaced: true, color: .secondaryLabelColor)
             versionLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+            guard updater.updatesEnabled else {
+                next = versionLabel
+                break
+            }
+            let btn = makeFooterHoverControl(hoverTint: .labelColor, hoverAlpha: 0.06)
             let stack = HubTheme.makeStack([versionLabel], orientation: .horizontal, alignment: .centerY, spacing: 5)
             if case .checking = state.updaterState {
                 let sp = NSProgressIndicator()

@@ -594,7 +594,7 @@ final class NativeFileDragTests: XCTestCase {
     @MainActor
     func testHostControllerPreservesGeneralPasteboardOnAcceptedNativeDragAndFallsBackOnRejection() async throws {
         let fm = FileManager.default
-        let clipDir = fm.temporaryDirectory.appendingPathComponent("TailRemoteClipboard", isDirectory: true)
+        let clipDir = fm.temporaryDirectory.appendingPathComponent("LanRemoteClipboard", isDirectory: true)
         try fm.createDirectory(at: clipDir, withIntermediateDirectories: true)
         let testFileName = "native-drag-unit-\(UUID().uuidString).txt"
         let testFileURL = clipDir.appendingPathComponent(testFileName)

@@ -1,4 +1,6 @@
-export const I18N_VERSION = '7b5fcc04e517';
+import zhHans from './zh-Hans.js';
+
+export const I18N_VERSION = '147c3e6e11f0';
 
 export const SUPPORTED_LOCALES = [
   'en',
@@ -19,6 +21,19 @@ const STORAGE_PREFIX = 'tailremote.i18n.';
 
 const EN_DICT = {
   "stage.aria": "Remote desktop",
+  "panel.systemLanguage": "Use browser language",
+  "panel.waitMedia": "Waiting for media…",
+  "panel.waitNetwork": "Waiting for network…",
+  "panel.waitEncoder": "Waiting for encoder…",
+  "panel.encoder": "Host Encoder",
+  "panel.decoder": "Browser Decoder",
+  "panel.connection": "Connection",
+  "panel.direct": "Direct",
+  "panel.dropped": "dropped {count}",
+  "error.virtualDisplay": "Virtual display isn't installed yet. Add it in TailRemote on Windows.",
+  "error.controlled": "Another device is already controlling this host.",
+  "error.request": "Request failed ({status}).",
+  "error.response": "Host returned an unexpected response ({status}).",
   "hud.connecting": "Connecting…",
   "hud.waiting": "Waiting…",
   "hud.loss": "{pct}% loss",
@@ -91,7 +106,14 @@ const EN_DICT = {
   "panel.displays": "Displays",
   "panel.scale": "Scale",
   "panel.fit": "Fit",
-  "panel.actual": "1:1",
+  "panel.actual": "Actual size (1:1)",
+  "panel.smart": "Smart fit",
+  "panel.stretch": "Stretch to fill",
+  "panel.crop": "Crop to fill",
+  "panel.smartDesc": "Smart fit uses a separate Mac virtual display and resizes it with this window. Move apps there as needed.",
+  "panel.smartFailed": "Smart fit stopped. Select it again to retry. {error}",
+  "panel.smartSize": "This window is too narrow or too short for the virtual display.",
+  "panel.smartBusy": "Wait for the display change to finish, then try again.",
   "panel.openNewTab": "Open in new tab",
   "panel.openNamedNewTab": "Open {name} in new tab",
   "panel.removeVirtual": "Remove virtual display",
@@ -102,6 +124,11 @@ const EN_DICT = {
   "panel.auto": "Maxxing",
   "panel.dataSaver": "Data Saver",
   "panel.streamModeDesc": "Sharp image with best smoothness when possible. Data Saver uses less bandwidth.",
+  "panel.streamScale": "Stream resolution",
+  "panel.streamOriginal": "Original",
+  "panel.streamBalanced": "Balanced",
+  "panel.streamFast": "Fast",
+  "panel.streamScaleDesc": "Applies on the next connection. Lower resolutions can reduce latency without changing the remote desktop layout.",
   "panel.statsHud": "Stats HUD",
   "panel.off": "Off",
   "panel.on": "On",
@@ -181,6 +208,8 @@ const EN_DICT = {
 };
 
 const packs = Object.create(null);
+packs['zh-Hans'] = zhHans;
+const LANGUAGE_KEY = 'tailremote.uiLanguage';
 const inFlight = new Map();
 const listeners = new Set();
 let localeOverride = null;
@@ -310,7 +339,7 @@ export function detectBrowserLanguage() {
 }
 
 currentLang = detectBrowserLanguage();
-if (currentLang !== 'en') {
+if (currentLang !== 'en' && !packs[currentLang]) {
   const cached = readCachedPack(currentLang);
   if (cached) packs[currentLang] = cached;
 }
@@ -420,6 +449,23 @@ export function setLocale(lang) {
   return applyTargetLanguage(localeOverride);
 }
 
+export function initViewerLanguage() {
+  let saved;
+  try { saved = localStorage.getItem(LANGUAGE_KEY); } catch {}
+  localeOverride = saved === 'system' ? null : saved === 'en' ? 'en' : 'zh-Hans';
+  return initLanguage();
+}
+
+export function languagePreference() {
+  return localeOverride ?? 'system';
+}
+
+export function selectLanguage(value) {
+  if (!['zh-Hans', 'en', 'system'].includes(value)) return;
+  try { localStorage.setItem(LANGUAGE_KEY, value); } catch {}
+  return setLocale(value === 'system' ? null : value);
+}
+
 export function initLanguage() {
   const apply = () => applyTargetLanguage(localeOverride || detectBrowserLanguage());
   const pending = apply();
@@ -433,17 +479,12 @@ export function initLanguage() {
 }
 
 export function localizeError(raw, code, status) {
-  if (code === 'vdd-not-installed') {
-    return "Virtual display isn't installed yet. Add it in TailRemote on Windows.";
-  }
-  if (code === 'reverse-control') {
-    return 'Another device is already controlling this host.';
-  }
+  if (code === 'vdd-not-installed') return t('error.virtualDisplay');
+  if (code === 'reverse-control') return t('error.controlled');
   const msg = typeof raw === 'string' ? raw.trim() : '';
-  if (!msg) return status ? `Request failed (${status}).` : 'File upload failed.';
-  return msg;
+  return msg || (status ? t('error.request', { status }) : t('transfer.uploadFailed'));
 }
 
 export function localizeUnexpectedResponse(status) {
-  return `Host returned an unexpected response (${status}).`;
+  return t('error.response', { status });
 }

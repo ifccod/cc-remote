@@ -9,22 +9,34 @@ extension AppLanguage {
         for (code, block) in rawTables {
             let values = block.split(separator: "\n", omittingEmptySubsequences: false)
             var table: [String: String] = [:]
-            table.reserveCapacity(keys.count + (code == "en" ? englishOnlyStrings.count : 0))
             for (key, value) in zip(keys, values) {
                 table[key] = String(value)
             }
-            if code == "en" {
-                for (key, value) in englishOnlyStrings {
-                    table[key] = value
-                }
-            }
-            result[code] = table
+            if code == "en" { table.merge(englishErrors) { _, new in new } }
+            if code == "zh-Hans" { table.merge(chineseErrors) { _, new in new } }
+            result[code] = table.mapValues { $0.replacingOccurrences(of: "TailRemote", with: "CC 远程") }
         }
         return result
     }()
 
-    // English-only technical/backend errors (AppLanguage.t falls back to "en" automatically).
-    private static let englishOnlyStrings: [String: String] = [
+    private static let chineseErrors = [
+        "direct.noInterface": "没有可用的网络连接",
+        "devices.errorTitle": "无法加载设备列表",
+        "update.checkFailedTitle": "检查更新失败",
+        "alert.openFailed": "无法打开 {name}",
+        "alert.checkTailscale": "请确认两台设备均已连接到 Tailscale。",
+        "alert.launchAtLoginFailed": "无法更改开机自启设置",
+        "alert.remoteUnlockFailed": "无法更改远程解锁设置",
+        "alert.launchAtLoginSummary": "macOS 无法更新 TailRemote 的登录项。",
+        "alert.remoteUnlockSummary": "macOS 无法更新远程解锁后台服务。",
+        "alert.loginItemRequiresApproval": "请在「系统设置 → 通用 → 登录项」中允许 TailRemote，然后重试。",
+        "ai.directFailed": "无法在此端口启动直连网络。",
+        "ai.tailscaleFailed": "连接 Tailscale 时发生意外错误。",
+        "tailscale.tunRequired": "Tailscale 需要使用 TUN 模式，暂不支持用户态网络模式。",
+        "ai.updateFailed": "无法完成更新。",
+    ]
+
+    private static let englishErrors = [
         "direct.noInterface": "No active network connection",
         "devices.errorTitle": "Could not load devices",
         "update.checkFailedTitle": "Update check failed",

@@ -80,6 +80,97 @@ export function normalizeMacVirtualTarget({ width, height, hiDPI }) {
   return { width: scaledW, height: scaledH, hiDPI };
 }
 
+export function canSmartFit(host) {
+  return host?.platform === 'macos' && host.virtualDisplays !== false && host.displayModes !== false;
+}
+
+function windowTarget(stage, display) {
+  const rect = stage.getBoundingClientRect();
+  const { width, height } = rect.width > 0 && rect.height > 0
+    ? rect : { width: window.innerWidth, height: window.innerHeight };
+  if (!(width > 0 && height > 0)) return null;
+  const hiDPI = (display?.pixelWidth / display?.width || window.devicePixelRatio) >= 1.5;
+  const limit = hiDPI ? 4096 : 8192;
+  const scale = Math.min(1, limit / Math.max(width, height));
+  const target = normalizeMacVirtualTarget({
+    width: Math.round(width * scale), height: Math.round(height * scale), hiDPI,
+  });
+  if (target.width < 640 || target.height < 600) throw new Error(t('panel.smartSize'));
+  return target;
+}
+
+export function createSmartFit({ stage, getHost, getDisplay, getCurrent, onDisplay, onError }) {
+  let controller, observer, timer;
+  let busy = false, pending = false;
+
+  function stop() {
+    clearTimeout(timer);
+    pending = false;
+    observer?.disconnect();
+    controller?.abort();
+    controller = null;
+  }
+
+  function schedule() {
+    clearTimeout(timer);
+    timer = setTimeout(apply, 350);
+  }
+
+  async function apply() {
+    if (!controller || document.hidden) return;
+    if (busy) {
+      pending = true;
+      return;
+    }
+    const { signal } = controller;
+    const current = getCurrent();
+    const host = getHost();
+    if (!current || current.pc.connectionState !== 'connected' || !canSmartFit(host)) return;
+    const display = getDisplay();
+    const virtual = display?.isVirtual ? display : host.displays.find((d) => d.isVirtual);
+    busy = true;
+    try {
+      const target = windowTarget(stage, virtual || display);
+      if (!target) return;
+      let next = virtual;
+      if (virtual?.width !== target.width || virtual.height !== target.height) {
+        // 固定使用虚拟屏路由，即使切屏也绝不把当前物理屏 ID 拼入写请求。
+        bumpDisplayModeVersion();
+        const path = virtual ? '/api/displays/virtual/mode' : '/api/displays';
+        next = await api(path, 'POST', target, { signal });
+        bumpDisplayModeVersion();
+        if (signal.aborted || current !== getCurrent()) return;
+        if (!next?.isVirtual || !next.id) throw new Error(t('conn.displayGone'));
+      }
+      if (next !== display) await onDisplay(next);
+    } catch (error) {
+      if (signal.aborted || current !== getCurrent()) return;
+      stop();
+      onError(error);
+    } finally {
+      busy = false;
+      if (pending) {
+        pending = false;
+        schedule();
+      }
+    }
+  }
+
+  function start() {
+    if (controller || !canSmartFit(getHost())) return;
+    controller = new AbortController();
+    const { signal } = controller;
+    observer = new ResizeObserver(schedule);
+    observer.observe(stage);
+    window.addEventListener('resize', schedule, { signal });
+    document.addEventListener('fullscreenchange', schedule, { signal });
+    document.addEventListener('visibilitychange', schedule, { signal });
+    return apply();
+  }
+
+  return { start, stop, schedule, get active() { return Boolean(controller); }, get busy() { return busy; } };
+}
+
 export function viewerMatchTarget(platform, { hiDPI, virtual = false } = {}) {
   const { width, height } = viewerScreenSize();
   const dpr = Math.max(1, (typeof window !== 'undefined' ? window.devicePixelRatio : 1) || 1);
@@ -90,7 +181,7 @@ export function viewerMatchTarget(platform, { hiDPI, virtual = false } = {}) {
   return virtual ? normalizeMacVirtualTarget(target) : target;
 }
 
-export function resolveOfferMaxSize(touchViewer, display = null, dataSaver = false) {
+export function resolveOfferMaxSize(touchViewer, display = null, dataSaver = false, streamScale = 'original') {
   if (touchViewer) {
     const longCap = dataSaver ? 1920 : 3840;
     const shortCap = dataSaver ? 1080 : 2160;
@@ -104,9 +195,14 @@ export function resolveOfferMaxSize(touchViewer, display = null, dataSaver = fal
   const dpr = (typeof window !== 'undefined' ? window.devicePixelRatio : 1) || 1;
   const rawW = Math.floor(Math.round((typeof screen !== 'undefined' ? screen?.width || 0 : 0) * dpr) / 2) * 2;
   const rawH = Math.floor(Math.round((typeof screen !== 'undefined' ? screen?.height || 0 : 0) * dpr) / 2) * 2;
-  return Number.isFinite(rawW) && Number.isFinite(rawH) && rawW >= 320 && rawH >= 320
-    ? { maxWidth: rawW, maxHeight: rawH }
-    : null;
+  if (!Number.isFinite(rawW) || !Number.isFinite(rawH) || rawW < 320 || rawH < 320) return null;
+  const maxPixels = streamScale === 'balanced' ? 2560 * 1440 : streamScale === 'fast' ? 1920 * 1080 : Infinity;
+  if (rawW * rawH <= maxPixels) return { maxWidth: rawW, maxHeight: rawH };
+  const scale = Math.sqrt(maxPixels / (rawW * rawH));
+  return {
+    maxWidth: Math.floor(rawW * scale / 2) * 2,
+    maxHeight: Math.floor(rawH * scale / 2) * 2,
+  };
 }
 
 export function displayModeControls(content, id, onChange, initialHost) {

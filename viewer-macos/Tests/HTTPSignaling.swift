@@ -1,0 +1,132 @@
+import Foundation
+import CFNetwork
+import Network
+
+// 仅绑定 IPv4 回环地址。每次响应后关闭连接，检查 Cookie 能否跨连接复用。
+private final class MockHost {
+    private let listener: NWListener
+    private let queue = DispatchQueue(label: "viewer.http.test")
+    private var requests = [String]()
+    var calls: [String] { queue.sync { requests } }
+    var origin: String { "http://127.0.0.1:\(listener.port!.rawValue)" }
+
+    init() throws {
+        let params = NWParameters.tcp
+        params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        listener = try NWListener(using: params)
+        let started = DispatchSemaphore(value: 0)
+        listener.stateUpdateHandler = { state in
+            switch state {
+            case .ready, .failed: started.signal()
+            default: break
+            }
+        }
+        listener.newConnectionHandler = { [weak self] connection in
+            guard let self else { return }
+            connection.start(queue: self.queue)
+            self.receive(connection, CFHTTPMessageCreateEmpty(nil, true).takeRetainedValue())
+        }
+        listener.start(queue: queue)
+        guard started.wait(timeout: .now() + 5) == .success, listener.port != nil else {
+            listener.cancel()
+            throw ViewerError("回环 HTTP 服务启动失败")
+        }
+    }
+
+    deinit { listener.cancel() }
+
+    private func receive(_ connection: NWConnection, _ message: CFHTTPMessage) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 16384) { data, _, done, error in
+            guard let data, error == nil else { connection.cancel(); return }
+            let parsed = data.withUnsafeBytes { CFHTTPMessageAppendBytes(message, $0.bindMemory(to: UInt8.self).baseAddress!, data.count) }
+            precondition(parsed, "HTTP 请求格式错误")
+            func header(_ name: String) -> String? {
+                CFHTTPMessageCopyHeaderFieldValue(message, name as CFString)?.takeRetainedValue() as String?
+            }
+            let body = CFHTTPMessageCopyBody(message)?.takeRetainedValue() as Data? ?? Data()
+            guard CFHTTPMessageIsHeaderComplete(message), body.count >= Int(header("Content-Length") ?? "0")! else {
+                precondition(!done, "HTTP 请求不完整")
+                return self.receive(connection, message)
+            }
+            let method = CFHTTPMessageCopyRequestMethod(message)!.takeRetainedValue() as String
+            let url = CFHTTPMessageCopyRequestURL(message)!.takeRetainedValue() as URL
+            precondition(header("Origin") == self.origin && url.query == nil, "Origin 或请求地址错误")
+            if method == "POST" { precondition(header("Content-Type") == "application/json") }
+            else { precondition(body.isEmpty) }
+            let reply = self.reply("\(method) \(url.path)", cookie: header("Cookie"), body: body)
+            connection.send(content: Data(reply.utf8), completion: .contentProcessed { _ in connection.cancel() })
+        }
+    }
+
+    private func reply(_ route: String, cookie: String?, body: Data) -> String {
+        requests.append(route)
+        func response(_ json: String, status: String = "200 OK", extra: String = "") -> String {
+            "HTTP/1.1 \(status)\r\n\(extra)Content-Type: application/json\r\nContent-Length: \(json.utf8.count)\r\nConnection: close\r\n\r\n\(json)"
+        }
+        let session = "tr_direct=mock-session"
+        switch route {
+        case "POST /api/auth":
+            precondition(cookie == nil)
+            let auth = try! JSONDecoder().decode([String: String].self, from: body)
+            precondition(auth.count == 1)
+            switch auth["token"] {
+            case "bad-code": return response("{}", status: "401 Unauthorized")
+            case "redirect": return response("{}", status: "307 Temporary Redirect", extra: "Location: \(origin)/unexpected\r\n")
+            case "test-code": return response(#"{"ok":true}"#, extra: "Set-Cookie: \(session); HttpOnly; SameSite=Lax; Path=/\r\n")
+            default: preconditionFailure("口令字段错误")
+            }
+        case "GET /api/status":
+            if cookie == nil { return response("{}", status: "401 Unauthorized") }
+            precondition(cookie == session)
+            return response(#"{"platform":"darwin","displays":[{"id":"d1","name":"Mock","pixelWidth":3840,"pixelHeight":2160}]}"#)
+        case "POST /api/offer":
+            precondition(cookie == session)
+            let offer = try! JSONSerialization.jsonObject(with: body) as! [String: Any]
+            precondition(offer["displayID"] as? String == "d1" && offer["sdp"] as? String == "mock-offer")
+            precondition(offer["maxWidth"] as? Int == 2560 && offer["maxHeight"] as? Int == 1440)
+            precondition(offer["token"] == nil && offer["fps"] as? Int == 60)
+            return response(#"{"sessionID":"mock_1-A","sdp":"mock-answer"}"#)
+        case "DELETE /api/sessions/mock_1-A":
+            precondition(cookie == session)
+            return response("{}")
+        default: preconditionFailure("意外请求或跟随了重定向：\(route)")
+        }
+    }
+}
+
+@main struct HTTPSignaling {
+    static func main() async throws {
+        let dns = "studio.example.ts.net"
+        let link = try Endpoint(dns, code: "")
+        precondition(link.origin.absoluteString == "https://studio.example.ts.net:7443" && link.token.isEmpty)
+        precondition((try? Endpoint("https://studio.example.ts.net:7443", code: "wrong")) == nil)
+        let status = Data(#"{"BackendState":"Running","Peer":{"node":{"DNSName":"studio.example.ts.net.","TailscaleIPs":["198.18.2.1","100.65.1.8"]}}}"#.utf8)
+        precondition(Tailnet.address(for: dns, status: status) == "100.65.1.8")
+        precondition(Tailnet.address(for: "other.example.ts.net", status: status) == nil)
+        let mock = try MockHost()
+        let endpoint = try Endpoint(mock.origin + "/t/test-code", code: "")
+        let api = HostAPI(endpoint.origin)
+        func rejected(_ client: HostAPI, _ code: String, _ reason: String) async throws {
+            do {
+                _ = try await client.load(code)
+                preconditionFailure("应拒绝此请求")
+            } catch let error as ViewerError { precondition(error.message.contains(reason), error.message) }
+        }
+        try await rejected(api, "bad-code", "口令")
+        try await rejected(api, "redirect", "307")
+        let host = try await api.load(endpoint.token)
+        let display = host.displays[0]
+        try await rejected(HostAPI(endpoint.origin), "", "口令")
+        var offer: [String: Any] = ["displayID": display.id, "sdp": "mock-offer", "fps": 60,
+                                   "audio": false, "showCursor": false, "clientId": api.clientID, "preferredCodec": "H264"]
+        for (key, value) in display.limit(1) { offer[key] = value }
+        let data = try await api.request("api/offer", offer)
+        let answer = try JSONDecoder().decode(Answer.self, from: data)
+        precondition(answer.sdp == "mock-answer" && answer.sessionID == "mock_1-A")
+        await api.retire("invalid/id")
+        await api.retire(answer.sessionID)
+        precondition(mock.calls == ["POST /api/auth", "POST /api/auth", "POST /api/auth", "GET /api/status",
+                                    "GET /api/status", "POST /api/offer", "DELETE /api/sessions/mock_1-A"])
+        print("HTTP 信令通过：口令与 401、Origin、临时 Cookie 隔离、307 拦截、offer 应答、会话 DELETE")
+    }
+}

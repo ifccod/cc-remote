@@ -5,9 +5,11 @@ import Foundation
 @MainActor
 final class AppUpdater {
     static let shared = AppUpdater()
+    var hasActiveSessions: () -> Bool = { false }
+    let updatesEnabled: Bool
     static let didChangeNotification = Notification.Name("TailRemoteAppUpdaterDidChange")
 
-    static let manifestURL = URL(string: "https://updates.tailremote.com/latest.json")!
+    static let manifestURL = URL(string: "https://github.com/ifccod/tailremote/releases/latest/download/latest.json")!
 
     enum State: Equatable {
         case idle
@@ -32,12 +34,16 @@ final class AppUpdater {
     private let cachedInitialVersion: String?
 
     init(
+        updatesEnabled: Bool = true,
         makeSessionConfiguration: @escaping () -> URLSessionConfiguration = { .ephemeral },
         executableURLProvider: @escaping @Sendable () -> URL? = { InstalledAppBundle.currentProcessExecutableURL() }
     ) {
         self.makeSessionConfiguration = makeSessionConfiguration
         self.executableURLProvider = executableURLProvider
-        self.cachedInitialVersion = InstalledAppBundle.resolve(executableURL: executableURLProvider())?.version
+        self.updatesEnabled = updatesEnabled
+        self.cachedInitialVersion = updatesEnabled
+            ? InstalledAppBundle.resolve(executableURL: executableURLProvider())?.version
+            : Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
     }
 
     func remoteStatusPayload() -> [String: Any] {
@@ -63,6 +69,7 @@ final class AppUpdater {
 
     @discardableResult
     func installAvailableForRemote() -> Bool {
+        guard updatesEnabled else { return false }
         switch state {
         case .downloading, .verifying, .installing: return true
         case .available(let release): install(release: release)
@@ -86,7 +93,7 @@ final class AppUpdater {
     private func requireInstalledApp() throws -> InstalledAppBundle {
         guard let installed = resolveInstalledApp() else {
             throw NSError(domain: "TailRemoteUpdater", code: 10, userInfo: [
-                NSLocalizedDescriptionKey: "Automatic updates are only available when running from TailRemote.app."
+                NSLocalizedDescriptionKey: "Automatic updates are only available when running from LanRemote.app."
             ])
         }
         return installed
@@ -102,6 +109,7 @@ final class AppUpdater {
     }
 
     func startAutomaticChecks() {
+        guard updatesEnabled else { return }
         guard periodicTimer == nil else { return }
         let timer = DispatchSource.makeTimerSource(queue: .main)
         timer.schedule(deadline: .now() + .seconds(6), repeating: .seconds(24 * 60 * 60), leeway: .seconds(60))
@@ -122,6 +130,10 @@ final class AppUpdater {
         showAlerts: Bool = true,
         completion: (@MainActor (String?) -> Void)? = nil
     ) {
+        guard updatesEnabled else {
+            completion?("Updates are disabled in this build of LanRemote.")
+            return
+        }
         switch state {
         case .checking, .downloading, .verifying, .installing:
             completion?(nil)
@@ -131,7 +143,7 @@ final class AppUpdater {
         }
         guard let installed = resolveInstalledApp() else {
             if manual {
-                let message = "Automatic updates are only available when running from TailRemote.app."
+                let message = "Automatic updates are only available when running from LanRemote.app."
                 state = .idle
                 if showAlerts {
                     showErrorAlert(
@@ -182,7 +194,11 @@ final class AppUpdater {
                     return
                 }
 
+                #if LANREMOTE_VIEWER
+                let skipped = UserDefaults.standard.string(forKey: "skippedUpdateVersion")
+                #else
                 let skipped = SettingsStore.loadSkippedUpdateVersion()
+                #endif
                 if !manual && skipped == release.version {
                     self.state = .idle
                     completion?(nil)
@@ -191,7 +207,7 @@ final class AppUpdater {
 
                 self.lastAvailableRelease = release
                 self.state = .available(release)
-                if manual && showAlerts { self.presentAvailableUpdate(release) }
+                if showAlerts && (manual || !self.hasActiveSessions()) { self.presentAvailableUpdate(release) }
                 completion?(nil)
             case .failure(let error):
                 if manual {
@@ -221,7 +237,11 @@ final class AppUpdater {
     }
 
     func skipVersion(_ version: String) {
+        #if LANREMOTE_VIEWER
+        UserDefaults.standard.set(version, forKey: "skippedUpdateVersion")
+        #else
         SettingsStore.saveSkippedUpdateVersion(version)
+        #endif
         state = .idle
     }
 
@@ -234,6 +254,7 @@ final class AppUpdater {
     }
 
     func retryInstall() {
+        guard updatesEnabled else { return }
         switch state {
         case .checking, .downloading, .verifying, .installing:
             return
@@ -242,7 +263,7 @@ final class AppUpdater {
         }
         let opID = cancelActiveOperation()
         guard let installed = resolveInstalledApp() else {
-            state = .error("Automatic updates are only available when running from TailRemote.app.")
+            state = .error("Automatic updates are only available when running from LanRemote.app.")
             return
         }
         lastCheckedAt = Date()
@@ -274,26 +295,20 @@ final class AppUpdater {
               SemVer.isNewer(version, than: installed.version) else {
             return nil
         }
-        let xzURLs = asset.resolvedXzURLs
-        let selectedURLs: [URL]
-        let selectedSha256: String
-        if !xzURLs.isEmpty, let xzSha = asset.xzSha256 {
-            selectedURLs = xzURLs
-            selectedSha256 = xzSha.lowercased()
-        } else {
-            selectedURLs = asset.resolvedURLs
-            selectedSha256 = asset.sha256.lowercased()
-        }
-        guard !selectedURLs.isEmpty else { return nil }
+        let expected = "https://github.com/ifccod/tailremote/releases/download/lanremote-v\(version)/\(InstalledAppBundle.releaseName)-\(version)-arm64.zip"
+        guard version.range(of: #"^[0-9]+\.[0-9]+\.[0-9]+$"#, options: .regularExpression) != nil,
+              asset.resolvedURLs.map(\.absoluteString) == [expected],
+              asset.sha256.range(of: "^[a-fA-F0-9]{64}$", options: .regularExpression) != nil else { return nil }
         return UpdateRelease(
             version: version,
             notes: manifest.localizedNotes(for: AppLanguage.shared.resolvedCode),
-            urls: selectedURLs,
-            sha256: selectedSha256
+            urls: asset.resolvedURLs,
+            sha256: asset.sha256.lowercased()
         )
     }
 
     func install(release: UpdateRelease) {
+        guard updatesEnabled else { return }
         let opID = cancelActiveOperation()
         lastAvailableRelease = release
         let target: InstalledAppBundle
@@ -317,7 +332,7 @@ final class AppUpdater {
             lastError: nil,
             opID: opID,
             onProgress: { [weak self] progress in
-                DispatchQueue.main.async {
+                DispatchQueue.main.async { [weak self] in
                     guard let self, self.operationID == opID, case .downloading = self.state else { return }
                     self.state = .downloading(version: release.version, progress: progress)
                 }
@@ -344,10 +359,10 @@ final class AppUpdater {
                     self.state = .verifying
                     DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                         let stagedResult = Result {
-                            try Self.verifyAndStageUpdate(zipURL: zipURL, expectedHex: release.sha256, installedApp: target)
+                            try Self.verifyAndStageUpdate(zipURL: zipURL, expectedHex: release.sha256, installedApp: target, expectedVersion: release.version)
                         }
                         try? FileManager.default.removeItem(at: zipURL)
-                        DispatchQueue.main.async {
+                        DispatchQueue.main.async { [weak self] in
                             guard let self else {
                                 if case .success(let staged) = stagedResult { try? FileManager.default.removeItem(at: staged.stageDir) }
                                 return
@@ -369,7 +384,7 @@ final class AppUpdater {
                                     let liveTarget = try self.requireInstalledApp()
                                     guard liveTarget.bundleURL == target.bundleURL else {
                                         throw NSError(domain: "TailRemoteUpdater", code: 12, userInfo: [
-                                            NSLocalizedDescriptionKey: "Installed TailRemote.app location changed during update verification."
+                                            NSLocalizedDescriptionKey: "Installed LanRemote.app location changed during update verification."
                                         ])
                                     }
                                     try Self.checkInstallWritable(for: liveTarget)
@@ -399,14 +414,15 @@ final class AppUpdater {
 
     @inline(never)
     func presentAvailableUpdate(_ release: UpdateRelease) {
+        guard updatesEnabled else { return }
         let alert = NSAlert()
         alert.alertStyle = .informational
         alert.messageText = AppLanguage.t("update.availableTitle", ["version": release.version])
-        alert.informativeText = release.notes
+        alert.informativeText = release.notes + "\n\n更新将重启应用并断开当前连接。"
         let updateButton = alert.addButton(withTitle: AppLanguage.t("update.now"))
-        updateButton.keyEquivalent = "\r"
+        updateButton.keyEquivalent = ""
         let laterButton = alert.addButton(withTitle: AppLanguage.t("update.later"))
-        laterButton.keyEquivalent = "\u{1b}"
+        laterButton.keyEquivalent = "\r"
         NonModalAlert.present(alert, tag: "update-available", onResponse: { [weak self] response in
             guard response == .alertFirstButtonReturn, let self,
                   case .available(let current) = self.state, current == release else { return }
@@ -587,7 +603,7 @@ extension AppUpdater {
 
     @inline(never)
     nonisolated static func verifyAndStageUpdate(
-        zipURL: URL, expectedHex: String, installedApp: InstalledAppBundle
+        zipURL: URL, expectedHex: String, installedApp: InstalledAppBundle, expectedVersion: String? = nil
     ) throws -> (stageDir: URL, extractedApp: URL) {
         try verifySHA256(fileURL: zipURL, expectedHex: expectedHex)
         let stageDir = FileManager.default.temporaryDirectory
@@ -595,6 +611,9 @@ extension AppUpdater {
         try FileManager.default.createDirectory(at: stageDir, withIntermediateDirectories: true)
         do {
             let extractedApp = try extractAndVerifyApp(zipURL: zipURL, into: stageDir, installedApp: installedApp)
+            if let expectedVersion, InstalledAppBundle.validate(appBundleURL: extractedApp)?.version != expectedVersion {
+                throw CocoaError(.fileReadCorruptFile)
+            }
             return (stageDir, extractedApp)
         } catch {
             try? FileManager.default.removeItem(at: stageDir)
@@ -649,12 +668,12 @@ extension AppUpdater {
         let items = try FileManager.default.contentsOfDirectory(at: stageDir, includingPropertiesForKeys: nil)
         guard let newApp = items.first(where: { $0.pathExtension == "app" }) else {
             throw NSError(domain: "TailRemoteUpdater", code: 6, userInfo: [
-                NSLocalizedDescriptionKey: "Update archive did not contain TailRemote.app."
+                NSLocalizedDescriptionKey: "Update archive did not contain LanRemote.app."
             ])
         }
         guard let stagedBundle = InstalledAppBundle.validate(appBundleURL: newApp) else {
             throw NSError(domain: "TailRemoteUpdater", code: 6, userInfo: [
-                NSLocalizedDescriptionKey: "Update archive did not contain a valid TailRemote.app bundle."
+                NSLocalizedDescriptionKey: "Update archive did not contain a valid LanRemote.app bundle."
             ])
         }
         guard SemVer.isNewer(stagedBundle.version, than: installedApp.version) else {
@@ -674,6 +693,13 @@ extension AppUpdater {
             ])
         }
 
+        // 临时签名没有可继承的身份。自签名应用必须逐字节匹配已安装版本的签名证书。
+        guard let signer = signingCertificate(installedApp.bundleURL),
+              signer == signingCertificate(newApp), stagedBundle.executableName == installedApp.executableName else {
+            throw NSError(domain: "LanRemoteUpdater", code: 8, userInfo: [
+                NSLocalizedDescriptionKey: "更新签名与已安装版本不一致，请从项目发布页核实安装包。"
+            ])
+        }
         // If the running app has a real Apple Team ID, require the downloaded update to match it.
         if let currentTeam = codeSigningTeamID(for: installedApp.bundleURL), !currentTeam.isEmpty {
             let nextTeam = codeSigningTeamID(for: newApp)
@@ -684,6 +710,15 @@ extension AppUpdater {
             }
         }
         return newApp
+    }
+
+    private nonisolated static func signingCertificate(_ url: URL) -> Data? {
+        var code: SecStaticCode?, info: CFDictionary?
+        guard SecStaticCodeCreateWithPath(url as CFURL, [], &code) == errSecSuccess, let code,
+              SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
+              let certificates = (info as? [String: Any])?[kSecCodeInfoCertificates as String] as? [SecCertificate],
+              let leaf = certificates.first else { return nil }
+        return SecCertificateCopyData(leaf) as Data
     }
 
     private nonisolated static func codeSigningTeamID(for appURL: URL) -> String? {
@@ -714,7 +749,7 @@ extension AppUpdater {
         let fm = FileManager.default
         guard fm.isWritableFile(atPath: parentDir.path) && fm.isWritableFile(atPath: targetApp.path) else {
             throw NSError(domain: "TailRemoteUpdater", code: 9, userInfo: [
-                NSLocalizedDescriptionKey: "Cannot update \(targetApp.lastPathComponent) in \(parentDir.path) without write permission. Move TailRemote.app to ~/Applications or install the update manually."
+                NSLocalizedDescriptionKey: "Cannot update \(targetApp.lastPathComponent) in \(parentDir.path) without write permission. Move LanRemote.app to ~/Applications or install the update manually."
             ])
         }
     }
@@ -747,7 +782,7 @@ extension AppUpdater {
         plist="$app/Contents/Info.plist"
         [ -f "$plist" ] && [ ! -L "$plist" ] || return 1
         bid=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$plist" 2>/dev/null) || return 1
-        [ "$bid" = "com.reddawn.tailremote" ] || return 1
+        [ "$bid" = "\(InstalledAppBundle.expectedBundleIdentifier)" ] || return 1
         ptype=$(/usr/libexec/PlistBuddy -c "Print :CFBundlePackageType" "$plist" 2>/dev/null) || return 1
         [ "$ptype" = "APPL" ] || return 1
         exec_name=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$plist" 2>/dev/null) || return 1

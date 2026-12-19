@@ -63,6 +63,7 @@ final class HubViewModel {
     private let onPeersUpdated: ([DesktopPeer]) -> Void
     private let readRecent: () -> [String: String]
 
+    @MainActor
     struct ServiceHooks {
         var launchAtLoginStatus: @MainActor () -> SMAppService.Status = { SMAppService.mainApp.status }
         var setLaunchAtLogin: @MainActor (Bool) async throws -> Void = { enabled in
@@ -555,7 +556,7 @@ final class HubViewModel {
         case remoteUnlock
 
         var logLabel: String {
-            self == .launchAtLogin ? "TailRemote login item" : "TailRemote daemon"
+            self == .launchAtLogin ? "LanRemote login item" : "LanRemote daemon"
         }
         var alertTag: String {
             self == .launchAtLogin ? "launch-at-login-error" : "remote-unlock-error"

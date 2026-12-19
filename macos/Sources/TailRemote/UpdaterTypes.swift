@@ -41,7 +41,9 @@ struct UpdateManifest: Sendable {
     let platforms: [String: PlatformAsset]
 
     init(data: Data) throws {
-        let dict = try JSONObject.decode(data)
+        guard let dict = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw CocoaError(.propertyListReadCorrupt)
+        }
         let rawVersion = (dict["version"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let topVersion = rawVersion?.isEmpty == false ? rawVersion : nil
         guard let rawPlatforms = dict["platforms"] as? [String: Any] else {
@@ -72,7 +74,9 @@ struct UpdateManifest: Sendable {
     }
 
     func assetForCurrentMac() -> PlatformAsset? {
-        #if arch(arm64)
+        #if LANREMOTE_VIEWER
+        return platforms["viewer-macos-arm64"]
+        #elseif arch(arm64)
         return platforms["macos-arm64"] ?? platforms["macos"]
         #else
         return platforms["macos-x86_64"] ?? platforms["macos"]
@@ -125,7 +129,13 @@ enum SemVer {
 }
 
 struct InstalledAppBundle: Equatable, Sendable {
-    static let expectedBundleIdentifier = "com.reddawn.tailremote"
+    #if LANREMOTE_VIEWER
+    static let expectedBundleIdentifier = "com.ifccod.lanremote.viewer"
+    static let releaseName = "LanRemote-Viewer"
+    #else
+    static let expectedBundleIdentifier = "com.ifccod.lanremote"
+    static let releaseName = "CCRemote"
+    #endif
     static let expectedPackageType = "APPL"
 
     let bundleURL: URL

@@ -2,11 +2,12 @@
 
 TailRemote is licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)** (see [LICENSE](LICENSE)).
 
-TailRemote links against the following third-party open-source library:
+TailRemote links against the following third-party open-source libraries:
 
 | Component | Platform | License | Source |
 |---|---|---|---|
 | **Mbed TLS** | macOS, Windows | Apache-2.0 OR GPL-2.0-or-later | https://github.com/Mbed-TLS/mbedtls |
+| **WebRTC M158** | CC Remote and Viewer (macOS) | BSD-3-Clause, see bundled WebRTC-LICENSE.txt | https://github.com/stasel/WebRTC |
 
 ### Optional Runtime Downloads (Not Bundled)
 
@@ -14,7 +15,7 @@ TailRemote links against the following third-party open-source library:
 
 ### Test & Benchmark Dependencies (Not Bundled in Releases)
 
-- **WebRTC (`stasel/WebRTC` & `RTCAudioDeviceSupport`)** (macOS tests only, BSD-3-Clause, https://github.com/stasel/WebRTC): used solely by `MediaTransportTests` as a reference receiver (see [macos/Sources/RTCAudioDeviceSupport/LICENSE](macos/Sources/RTCAudioDeviceSupport/LICENSE)).
+- **RTCAudioDeviceSupport** (macOS tests only, BSD-3-Clause): used solely by `MediaTransportTests` (see [macos/Sources/RTCAudioDeviceSupport/LICENSE](macos/Sources/RTCAudioDeviceSupport/LICENSE)).
 
 ---
 

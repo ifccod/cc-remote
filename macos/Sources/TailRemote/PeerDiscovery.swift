@@ -1,4 +1,7 @@
 import Foundation
+#if CC_UNIFIED
+import CCViewer
+#endif
 
 struct DesktopPeer: Sendable, Equatable {
     let id: String
@@ -286,6 +289,22 @@ enum PeerDiscovery {
                                 return
                             }
                         }
+                        #if CC_UNIFIED
+                        // DNS 被代理接管时，使用当前节点的 Tailscale 地址，证书仍按原域名验证。
+                        if response == nil, let addresses = node.TailscaleIPs {
+                            DispatchQueue.global(qos: .utility).async {
+                                defer { group.leave() }
+                                let start = CFAbsoluteTimeGetCurrent()
+                                if let bytes = Tailnet.probe(url, addresses: addresses),
+                                   let ok = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil),
+                                   let peer = parseOnlinePeer(data: bytes, response: ok, node: node, url: url, cached: cached,
+                                        latencyMs: max(1, Int((CFAbsoluteTimeGetCurrent() - start) * 1000))) {
+                                    record(peer)
+                                } else { record(offlinePeer(node: node, cached: cached, recent: recent)) }
+                            }
+                            return
+                        }
+                        #endif
                         record(offlinePeer(node: node, cached: cached, recent: recent))
                         group.leave()
                     }.resume()

@@ -1,0 +1,227 @@
+import AppKit
+import AVFoundation
+
+final class Desktop: NSView {
+    let input = RemoteInput()
+    var captureChanged: ((String) -> Void)?
+    var toolbar: NSView?
+    var systemKeys = false
+    var fill = false { didSet { needsLayout = true } }
+    private let video = AVSampleBufferDisplayLayer()
+    private var size = CGSize.zero
+    private var tracking: NSTrackingArea?
+    private var monitor: Any?
+    private var tap: CFMachPort?
+    private var active = false
+    private var paused = false
+    private var controlling = false
+    private var format: CMVideoFormatDescription?
+    var resolution: String { "\(Int(size.width))×\(Int(size.height))" }
+    override var acceptsFirstResponder: Bool { true }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        allowedTouchTypes.insert(.indirect)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.black.cgColor
+        layer?.masksToBounds = true
+        video.videoGravity = .resize
+        layer?.addSublayer(video)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    static func fitted(_ source: CGSize, in bounds: CGRect, fill: Bool) -> CGRect {
+        guard source.width > 0 && source.height > 0 else { return .zero }
+        let sx = bounds.width / source.width, sy = bounds.height / source.height
+        let scale = fill ? max(sx, sy) : min(sx, sy)
+        let w = source.width * scale, h = source.height * scale
+        return CGRect(x: bounds.midX - w / 2, y: bounds.midY - h / 2, width: w, height: h)
+    }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        video.frame = Self.fitted(size, in: bounds, fill: fill)
+        CATransaction.commit()
+        if controlling && !inside { releaseControl() }
+    }
+
+    func show(_ image: CVPixelBuffer) {
+        if format == nil || !CMVideoFormatDescriptionMatchesImageBuffer(format!, imageBuffer: image) {
+            guard CMVideoFormatDescriptionCreateForImageBuffer(allocator: nil, imageBuffer: image, formatDescriptionOut: &format) == noErr else { return }
+            size = CGSize(width: CVPixelBufferGetWidth(image), height: CVPixelBufferGetHeight(image))
+            needsLayout = true
+        }
+        if video.status == .failed { video.flush() }
+        guard video.isReadyForMoreMediaData, let format else { return }
+        var sample: CMSampleBuffer?
+        var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()), decodeTimeStamp: .invalid)
+        guard CMSampleBufferCreateReadyWithImageBuffer(allocator: nil, imageBuffer: image, formatDescription: format,
+                sampleTiming: &timing, sampleBufferOut: &sample) == noErr, let sample else { return }
+        if let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true) as? [NSMutableDictionary] {
+            attachments.first?[kCMSampleAttachmentKey_DisplayImmediately] = true
+        }
+        video.enqueue(sample)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: .zero, options: [.activeInKeyWindow, .inVisibleRect, .mouseEnteredAndExited, .mouseMoved], owner: self)
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    func start() {
+        active = true
+        window?.makeFirstResponder(self)
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyUp, .keyDown, .flagsChanged]) { [weak self] event in
+            guard let self, event.window === self.window, self.tap == nil else { return event }
+            return self.handleKey(event) ? nil : event
+        }
+        enter()
+    }
+
+    func stop(keepPause: Bool = false) {
+        active = false
+        if !keepPause { paused = false }
+        releaseControl()
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+        video.flushAndRemoveImage()
+        format = nil
+        size = .zero
+        needsLayout = true
+    }
+
+    private var inside: Bool {
+        guard active, let window, window.isKeyWindow, NSApp.isActive, !isHidden else { return false }
+        let p = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        if let toolbar, !toolbar.isHidden, toolbar.frame.contains(p) { return false }
+        return bounds.contains(p) && video.frame.contains(p)
+    }
+
+    private func enter() {
+        guard !paused, !controlling, inside else { return }
+        controlling = true
+        if systemKeys && AXIsProcessTrusted() { installTap() }
+        captureChanged?(tap != nil ? "远程控制 · 系统快捷键" : "远程控制 · 窗口快捷键")
+    }
+
+    func releaseControl(pause: Bool = false) {
+        if pause { paused = true }
+        controlling = false
+        if let tap { CFMachPortInvalidate(tap); self.tap = nil }
+        input.release()
+        captureChanged?(paused ? "本机控制 · 点击画面恢复" : "本机控制")
+    }
+
+    private func handleKey(_ event: NSEvent) -> Bool {
+        guard controlling else { return false }
+        guard inside else { releaseControl(); return false }
+        if event.type == .keyDown && event.keyCode == 53 && event.modifierFlags.contains([.control, .option]) {
+            releaseControl(pause: true)
+            return true
+        }
+        return input.keyboard(event)
+    }
+
+    private func installTap() {
+        let mask = [CGEventType.keyDown, .keyUp, .flagsChanged].reduce(CGEventMask(0)) { $0 | (1 << $1.rawValue) }
+        let callback: CGEventTapCallBack = { _, type, event, context in
+            guard let context else { return Unmanaged.passUnretained(event) }
+            let view = Unmanaged<Desktop>.fromOpaque(context).takeUnretainedValue()
+            if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+                view.releaseControl(pause: true)
+            } else if let key = NSEvent(cgEvent: event), view.handleKey(key) { return nil }
+            return Unmanaged.passUnretained(event)
+        }
+        guard let port = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
+                eventsOfInterest: mask, callback: callback, userInfo: Unmanaged.passUnretained(self).toOpaque()),
+              let source = CFMachPortCreateRunLoopSource(nil, port, 0) else { return }
+        tap = port
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        CGEvent.tapEnable(tap: port, enable: true)
+    }
+
+    private func point(_ event: NSEvent) -> CGPoint? {
+        normalizedPoint(event.locationInWindow)
+    }
+
+    // 间接触点的位置属于触控板，远端缩放中心取画面中的鼠标位置。
+    private var gesturePoint: CGPoint? {
+        guard let window else { return nil }
+        return normalizedPoint(window.mouseLocationOutsideOfEventStream)
+    }
+
+    private func normalizedPoint(_ location: NSPoint) -> CGPoint? {
+        let p = convert(location, from: nil), rect = video.frame
+        if !inside || !rect.contains(p) { if controlling { releaseControl() }; return nil }
+        enter()
+        guard controlling else { return nil }
+        return CGPoint(x: (p.x - rect.minX) / rect.width, y: (rect.maxY - p.y) / rect.height)
+    }
+
+    override func mouseEntered(with event: NSEvent) { enter() }
+    override func mouseExited(with event: NSEvent) { releaseControl() }
+    override func mouseMoved(with event: NSEvent) {
+        if let toolbar { toolbar.isHidden = controlling && convert(event.locationInWindow, from: nil).y < bounds.maxY - 65 }
+        if let p = point(event) { input.pointer(p, mods: RemoteInput.modifiers(event.modifierFlags)) }
+    }
+    override func mouseDragged(with event: NSEvent) { mouseMoved(with: event) }
+    override func rightMouseDragged(with event: NSEvent) { mouseMoved(with: event) }
+    override func otherMouseDragged(with event: NSEvent) { mouseMoved(with: event) }
+    private func click(_ event: NSEvent, down: Bool) {
+        if down && paused && inside { paused = false; enter(); return }
+        guard (0...4).contains(event.buttonNumber), let p = point(event) else { return }
+        let button = [UInt8(0), 2, 1, 3, 4][event.buttonNumber]
+        input.pointer(p, mods: RemoteInput.modifiers(event.modifierFlags), button: button, down: down)
+    }
+    override func mouseDown(with event: NSEvent) { click(event, down: true) }
+    override func mouseUp(with event: NSEvent) { click(event, down: false) }
+    override func rightMouseDown(with event: NSEvent) { click(event, down: true) }
+    override func rightMouseUp(with event: NSEvent) { click(event, down: false) }
+    override func otherMouseDown(with event: NSEvent) { click(event, down: true) }
+    override func otherMouseUp(with event: NSEvent) { click(event, down: false) }
+    override func magnify(with event: NSEvent) {
+        guard let p = gesturePoint else { return }
+        input.magnify(at: p, amount: event.magnification, phase: event.phase)
+    }
+    override func endGesture(with event: NSEvent) { input.endMagnify() }
+
+    override func swipe(with event: NSEvent) {
+        guard gesturePoint != nil else { return }
+        input.swipe(deltaX: event.deltaX, deltaY: event.deltaY, at: event.timestamp)
+    }
+
+    private func touchPoints(_ event: NSEvent) -> [AnyHashable: CGPoint] {
+        let touches = event.touches(matching: .touching, in: self)
+        guard (3...4).contains(touches.count) else { return [:] }
+        var points = [AnyHashable: CGPoint]()
+        for touch in touches where touch.type == .indirect && !touch.isResting {
+            guard let id = touch.identity as? AnyHashable else { return [:] }
+            points[id] = touch.normalizedPosition
+        }
+        return points
+    }
+    override func touchesBegan(with event: NSEvent) {
+        guard gesturePoint != nil else { return }
+        input.beginTouches(touchPoints(event))
+    }
+    override func touchesMoved(with event: NSEvent) {
+        guard controlling, gesturePoint != nil else { return }
+        input.moveTouches(touchPoints(event), at: event.timestamp)
+    }
+    override func touchesEnded(with event: NSEvent) {
+        if event.touches(matching: .touching, in: self).isEmpty { input.endTouches(at: event.timestamp) }
+    }
+    override func touchesCancelled(with event: NSEvent) { input.endTouches(at: event.timestamp) }
+
+    override func scrollWheel(with event: NSEvent) {
+        guard let p = point(event) else { return }
+        let mods = RemoteInput.modifiers(event.modifierFlags)
+        input.pointer(p, mods: mods)
+        input.scroll(dx: Float(event.scrollingDeltaX), dy: Float(event.scrollingDeltaY), pixels: event.hasPreciseScrollingDeltas, mods: mods)
+    }
+}

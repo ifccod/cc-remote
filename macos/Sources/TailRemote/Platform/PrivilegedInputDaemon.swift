@@ -8,9 +8,9 @@ import SystemConfiguration
 /// Manages the embedded SMAppService LaunchDaemon used to inject HID events on the macOS Lock Screen.
 @MainActor
 enum PrivilegedDaemonService {
-    static let plistName = "com.reddawn.tailremote.daemon.plist"
-    nonisolated static let socketDirectory = "/var/run/tailremote"
-    nonisolated static let socketPath = "/var/run/tailremote/input.sock"
+    static let plistName = "com.ifccod.lanremote.daemon.plist"
+    nonisolated static let socketDirectory = "/var/run/lanremote"
+    nonisolated static let socketPath = "/var/run/lanremote/input.sock"
 
     static var service: SMAppService {
         SMAppService.daemon(plistName: plistName)
@@ -310,7 +310,7 @@ final class PrivilegedInputClient: @unchecked Sendable {
     }
 }
 
-/// Headless root daemon entry point (`TailRemote --daemon`), registered via SMAppService.daemon.
+/// Headless root daemon entry point (`LanRemote --daemon`), registered via SMAppService.daemon.
 enum PrivilegedInputDaemon {
     final class ActiveClientRegistry: @unchecked Sendable {
         private let lock = NSLock()
@@ -361,7 +361,7 @@ enum PrivilegedInputDaemon {
         )
         guard let store = SCDynamicStoreCreate(
             nil,
-            "com.reddawn.tailremote.daemon.console-monitor" as CFString,
+            "com.ifccod.lanremote.daemon.console-monitor" as CFString,
             { store, _, info in
                 guard let info else { return }
                 let registry = Unmanaged<ActiveClientRegistry>.fromOpaque(info).takeUnretainedValue()
@@ -391,7 +391,7 @@ enum PrivilegedInputDaemon {
 
         let serverFD = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
         guard serverFD >= 0 else {
-            NSLog("TailRemote daemon: socket() failed (%d)", errno)
+            NSLog("LanRemote daemon: socket() failed (%d)", errno)
             exit(1)
         }
 
@@ -409,16 +409,16 @@ enum PrivilegedInputDaemon {
             }
         }
         guard bound == 0, Darwin.listen(serverFD, 4) == 0 else {
-            NSLog("TailRemote daemon: bind/listen failed (%d)", errno)
+            NSLog("LanRemote daemon: bind/listen failed (%d)", errno)
             Darwin.close(serverFD)
             exit(1)
         }
         chmod(path, 0o666)
-        NSLog("TailRemote daemon: listening on %@", path)
+        NSLog("LanRemote daemon: listening on %@", path)
 
-        let acceptQueue = DispatchQueue(label: "com.reddawn.tailremote.daemon.accept", qos: .userInteractive)
-        let monitorQueue = DispatchQueue(label: "com.reddawn.tailremote.daemon.console-monitor", qos: .userInteractive)
-        let clientQueue = DispatchQueue(label: "com.reddawn.tailremote.daemon.client", qos: .userInteractive, attributes: .concurrent)
+        let acceptQueue = DispatchQueue(label: "com.ifccod.lanremote.daemon.accept", qos: .userInteractive)
+        let monitorQueue = DispatchQueue(label: "com.ifccod.lanremote.daemon.console-monitor", qos: .userInteractive)
+        let clientQueue = DispatchQueue(label: "com.ifccod.lanremote.daemon.client", qos: .userInteractive, attributes: .concurrent)
         let clientRegistry = ActiveClientRegistry()
         let consoleMonitor = startConsoleUserMonitor(registry: clientRegistry, queue: monitorQueue)
         acceptQueue.async {
@@ -470,7 +470,7 @@ enum PrivilegedInputDaemon {
         return isAuthorizedPeerUID(peerUID, consoleUID: consoleUID, hasConsoleUser: hasConsoleUser)
     }
 
-    /// Ensures only a validly signed TailRemote process for root or the active console user can submit HID events.
+    /// Ensures only a validly signed LanRemote process for root or the active console user can submit HID events.
     private static func authenticatedTailRemotePeerUID(_ fd: Int32) -> uid_t? {
         guard let requirement = trustedPeerRequirement else { return nil }
         var token = audit_token_t()
@@ -496,7 +496,7 @@ enum PrivilegedInputDaemon {
     private static func handleClient(_ fd: Int32, peerUID: uid_t, registry: ActiveClientRegistry) {
         let store = peerUID == 0
             ? nil
-            : SCDynamicStoreCreate(nil, "com.reddawn.tailremote.daemon" as CFString, nil, nil)
+            : SCDynamicStoreCreate(nil, "com.ifccod.lanremote.daemon" as CFString, nil, nil)
         var sessions: [String: PlatformInputSession] = [:]
         processClientStream(
             fd: fd,
@@ -555,7 +555,7 @@ enum PrivilegedInputDaemon {
             let n = Darwin.read(fd, &chunk, chunk.count)
             if n <= 0 { break }
             if buffer.count + n > maxBufferBytes {
-                NSLog("TailRemote daemon: client exceeded max line buffer (%d bytes)", maxBufferBytes)
+                NSLog("LanRemote daemon: client exceeded max line buffer (%d bytes)", maxBufferBytes)
                 break
             }
             buffer.append(chunk, count: n)

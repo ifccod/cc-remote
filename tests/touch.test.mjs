@@ -573,6 +573,26 @@ test('createDesktopView handles fit vs actual pixel scaling and scroll offsets',
   view.setViewMode('fit');
   assert.equal(stageClasses.contains('actualPixels'), false);
   assert.ok(Math.abs(view.frame.width - 1000) < 1e-6);
+
+  view.setViewMode('stretch');
+  assert.equal(video.style.objectFit, 'fill');
+  assert.deepEqual(view.frame, view.viewport);
+  assert.equal(video.style.transform, 'translate(0px,0px)');
+
+  view.setViewMode('crop');
+  assert.equal(video.style.objectFit, 'contain');
+  assert.ok(Math.abs(view.frame.left - (10 - 100 / 3)) < 1e-6);
+  assert.equal(view.frame.height, 600);
+  assert.ok(Math.abs((10 - view.frame.left) / view.frame.width - 0.03125) < 1e-6);
+  video.videoWidth = 1500;
+  video.videoHeight = 1200;
+  resizeCb();
+  assert.deepEqual(view.frame, { left: 10, top: -80, width: 1000, height: 800 });
+  assert.equal(video.style.transform, 'translate(0px,-100px)');
+  assert.equal((20 - view.frame.top) / view.frame.height, 0.125);
+  view.setViewMode('fit');
+  assert.equal(view.frame.height, 600);
+  assert.equal(view.frame.width, 750);
 });
 
 test('createDesktopView preserves physical pixel alignment across DPR, odd gutters, and fractional zoom', () => {

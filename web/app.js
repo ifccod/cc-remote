@@ -1,8 +1,8 @@
 import { api } from './api.js';
 import { setAudioOffer } from './codec.js';
-import { viewerMatchTarget } from './display-mode.js';
+import { createSmartFit, getDisplayModeVersion, viewerMatchTarget } from './display-mode.js';
 import { installDisplaySwitcher } from './display-switcher.js';
-import { initLanguage, onLanguageChange, t } from './i18n.js';
+import { initViewerLanguage, onLanguageChange, t } from './i18n.js';
 import { createZoom, createDesktopView } from './zoom.js';
 import { installInput } from './input.js';
 import { installTransfer } from './transfer.js';
@@ -42,6 +42,7 @@ function measureViewerHz() {
 
 const DEFAULTS = {
   codec: 'auto',
+  streamScale: 'original',
   dataSaver: false,
   audio: true,
   touch: 'trackpad',
@@ -53,7 +54,7 @@ const DEFAULTS = {
 startViewer();
 
 function startViewer() {
-  initLanguage();
+  initViewerLanguage();
   document.body.classList.add('view-mode');
   $('viewer').hidden = false;
   const video = $('screen');
@@ -94,7 +95,33 @@ function startViewer() {
     input?.releaseAll?.();
   };
   const getCurrent = () => session?.current;
-  const beginSelection = () => ++selectionGeneration;
+  const smartFit = createSmartFit({
+    stage, getHost, getDisplay, getCurrent,
+    async onDisplay(next) {
+      const index = host.displays.findIndex((d) => d.id === next.id);
+      if (index < 0) host.displays.push(next);
+      else host.displays[index] = next;
+      if (display.id !== next.id) {
+        panels.closePanel();
+        await selectDisplay(next, true, selectionGeneration, false);
+      } else {
+        setDisplay(next);
+        refreshBadges();
+        panels.refreshDisplay(next);
+        if (next.reconnectRequired) await session.connect();
+      }
+    },
+    onError(error) {
+      panels.closePanel();
+      zoom.setViewMode(prefs.view);
+      refreshBadges();
+      transfer.showToast(t('panel.smartFailed', { error: error.message }), 6000);
+    },
+  });
+  const beginSelection = () => {
+    smartFit.stop();
+    return ++selectionGeneration;
+  };
   const getSelectionGeneration = () => selectionGeneration;
   const isSelectionCurrent = (generation) => generation === selectionGeneration;
 
@@ -153,7 +180,7 @@ function startViewer() {
     const target = viewerMatchTarget(host?.platform);
     const curW = isWin ? (display.pixelWidth || display.width) : display.width;
     const curH = isWin ? (display.pixelHeight || display.height) : display.height;
-    const mismatch = !phoneViewer && (curW !== target.width || curH !== target.height);
+    const mismatch = !phoneViewer && !smartFit.active && (curW !== target.width || curH !== target.height);
     $('displayMismatchDot').hidden = !mismatch;
     setLabel('qualityButton', prefs.dataSaver ? t('panel.dataSaver') : t('panel.auto'));
     $('qualityButton').title = t('toolbar.streamTitle');
@@ -390,6 +417,7 @@ function startViewer() {
       const parsed = JSON.parse(localStorage.getItem(prefKey()) || '{}');
       if (parsed && typeof parsed === 'object') saved = parsed;
     } catch {}
+    if (smartFit.active && saved.streamScale == null) saved.streamScale = prefs?.streamScale;
     prefs = Object.fromEntries(Object.entries(DEFAULTS).map(([key, value]) => [key, saved[key] ?? value]));
     if (saved.dataSaver === undefined) {
       const oldBitrate = String(saved.maxBitrate ?? '');
@@ -397,6 +425,7 @@ function startViewer() {
     } else {
       prefs.dataSaver = Boolean(prefs.dataSaver);
     }
+    if (!['original', 'balanced', 'fast'].includes(prefs.streamScale)) prefs.streamScale = DEFAULTS.streamScale;
     prefs.hdr = Boolean(prefs.hdr);
     prefs.fps = streamMode(prefs).fps;
     const hostCodecs = Array.isArray(host.codecs) ? host.codecs : [];
@@ -407,9 +436,9 @@ function startViewer() {
     else if (location.pathname !== path) history.replaceState(null, '', path);
     document.title =
       host.displays.length > 1
-        ? host.name + ' · ' + display.name + ' · TailRemote'
-        : host.name + ' · TailRemote';
-    if (!touchViewer) zoom.setViewMode(prefs.view);
+        ? host.name + ' · ' + display.name + ' · CC 远程'
+        : host.name + ' · CC 远程';
+    if (!touchViewer) zoom.setViewMode(smartFit.active ? 'fit' : prefs.view);
     setLabel('displayButton', display.name);
     $('displayButton').title = t('toolbar.displayTitle');
     displaySwitcher?.refresh();
@@ -461,13 +490,19 @@ function startViewer() {
 
   function createDisplayConfigHandler(activeSession) {
     return async () => {
-      if (getCurrent() !== activeSession) return;
+      if (getCurrent() !== activeSession || smartFit.busy) return;
       const gen = selectionGeneration;
+      const modeVersion = getDisplayModeVersion();
       try {
         const status = await api('/api/status');
-        if (getCurrent() !== activeSession || !isSelectionCurrent(gen)) return;
+        if (getCurrent() !== activeSession || !isSelectionCurrent(gen) || modeVersion !== getDisplayModeVersion()) return;
         host = status;
         const next = display ? status.displays.find((d) => d.id === display.id) : null;
+        if (smartFit.active && next?.isVirtual) {
+          setDisplay(next);
+          panels.refreshDisplay(next);
+          return;
+        }
         if (next) {
           await selectDisplay(next, false, beginSelection(), false);
         } else {
@@ -476,6 +511,7 @@ function startViewer() {
             history.replaceState(null, '', '/display/' + encodeURIComponent(fallback.id));
             await selectDisplay(fallback, false, beginSelection(), false);
           } else {
+            beginSelection();
             panels?.closePanel();
             session.stopSession();
             display = null;
@@ -503,6 +539,7 @@ function startViewer() {
     refreshSound,
     scheduleHide,
     onFirstFrame: () => {
+      if (smartFit.active) smartFit.schedule();
       if (!hasPlayedFirstFrame) {
         hasPlayedFirstFrame = true;
         initialHideUntil = performance.now() + 2800;
@@ -608,6 +645,7 @@ function startViewer() {
     panel,
     toolbar,
     zoom,
+    smartFit,
     touchViewer,
     input,
     getHost,

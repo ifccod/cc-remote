@@ -1,14 +1,14 @@
 import { api } from './api.js';
 import { copyTextToClipboard } from './clipboard-data.js';
-import { displayModeControls, getDisplayModeVersion, viewerMatchTarget, windowsDisplayModes } from './display-mode.js';
-import { t } from './i18n.js';
+import { canSmartFit, displayModeControls, getDisplayModeVersion, viewerMatchTarget, windowsDisplayModes } from './display-mode.js';
+import { languagePreference, selectLanguage, t } from './i18n.js';
 import { canSwapCtrlCmd } from './input.js';
 
 const $ = (id) => document.getElementById(id);
 
 export function formatNetworkPath(path) {
   if (!path) return '';
-  if (path === 'direct') return 'Direct';
+  if (path === 'direct') return t('panel.direct');
   if (path.startsWith('relay:')) {
     const region = path.slice(6).trim();
     return region ? 'DERP (' + region + ')' : 'DERP';
@@ -78,6 +78,7 @@ export function installPanels({
   panel,
   toolbar,
   zoom,
+  smartFit,
   touchViewer,
   input,
   getHost,
@@ -271,7 +272,7 @@ export function installPanels({
         };
 
         const actions = el('div', null, 'displayRowActions');
-        if (d.isVirtual) {
+        if (d.isVirtual && !smartFit?.active) {
           const remove = el('button', null, 'rowIconBtn danger');
           remove.type = 'button';
           remove.title = t('panel.removeVirtual');
@@ -316,7 +317,7 @@ export function installPanels({
         nodes.push(row);
       }
 
-      if (hostData.virtualDisplays !== false && !(hostData.displays || []).some((d) => d.isVirtual)) {
+      if (!smartFit?.active && hostData.virtualDisplays !== false && !(hostData.displays || []).some((d) => d.isVirtual)) {
         const add = el('button', t('panel.addVirtualRow'), 'addVirtualRow');
         add.type = 'button';
         add.title = t('panel.addVirtualTitle');
@@ -357,7 +358,7 @@ export function installPanels({
     // Render cached displays immediately on open.
     renderDisplayList(hostSnapshot);
 
-    const showModes = hostSnapshot.displayModes !== false;
+    const showModes = hostSnapshot.displayModes !== false && !smartFit?.active;
     let modeHost = null;
     const renderModeControls = (hostData) => {
       if (!modeHost || !showModes) return;
@@ -409,22 +410,40 @@ export function installPanels({
       const controlsBox = el('div', null, 'controlsSection');
       content.append(controlsBox);
       if (!touchViewer) {
-        segmentedField(
-          controlsBox,
-          t('panel.scale'),
-          [
-            ['fit', t('panel.fit')],
-            ['actual', t('panel.actual')],
-          ],
-          zoom.viewMode,
-          (mode) => {
-            const prefs = getPrefs();
-            if (!prefs) return;
+        const smart = smartFit && canSmartFit(hostSnapshot);
+        const choices = [
+          ['fit', t('panel.fit')],
+          ['stretch', t('panel.stretch')],
+          ['crop', t('panel.crop')],
+          ['actual', t('panel.actual')],
+        ];
+        if (smart) choices.unshift(['smart', t('panel.smart')]);
+        const selected = smartFit?.active ? 'smart' : zoom.viewMode;
+        const row = selectField(controlsBox, t('panel.scale'), choices, selected, (mode) => {
+          const prefs = getPrefs();
+          if (!prefs) return;
+          if (mode === 'smart') {
+            if (creatingVirtualDisplay || modeHost?.querySelector('fieldset:disabled')) {
+              row.querySelector('select').value = zoom.viewMode;
+              showDisplayError(t('panel.smartBusy'));
+              return;
+            }
+            beginSelection();
+            closePanel();
+            zoom.setViewMode('fit');
+            smartFit.start();
+          } else {
+            if (smartFit?.active) {
+              beginSelection();
+              closePanel();
+            }
             prefs.view = mode;
             save();
             zoom.setViewMode(mode);
-          },
-        );
+          }
+          refreshBadges();
+        });
+        if (smart) controlsBox.append(el('p', t('panel.smartDesc'), 'sub'));
       }
       if (showModes) {
         modeHost = el('div', null, 'modeHost');
@@ -445,7 +464,7 @@ export function installPanels({
     try {
       latestHost = await api('/api/status');
       if (!isSelectionCurrent(generation) || !listBox.isConnected) return;
-      if (statusVersion !== getDisplayModeVersion() || modeHost?.querySelector('fieldset:disabled')) return;
+      if (smartFit?.busy || statusVersion !== getDisplayModeVersion() || modeHost?.querySelector('fieldset:disabled')) return;
       setHost(latestHost);
     } catch (error) {
       if (listBox.isConnected) listBox.append(el('p', error.message, 'sub'));
@@ -465,7 +484,7 @@ export function installPanels({
     if (displayChanged) {
       setDisplay(latestDisplay);
       refreshBadges();
-      if (!touchViewer) zoom.setViewMode(getPrefs().view);
+      if (!touchViewer && !smartFit?.active) zoom.setViewMode(getPrefs().view);
     }
     if (listSignature(latestHost) !== initialSignature) {
       renderDisplayList(latestHost);
@@ -542,6 +561,23 @@ export function installPanels({
       if (modeButtons[1]) modeButtons[1].setAttribute('aria-pressed', String(Boolean(isSaver)));
     };
     content.append(el('p', t('panel.streamModeDesc'), 'sub'));
+    if (!touchViewer) {
+      selectField(
+        content,
+        t('panel.streamScale'),
+        [
+          ['original', t('panel.streamOriginal')],
+          ['balanced', t('panel.streamBalanced')],
+          ['fast', t('panel.streamFast')],
+        ],
+        prefs.streamScale,
+        (value) => {
+          getPrefs().streamScale = value;
+          save();
+        },
+      );
+      content.append(el('p', t('panel.streamScaleDesc'), 'sub'));
+    }
     segmentedField(
       content,
       t('panel.statsHud'),
@@ -567,6 +603,9 @@ export function installPanels({
       };
       content.append(cadBtn);
     }
+    selectField(content, '语言 / Language', [
+      ['zh-Hans', '简体中文'], ['en', 'English'], ['system', t('panel.systemLanguage')],
+    ], languagePreference(), selectLanguage);
     const details = el('details');
     const summary = el('summary', t('panel.advanced'));
     details.append(summary);
@@ -592,13 +631,13 @@ export function installPanels({
     }
     const readings = el('dl', null, 'readings');
     function reading(label) {
-      const value = el('dd', 'Waiting for media…');
+      const value = el('dd', t('panel.waitMedia'));
       readings.append(el('dt', label), value);
       return value;
     }
-    const sender = reading('Host Encoder');
-    const receiver = reading('Browser Decoder');
-    const network = reading('Connection');
+    const sender = reading(t('panel.encoder'));
+    const receiver = reading(t('panel.decoder'));
+    const network = reading(t('panel.connection'));
     const relayFixRow = el('dd', null, 'relay-fix-row');
     relayFixRow.hidden = true;
     const relayFixBtn = el('button', t('panel.relayFixAction'), 'relay-fix-btn');
@@ -671,7 +710,7 @@ export function installPanels({
     let lastRttText = '';
     let lastMbpsText = '';
     const renderNetwork = () => {
-      network.textContent = join(formatNetworkPath(lastNetworkPath), lastRttText, lastMbpsText) || 'Waiting for network…';
+      network.textContent = join(formatNetworkPath(lastNetworkPath), lastRttText, lastMbpsText) || t('panel.waitNetwork');
       relayFixRow.hidden = !lastNetworkPath.startsWith('relay:');
     };
     const join = (...values) => values.filter(Boolean).join(' · ');
@@ -707,7 +746,7 @@ export function installPanels({
             'totalEncodeTime',
             'framesEncoded',
             previousSender,
-          ) || 'Waiting for encoder…';
+          ) || t('panel.waitEncoder');
         lastNetworkPath = record.networkPath || '';
         renderNetwork();
         previousSender = record;
@@ -740,7 +779,7 @@ export function installPanels({
           'framesDecoded',
           previousReceiver,
         ),
-        Number.isFinite(inbound.framesDropped) && `dropped ${inbound.framesDropped}`,
+        Number.isFinite(inbound.framesDropped) && t('panel.dropped', { count: inbound.framesDropped }),
       );
       lastRttText = Number.isFinite(pair?.currentRoundTripTime)
         ? `${Math.round(pair.currentRoundTripTime * 1000)} ms RTT`
@@ -787,5 +826,5 @@ export function installPanels({
     }
   };
 
-  return { closePanel, openDisplayPanel, refreshUpdate, setDataSaver };
+  return { closePanel, openDisplayPanel, refreshDisplay: (d) => syncOpenDisplayPanel?.(d), refreshUpdate, setDataSaver };
 }

@@ -3,13 +3,15 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleIdentifier</key>
-    <string>com.reddawn.tailremote</string>
+    <string>com.ifccod.lanremote</string>
     <key>CFBundleExecutable</key>
-    <string>TailRemote</string>
+    <string>LanRemote</string>
     <key>CFBundleName</key>
-    <string>TailRemote</string>
+    <string>LanRemote</string>
     <key>CFBundleDisplayName</key>
-    <string>TailRemote</string>
+    <string>CC 远程</string>
+    <key>NSAppTransportSecurity</key>
+    <dict><key>NSAllowsLocalNetworking</key><true/></dict>
     <key>CFBundleIconFile</key>
     <string>TailRemote.icns</string>
     <key>CFBundlePackageType</key>
@@ -17,16 +19,16 @@
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleShortVersionString</key>
-    <string>2.0.0</string>
+    <string>2.4.0</string>
     <key>CFBundleVersion</key>
-    <string>2.0.0</string>
+    <string>2.4.0</string>
     <key>LSMinimumSystemVersion</key>
     <string>13.0</string>
     <key>LSUIElement</key>
     <true/>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>TailRemote connects your browser to this Mac over your Tailscale network.</string>
+    <string>CC 远程通过局域网或 Tailscale 连接其他设备。</string>
     <key>NSAudioCaptureUsageDescription</key>
-    <string>Stream this Mac’s system audio when the viewer turns sound on.</string>
+    <string>控制端开启声音时，CC 远程会传输这台 Mac 的系统音频。</string>
 </dict>
 </plist>

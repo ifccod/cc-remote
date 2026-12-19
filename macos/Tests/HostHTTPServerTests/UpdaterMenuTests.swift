@@ -233,7 +233,7 @@ final class UpdaterMenuTests: XCTestCase {
             "platforms": [
                 "macos": [
                     "version": version,
-                    "url": "https://updates.tailremote.com/downloads/TailRemote-\(version).zip",
+                    "url": "https://github.com/ifccod/tailremote/releases/download/lanremote-v\(version)/CCRemote-\(version)-arm64.zip",
                     "sha256": String(repeating: "a", count: 64),
                 ],
             ],
@@ -300,6 +300,19 @@ final class UpdaterMenuTests: XCTestCase {
         for window in floatingAlertWindows() {
             dismissAlertWindow(window)
         }
+    }
+
+    func testLanRemoteDoesNotOfferUpstreamUpdates() async {
+        XCTAssertEqual(AppUpdater.manifestURL.absoluteString, "https://github.com/ifccod/tailremote/releases/latest/download/latest.json")
+        let local = AppUpdater(updatesEnabled: false)
+        XCTAssertFalse(local.updatesEnabled)
+        local.startAutomaticChecks()
+        local.checkIfStale(minInterval: 0)
+        let error = await local.checkForUpdates(manual: true, showAlerts: false)
+        XCTAssertNotNil(error)
+        XCTAssertEqual(local.state, .idle)
+        XCTAssertNil(local.remoteStatusPayload()["available"])
+        XCTAssertFalse(local.installAvailableForRemote())
     }
 
     func testMenuUpdateAvailableStartsInstallAndShowsProgress() async throws {

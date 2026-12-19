@@ -4,6 +4,91 @@
 
 <img src="docs/assets/logo.png" width="88" height="88" alt="TailRemote" />
 
+# CC 远程
+
+在局域网或 Tailscale 中，使用浏览器或原生 Mac 客户端远程操作电脑。主机、网页和 Mac 客户端默认使用简体中文。
+
+[中文使用指南](docs/i18n/README.zh-CN.md) · [上游项目](https://github.com/LewisOrton/tailremote) · [安全说明](SECURITY.md) · [AGPL-3.0](LICENSE)
+
+</div>
+
+**[下载 CC 远程最新版](https://github.com/ifccod/tailremote/releases/latest)** · Apple Silicon，macOS 13 或以上。两台 Mac 都可以安装 `CCRemote-版本号-arm64.zip`。同一个应用可主控也可被控。另提供只控制其他电脑的独立 Viewer。
+
+本项目基于 Lewis Orton 的 TailRemote v2.3.1 开发。下方折叠的上游说明和性能基准不是本版实测。GitHub 发布包采用项目自签名证书，未通过 Apple 公证。首次安装请检查下载来源和 SHA256SUMS。建议把应用放在 `~/Applications`，不要和旧版 LanRemote 或上游主机同时运行。
+
+## 快速连接
+
+- **局域网**：在被控端选择「直连网络 → 复制链接」，到另一台 Mac 的「控制其他电脑」粘贴链接。也能用浏览器打开。含口令的链接不要公开或发到 Issue。
+- **异地**：两端都开启 Tailscale，确保设备可以互访。复制 `https://设备域名.ts.net:7443` 链接，口令留空。用 IP 访问直连端口 7444 时仍需要直连口令。使用代理时请将 `+.ts.net` 排除出 Fake IP，并让 Tailscale 网段走直连。原生端会优先根据本机的 Tailscale 设备列表连接，并保留原域名证书验证。
+- **多设备**：在「连接」菜单选「新建窗口」或「新建标签页」。远程控制中先按 `⌃⌥Esc` 释放输入，再用 `⌘N`、`⌘T` 或 `⌘W`。顶部「设置」可调整显示器、画质、码率上限、帧率、编码、声音及按键接管；「应用并刷新」只会重新连接当前桌面。主机虚拟屏是共享资源，调整时也会影响正在观看同一虚拟屏的设备。
+- **手势**：双指缩放会转发给远端 Mac，三指或四指轻扫映射到 Control + 方向键。若 macOS 优先截取对应手势，可改用远端快捷键；本应用不改写系统手势设置。
+- **更新**：旧测试版要手动安装一次。新版启动后和之后每 24 小时检查本仓库的 `latest.json`。用户确认后下载、校验 SHA-256、版本、应用标识和签名证书，替换并重新启动。可从应用菜单手动检查。不要在唯一的远程连接上尝试首次更换签名。
+
+## 连接与语言设置
+
+1. 在被控 Mac 上运行本分支构建的应用，按提示授予「屏幕录制」和「辅助功能」权限。
+2. 在可信局域网中开启「直连网络」，将访问链接复制到另一台设备的浏览器。链接包含访问口令，请妥善保管，勿将直连端口暴露到公网。
+3. 在远程画面顶部中央唤出工具栏，点击「拉满」或「省流」打开画质面板。
+
+Mac 菜单栏的 CC 远程图标和网页画质面板中都有「语言 / Language」。两端分别记住选择，可切换为简体中文、English 或跟随系统（网页跟随浏览器）。中英文均可在无外网的局域网中使用。
+
+## 网页有黑边时怎么选
+
+桌面浏览器打开「显示器 → 缩放」。选「智能适配」后，Mac 主机会创建或调整虚拟屏，使桌面比例跟随浏览器可用区域。切换显示器或离开页面后停止跟随，虚拟屏会保留。虚拟屏是另一块桌面，原屏幕上的窗口可能需要移过去。
+
+如果要留在当前屏幕，选「适应窗口」可显示完整画面并保留黑边，选「裁剪铺满」会切掉部分边缘，选「拉伸铺满」会改变画面比例。也可以选「实际尺寸」。
+
+## 用另一台 Mac 控制
+
+1. 在两端安装 `CC远程.app`；仅作为控制端时也可以改用 `LanRemote Viewer.app`。直连的认证和信令使用 HTTP，请仅在可信网络中使用。
+2. 粘贴主机复制的完整链接，或填写 IP 地址和口令。点击「读取显示器」，选择实体屏或「智能适配」，再点「连接桌面」。原生端默认使用均衡画质，自动编码在主机支持且本机具备 HEVC 硬解能力时优先 H.265。
+3. 窗口激活后，移入画面即可控制，移出、失焦或断开会释放键鼠。移到顶部点击「释放」，或按 **Control + Option + Esc** 暂停接管，点击画面恢复。勾选「接管系统快捷键」后，按提示给正在使用的应用授予辅助功能权限。未授权时保留窗口级快捷键，部分系统保留组合键仍可能由本机处理。
+
+原生端智能适配使用 Retina 2× 虚拟屏，窗口尺寸改变后会短暂重连。默认请求 60 Hz。使用本分支新版 Mac 主机时，显式选择 90 或 120 fps 会同时申请对应的虚拟屏刷新率。实际流畅度还受采集、编解码、网络和控制端屏幕限制。浮条显示每秒收到的解码帧数，无法据此推算打字延迟。
+
+## 保持 Retina 2×，单独调整串流清晰度
+
+如果降到 1× 后打字流畅但文字发虚，可以先保留显示器的 Retina 2×，在桌面浏览器的「画质 → 串流清晰度」里选择「均衡」。
+
+| 档位 | 串流像素上限 | 适用场景 |
+| --- | --- | --- |
+| 原始（默认） | 沿用上游的尺寸选择 | 优先保留细节 |
+| 均衡 | 3,686,400 像素（相当于 2560 × 1440） | 编写代码、阅读和打字 |
+| 极速 | 2,073,600 像素（相当于 1920 × 1080） | 优先降低编码负担 |
+
+档位按显示器保存，**下次重连或刷新页面生效**。切档不会主动断开连接，也不会修改远端桌面布局。上限按像素总量计算，画面按比例缩小到偶数尺寸，不放大低分辨率画面。可打开「性能浮窗」查看帧率、码率和网络状况。
+
+## 在 Apple Silicon Mac 上构建
+
+准备好 Swift、CMake、Python 3 和 Node.js 后，在仓库根目录执行以下命令。
+
+```sh
+bash tailrtc/scripts/build_mbedtls_min.sh
+bash viewer-macos/build.sh --unified
+bash viewer-macos/build.sh
+bash viewer-macos/build.sh --test
+```
+
+本地构建可把钥匙串中代码签名证书的 40 位十六进制 SHA-1 指纹单独写入 `~/Library/Application Support/LanRemote/signing-identity`。主机和 Viewer 会分别以各自的 Bundle ID 和同一张证书签名。配置存在时，找不到对应私钥会停止构建。显式传入 `SIGN_IDENTITY` 会覆盖该设置，其中 `-` 表示临时签名。首次换用固定证书时，建议在被控 Mac 旁操作并重新检查两项权限。本地自签名适用于自用，未经过 Apple 公证。请保留签名机钥匙串中的原始身份，重新生成同名证书会改变身份。
+
+原生控制端生成在 `viewer-macos/.build/LanRemote Viewer.app`，同目录提供 ZIP。首次构建会下载并校验 WebRTC M158。`--test` 依次运行模拟信令、离屏布局、虚拟屏配置和双编码回环检查，不连接正在运行的主机。请等主机构建结束后再运行测试，两者使用相同的 SwiftPM 构建目录。
+
+统一应用的构建路径仍为 `macos/.build/LanRemote.app`，打包时改名为 `CC远程.app`。沿用 LanRemote 的 Bundle ID 和配置路径，方便迁移。单独运行 `bash macos/build.sh --release` 只构建主机，不含原生控制端。
+
+## 从本机发布
+
+签名机保管私钥，不向 GitHub 上传证书或钥匙串。每次先同步两个 Info.plist 中的版本号、更新发布说明、重新构建两款应用并运行上述测试。以下命令默认仅打包，显式 `--publish` 会检查 origin 与 main、创建草稿、核对附件后设为最新正式版。发布前确保工作树干净，HEAD 已推送到 Fork 的 main，且版本标签不存在。
+
+```sh
+bash scripts/release-lanremote.sh docs/cc-remote-2.4.0.md
+bash scripts/release-lanremote.sh --publish docs/cc-remote-2.4.0.md
+```
+
+<details>
+<summary>English · 上游项目说明与性能基准</summary>
+
+<div align="center">
+
 # TailRemote
 
 **The fastest remote desktop. 0.5 MB native host (macOS · Windows · Omarchy) over Tailscale & LAN.**
@@ -72,7 +157,7 @@ Or, if you prefer the traditional way:
 | **Windows** | Windows 10 / 11 (x64) | [TailRemote-windows-x64-setup.exe](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-windows-x64-setup.exe) (0.52 MB) · [Portable .zip](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-windows-x64.zip) · [R2 Mirror](https://dl.tailremote.com/releases/latest/TailRemote-windows-x64-setup.exe) |
 | **Omarchy** | Arch Linux · Hyprland (x86_64) | [Arch `.pkg.tar.zst`](https://github.com/LewisOrton/tailremote/releases/latest) (272 KB) · `pacman -U tailremote-*.pkg.tar.zst` |
 
-1. **Install the host** on the machine you want to control - on macOS, drag **TailRemote.app** to `/Applications` and grant **Screen Recording** & **Accessibility**; on Windows, run the single-file installer (see [windows/README.md](windows/README.md)); on Omarchy (Arch Linux · Hyprland), install the `.pkg.tar.zst` package with `sudo pacman -U tailremote-*.pkg.tar.zst` and enable the user service with `systemctl --user enable --now tailremote-host.service`.
+1. **Install the host** on the machine you want to control - on macOS, drag **LanRemote.app** to `/Applications` and grant **Screen Recording** & **Accessibility**; on Windows, run the single-file installer (see [windows/README.md](windows/README.md)); on Omarchy (Arch Linux · Hyprland), install the `.pkg.tar.zst` package with `sudo pacman -U tailremote-*.pkg.tar.zst` and enable the user service with `systemctl --user enable --now tailremote-host.service`.
 2. **Enable HTTPS Certificates** in your [Tailscale Admin Console](https://login.tailscale.com/admin/dns) - or switch TailRemote to **LAN / VPN** mode for local networks, Headscale, NetBird, ZeroTier, or custom WireGuard.
 3. **Connect** by opening `https://<your-machine>.ts.net:7443` in any browser or scanning the QR code in TailRemote - no TailRemote viewer app needed (in Tailscale mode, your viewing device needs tailnet access; in LAN / VPN mode, open directly).
 
@@ -213,7 +298,7 @@ tailremote stop                                            # Stop host (Omarchy:
 ```sh
 # macOS (Swift 5.10+ / Xcode Command Line Tools)
 ./macos/install.sh
-open ~/Applications/TailRemote.app
+open ~/Applications/LanRemote.app
 
 # Windows (CMake 3.24+ / Visual Studio 2022 Build Tools)
 .\windows\build.ps1 -Architecture x64
@@ -266,3 +351,5 @@ Built by <a href="https://lewiso.com/about">Lewis Orton</a> · <a href="https://
 </sub>
 
 </div>
+
+</details>

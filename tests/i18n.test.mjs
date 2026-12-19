@@ -130,6 +130,37 @@ async function withEnv({ languages = ['en-US'], storage, fetchImpl, baseUrl = 'h
   }
 }
 
+test('网页默认离线简中，重开后保留英文或跟随浏览器的选择', async () => {
+  const storage = createMemoryStorage();
+  let requests = 0;
+  const env = { storage, fetchImpl: async () => { requests++; throw new Error('offline'); } };
+  await withEnv(env, async ({ mod, dom }) => {
+    storage.setItem(`tailremote.i18n.zh-Hans.${mod.I18N_VERSION}`, JSON.stringify({ 'conn.connect': 'old' }));
+    const pending = mod.initViewerLanguage();
+    assert.equal(dom.elConnect.textContent, '连接');
+    assert.equal(mod.t('panel.streamScale'), '串流清晰度');
+    assert.equal(mod.localizeUnexpectedResponse(502), '主机返回了意外响应（502）。');
+    assert.equal(await pending, true);
+    await mod.selectLanguage('en');
+    assert.equal(dom.elConnect.textContent, 'Connect');
+  });
+  await withEnv({ ...env, languages: ['zh-CN'] }, async ({ mod, dom }) => {
+    await mod.initViewerLanguage();
+    assert.equal(dom.doc.documentElement.lang, 'en');
+    await mod.selectLanguage('system');
+    assert.equal(dom.elConnect.textContent, '连接');
+  });
+  await withEnv(env, async ({ mod, dom, navState, fakeWindow }) => {
+    await mod.initViewerLanguage();
+    assert.equal(mod.languagePreference(), 'system');
+    assert.equal(dom.doc.documentElement.lang, 'en');
+    navState.languages = ['zh-CN'];
+    fakeWindow.dispatchLanguageChange();
+    assert.equal(dom.elConnect.textContent, '连接');
+  });
+  assert.equal(requests, 0);
+});
+
 test('en locale performs zero network requests and applies synchronously', async () => {
   let fetchCalls = 0;
   await withEnv(
@@ -190,7 +221,7 @@ test('non-English cache miss renders English immediately, fetches pack, caches, 
 
   await withEnv(
     {
-      languages: ['zh-CN'],
+      languages: ['zh-TW'],
       fetchImpl: async (url) => {
         requests.push(url);
         return fetchPromise;
@@ -204,24 +235,24 @@ test('non-English cache miss renders English immediately, fetches pack, caches, 
       assert.equal(dom.doc.documentElement.lang, 'en');
       assert.equal(dom.elConnect.textContent, 'Connect');
       assert.equal(requests.length, 1);
-      assert.equal(requests[0], `https://test.local/i18n/zh-Hans.json?v=${mod.I18N_VERSION}`);
+      assert.equal(requests[0], `https://test.local/i18n/zh-Hant.json?v=${mod.I18N_VERSION}`);
 
       resolveFetch({
         ok: true,
         json: async () => ({
-          'conn.connect': '连接',
-          'stage.aria': '远程桌面',
+          'conn.connect': '連線',
+          'stage.aria': '遠端桌面',
         }),
       });
 
       assert.equal(await pending, true);
-      assert.equal(dom.doc.documentElement.lang, 'zh-Hans');
-      assert.equal(dom.elConnect.textContent, '连接');
-      assert.equal(dom.elStage.attrs['aria-label'], '远程桌面');
-      assert.deepEqual(changes, ['zh-Hans']);
+      assert.equal(dom.doc.documentElement.lang, 'zh-Hant');
+      assert.equal(dom.elConnect.textContent, '連線');
+      assert.equal(dom.elStage.attrs['aria-label'], '遠端桌面');
+      assert.deepEqual(changes, ['zh-Hant']);
 
-      const cached = JSON.parse(storage.getItem(`tailremote.i18n.zh-Hans.${mod.I18N_VERSION}`));
-      assert.equal(cached['conn.connect'], '连接');
+      const cached = JSON.parse(storage.getItem(`tailremote.i18n.zh-Hant.${mod.I18N_VERSION}`));
+      assert.equal(cached['conn.connect'], '連線');
     },
   );
 });
@@ -325,7 +356,7 @@ test('async locale pack does not clobber dynamically mutated connectionTitle or 
 
   await withEnv(
     {
-      languages: ['zh-CN'],
+      languages: ['zh-TW'],
       fetchImpl: () => fetchPromise,
     },
     async ({ mod, dom }) => {
@@ -339,21 +370,21 @@ test('async locale pack does not clobber dynamically mutated connectionTitle or 
       resolveFetch({
         ok: true,
         json: async () => ({
-          'conn.connecting': '正在连接到桌面…',
-          'conn.connect': '连接',
-          'toolbar.pinTitle': '固定工具栏（保持显示）',
+          'conn.connecting': '正在連線至桌面…',
+          'conn.connect': '連線',
+          'toolbar.pinTitle': '固定工具列（保持顯示）',
         }),
       });
 
       assert.equal(await pending, true);
       assert.equal(dom.elConnectionTitle.textContent, 'Enter access token to connect');
       assert.equal(dom.elPin.title, 'Unpin toolbar (auto-hide)');
-      assert.equal(dom.elConnect.textContent, '连接');
+      assert.equal(dom.elConnect.textContent, '連線');
     },
   );
 });
 
-test('all 8 external locale JSON packs load and apply cleanly', async () => {
+test('all 8 non-English locale packs load and apply cleanly', async () => {
   await withEnv(
     {
       languages: ['en-US'],

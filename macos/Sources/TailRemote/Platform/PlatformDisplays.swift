@@ -8,10 +8,12 @@ final class PlatformDisplays {
         let width: Int
         let height: Int
         let hiDPI: Bool
+        let refreshRate: Int
 
-        var dictionary: [String: Any] { ["width": width, "height": height, "hiDPI": hiDPI] }
+        var dictionary: [String: Any] { ["width": width, "height": height, "hiDPI": hiDPI, "refreshRate": refreshRate] }
 
-        init(width: Int, height: Int, hiDPI: Bool) {
+        init(width: Int, height: Int, hiDPI: Bool, refreshRate: Int) {
+            self.refreshRate = refreshRate
             self.width = width; self.height = height; self.hiDPI = hiDPI
         }
 
@@ -20,6 +22,8 @@ final class PlatformDisplays {
                   let h = JSONObject.int(dict, "height"),
                   let d = JSONObject.bool(dict, "hiDPI") else { return nil }
             width = w; height = h; hiDPI = d
+            let rate = JSONObject.int(dict, "refreshRate") ?? 60
+            refreshRate = [90, 120].contains(rate) ? rate : 60
         }
     }
 
@@ -82,8 +86,7 @@ final class PlatformDisplays {
     }
 
     init(settingsURL: URL? = nil) {
-        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        file = settingsURL ?? support.appending(path: "TailRemote/settings.json")
+        file = settingsURL ?? SettingsStore.defaultURL
     }
 
     @inline(never)
@@ -120,14 +123,15 @@ final class PlatformDisplays {
     func restoreVirtual() async throws {
         if let saved = try loadSavedVirtualSpec() {
             let normalized = Self.normalizedVirtualLogicalSize(width: saved.width, height: saved.height, hiDPI: saved.hiDPI)
-            let spec = normalized.map { VirtualSpec(width: $0.width, height: $0.height, hiDPI: saved.hiDPI) } ?? saved
+            let spec = normalized.map { VirtualSpec(width: $0.width, height: $0.height, hiDPI: saved.hiDPI, refreshRate: saved.refreshRate) } ?? saved
             try await applyVirtual(spec)
         }
     }
 
-    func setVirtual(width: Int, height: Int, hiDPI: Bool) async throws {
+    func setVirtual(width: Int, height: Int, hiDPI: Bool, refreshRate: Int = 60) async throws {
+        guard [60, 90, 120].contains(refreshRate) else { throw PlatformError("Unsupported virtual refresh rate.", status: 400) }
         let normalized = try Self.validatedVirtualLogicalSize(width: width, height: height, hiDPI: hiDPI)
-        let spec = VirtualSpec(width: normalized.width, height: normalized.height, hiDPI: hiDPI)
+        let spec = VirtualSpec(width: normalized.width, height: normalized.height, hiDPI: hiDPI, refreshRate: refreshRate)
         try await applyVirtual(spec)
         var next = settings
         next.virtualDisplay = spec
@@ -169,8 +173,8 @@ final class PlatformDisplays {
             if let m = CGDisplayCopyDisplayMode(pid) { savedModes[pid] = m }
         }
         let origin = monitor.map { CGDisplayBounds($0.displayID).origin } ?? CGPoint(x: rightEdge, y: 0)
-        guard let display = monitor ?? TVVirtualMonitor(name: "TailRemote Display"),
-              display.configure(width: UInt(spec.width), height: UInt(spec.height), hiDPI: spec.hiDPI) else {
+        guard let display = monitor ?? TVVirtualMonitor(name: "LanRemote Display"),
+              display.configure(width: UInt(spec.width), height: UInt(spec.height), hiDPI: spec.hiDPI, refreshRate: UInt(spec.refreshRate)) else {
             throw PlatformError("macOS could not activate the requested virtual display mode.")
         }
         return (display, bounds, savedModes, origin)
@@ -201,6 +205,10 @@ final class PlatformDisplays {
                 _ = CGDisplaySetDisplayMode(pid, savedMode, nil)
             }
         }
+    }
+
+    private static func virtualRate(_ mode: PlatformDisplayMode) -> Int {
+        [90, 120].first { abs(mode.refreshRate - Double($0)) < 0.5 } ?? 60
     }
 
     private func apply(_ spec: VirtualSpec) async throws {
@@ -247,7 +255,8 @@ final class PlatformDisplays {
         func lookup() -> CGDisplayMode? {
             let matches = PlatformDisplayMode.available(on: id).filter {
                 $0.width == spec.width && $0.height == spec.height &&
-                $0.pixelWidth == spec.width * scale && $0.pixelHeight == spec.height * scale
+                $0.pixelWidth == spec.width * scale && $0.pixelHeight == spec.height * scale &&
+                ($0.refreshRate == 0 || abs($0.refreshRate - Double(spec.refreshRate)) < 0.5)
             }
             return matches.first(where: { $0.isUsableForDesktopGUI() }) ?? matches.first
         }
@@ -306,7 +315,7 @@ final class PlatformDisplays {
             let scale = hiDPI ? 2 : 1
             if (normalized.width, normalized.height) == (current.width, current.height),
                current.pixelWidth == current.width * scale && current.pixelHeight == current.height * scale { return }
-            let spec = VirtualSpec(width: normalized.width, height: normalized.height, hiDPI: hiDPI)
+            let spec = VirtualSpec(width: normalized.width, height: normalized.height, hiDPI: hiDPI, refreshRate: Self.virtualRate(current))
             try await applyVirtual(spec)
             let next = recordingOriginal(current, applied: currentMode(for: id), for: key)
             try save(next)
@@ -383,7 +392,7 @@ final class PlatformDisplays {
         var restoredVirtual: VirtualSpec?
         if !original.matches(current) {
             if id == activeVirtualDisplayID {
-                let spec = VirtualSpec(width: original.width, height: original.height, hiDPI: original.pixelWidth > original.width)
+                let spec = VirtualSpec(width: original.width, height: original.height, hiDPI: original.pixelWidth > original.width, refreshRate: Self.virtualRate(original))
                 try await applyVirtual(spec)
                 restoredVirtual = spec
             } else {
@@ -407,7 +416,7 @@ final class PlatformDisplays {
         let cgMode = CGDisplayCopyDisplayMode(id)
         let swap = cgMode.map { PlatformDisplayMode.swapsAxes(display: id, mode: $0) } ?? false
         var info: [String: Any] = [
-            "id": key, "name": name ?? (virtual ? "TailRemote Display" : "Display"),
+            "id": key, "name": name ?? (virtual ? "LanRemote Display" : "Display"),
             "width": swap ? mode.height : mode.width, "height": swap ? mode.width : mode.height,
             "pixelWidth": swap ? mode.pixelHeight : mode.pixelWidth,
             "pixelHeight": swap ? mode.pixelWidth : mode.pixelHeight, "refreshRate": mode.refreshRate,

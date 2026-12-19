@@ -614,8 +614,9 @@ final class HostController {
             throw PlatformError("Supply width, height and hiDPI.", status: 400)
         }
         _ = try PlatformDisplays.validatedVirtualLogicalSize(width: width, height: height, hiDPI: hiDPI)
+        let refreshRate = try JSONObject.optInt(v, "refreshRate") ?? 60
         try await runDisplayMutation {
-            try await displays.setVirtual(width: width, height: height, hiDPI: hiDPI)
+            try await displays.setVirtual(width: width, height: height, hiDPI: hiDPI, refreshRate: refreshRate)
         }
         displayError = nil
         guard let id = displays.resolve("virtual"), let row = displays.row(id) else {

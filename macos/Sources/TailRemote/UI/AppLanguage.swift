@@ -12,7 +12,21 @@ final class AppLanguage {
         }
     }
 
-    private init() {}
+    private static let preferenceKey = "TailRemote.uiLanguage"
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        let saved = defaults.string(forKey: Self.preferenceKey)
+        overrideCode = saved == "system" ? nil : (saved == "en" ? "en" : "zh-Hans")
+    }
+
+    // 只保存菜单选择，临时切换语言的界面测试不会修改用户偏好。
+    func selectLanguage(_ code: String) {
+        guard ["zh-Hans", "en", "system"].contains(code) else { return }
+        defaults.set(code, forKey: Self.preferenceKey)
+        overrideCode = code == "system" ? nil : code
+    }
 
     nonisolated static func resolveSystem(_ preferredLanguages: [String] = Locale.preferredLanguages) -> String {
         for raw in preferredLanguages {
