@@ -153,6 +153,53 @@ final class HostAPI {
     }
 }
 
+// 每秒一份链路摘要。路径只按候选类型和地址段归类，不保存、不显示真实 IP。
+struct LinkStats {
+    typealias Entry = (type: String, values: [String: Any])
+    var path = "未知", rttMs: Int?, mbps: Double?, lossPercent: Double?
+    private var bytes = 0.0, received = 0.0, lost = 0.0, at = 0.0
+
+    init(_ entries: [String: Entry], at: TimeInterval, previous: LinkStats?) {
+        func num(_ v: Any?) -> Double? { (v as? NSNumber)?.doubleValue ?? (v as? String).flatMap(Double.init) }
+        let pairID = entries.values.first { $0.type == "transport" }?.values["selectedCandidatePairId"] as? String
+        let pair = pairID.flatMap { entries[$0] }
+            ?? entries.values.first { $0.type == "candidate-pair" && $0.values["state"] as? String == "succeeded" && $0.values["nominated"] as? Bool != false }
+        if let pair {
+            let local = (pair.values["localCandidateId"] as? String).flatMap { entries[$0] }
+            let remote = (pair.values["remoteCandidateId"] as? String).flatMap { entries[$0] }
+            path = Self.path(local: local?.values["candidateType"] as? String, remote: remote?.values["candidateType"] as? String,
+                             remoteAddress: (remote?.values["address"] ?? remote?.values["ip"]) as? String)
+            rttMs = num(pair.values["currentRoundTripTime"]).map { Int(($0 * 1000).rounded()) }
+        }
+        let video = entries.values.filter { $0.type == "inbound-rtp" && $0.values["kind"] as? String == "video" }
+        bytes = video.compactMap { num($0.values["bytesReceived"]) }.reduce(0, +)
+        received = video.compactMap { num($0.values["packetsReceived"]) }.reduce(0, +)
+        lost = video.compactMap { num($0.values["packetsLost"]) }.reduce(0, +)
+        self.at = at
+        // 需要相邻两次采样才能算速率；首次或计数回退（重连）时显示未知。
+        guard let previous, at > previous.at, bytes >= previous.bytes, received >= previous.received else { return }
+        mbps = (bytes - previous.bytes) * 8 / (at - previous.at) / 1_000_000
+        let total = (received - previous.received) + max(0, lost - previous.lost)
+        lossPercent = total > 0 ? max(0, lost - previous.lost) / total * 100 : 0
+    }
+
+    // `.ts.net` 只说明信令入口；媒体走 100.64/10 时也无法区分 Tailscale 直连还是中继。
+    static func path(local: String?, remote: String?, remoteAddress: String?) -> String {
+        let types = [local, remote]
+        if types.contains("relay") { return "TURN 中继" }
+        if types.contains("srflx") || types.contains("prflx") { return "IPv4 打洞" }
+        guard types.allSatisfy({ $0 == "host" }), let remoteAddress else { return "未知" }
+        let octets = remoteAddress.split(separator: ".").compactMap { UInt8($0) }
+        guard octets.count == 4 else { return "未知" }
+        switch (octets[0], octets[1]) {
+        case (127, _): return "本机回环"
+        case (100, 64...127): return "Tailscale 隧道"
+        case (10, _), (172, 16...31), (192, 168), (169, 254): return "局域网直连"
+        default: return "IPv4 直连"
+        }
+    }
+}
+
 final class Receiver: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegate, RTCVideoRenderer {
     private static let factory: RTCPeerConnectionFactory = {
         RTCInitializeSSL()
@@ -276,6 +323,13 @@ final class Receiver: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegat
 
     private func fail(_ message: String) { if !closed { onFailure?(message) } }
     func takeFrameCount() -> Int { frameLock.withLock { defer { frames = 0 }; return frames } }
+    @MainActor func linkStats(previous: LinkStats?) async -> LinkStats? {
+        guard !closed, let peer else { return nil }
+        let report = await withCheckedContinuation { done in peer.statistics { done.resume(returning: $0) } }
+        guard !closed else { return nil }
+        let entries = report.statistics.mapValues { (type: $0.type, values: $0.values as [String: Any]) }
+        return LinkStats(entries, at: ProcessInfo.processInfo.systemUptime, previous: previous)
+    }
     func setSize(_ size: CGSize) {}
     func renderFrame(_ frame: RTCVideoFrame?) {
         guard let buffer = (frame?.buffer as? RTCCVPixelBuffer)?.pixelBuffer else { return }
