@@ -281,6 +281,33 @@ final class BinaryInputTests: XCTestCase {
         XCTAssertEqual(posted[1].location.y, expectedY, accuracy: 0.5)
     }
 
+    @MainActor
+    func testGestureEventsUseDistinctRotateAndMagnifySubtypes() throws {
+        var posted: [CGEvent] = []
+        let session = PlatformInputSession(bounds: CGRect(x: 0, y: 0, width: 1001, height: 1001)) {
+            posted.append($0)
+        }
+        func message(_ object: [String: Any]) throws -> Data {
+            try JSONSerialization.data(withJSONObject: object)
+        }
+
+        session.handleDirect(try message(["type": "rotate", "phase": "begin", "rotation": 0.0, "x": 0.5, "y": 0.5]))
+        session.handleDirect(try message(["type": "rotate", "phase": "change", "rotation": 12.5, "x": 0.5, "y": 0.5]))
+        session.handleDirect(try message(["type": "rotate", "phase": "end", "rotation": 0.0, "x": 0.5, "y": 0.5]))
+        XCTAssertEqual(posted.count, 3)
+        XCTAssertTrue(posted.allSatisfy { $0.type.rawValue == 29 })
+        XCTAssertTrue(posted.allSatisfy { $0.getIntegerValueField(CGEventField(rawValue: 110)!) == 5 })
+        XCTAssertEqual(posted[1].getDoubleValueField(CGEventField(rawValue: 114)!), 12.5, accuracy: 0.001)
+
+        posted.removeAll()
+        session.handleDirect(try message(["type": "magnify", "phase": "begin", "amount": 0.0, "x": 0.5, "y": 0.5]))
+        session.handleDirect(try message(["type": "magnify", "phase": "change", "amount": 0.25, "x": 0.5, "y": 0.5]))
+        session.handleDirect(try message(["type": "magnify", "phase": "end", "amount": 0.0, "x": 0.5, "y": 0.5]))
+        XCTAssertEqual(posted.count, 3)
+        XCTAssertTrue(posted.allSatisfy { $0.getIntegerValueField(CGEventField(rawValue: 110)!) == 8 })
+        XCTAssertEqual(posted[1].getDoubleValueField(CGEventField(rawValue: 113)!), 0.25, accuracy: 0.001)
+    }
+
     private static func makeKeyFrame(down: Bool, mods: UInt8 = 0, isRepeat: Bool = false, code: String) -> Data {
         let codeBytes = Array(code.utf8)
         return Data([down ? 0x05 : 0x06, mods, isRepeat ? 0x01 : 0x00, UInt8(codeBytes.count)] + codeBytes)

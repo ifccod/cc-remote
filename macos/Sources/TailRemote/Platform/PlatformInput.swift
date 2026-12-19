@@ -535,17 +535,17 @@ final class PlatformInputSession: NSObject {
         event.setIntegerValueField(CGEventField(rawValue: 110)!, value: 8)
         event.setIntegerValueField(CGEventField(rawValue: 132)!, value: phase)
         event.setDoubleValueField(CGEventField(rawValue: 113)!, value: amount)
-        event.post(tap: .cghidEventTap)
+        postEvent(event)
     }
 
     private func postRotate(at point: CGPoint, phase: Int64, rotation: Double) {
         guard let event = CGEvent(source: nil) else { return }
         event.type = CGEventType(rawValue: 29)!
         event.location = point
-        event.setIntegerValueField(CGEventField(rawValue: 110)!, value: 8)
+        event.setIntegerValueField(CGEventField(rawValue: 110)!, value: 5)
         event.setIntegerValueField(CGEventField(rawValue: 132)!, value: phase)
         event.setDoubleValueField(CGEventField(rawValue: 114)!, value: rotation)
-        event.post(tap: .cghidEventTap)
+        postEvent(event)
     }
 
     private func point(normalizedX x: Double, normalizedY y: Double) -> CGPoint? {

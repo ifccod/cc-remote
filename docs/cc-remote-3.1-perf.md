@@ -39,3 +39,15 @@ Viewer 构建产物在签名之前移除 WebRTC.framework 的 Headers/Modules，
 ## 手势链路提交 `待提交`
 
 滚轮帧优先使用已有的 `mouse` DataChannel。该通道是 unordered、`maxRetransmits=0`，主机未打开时由 Viewer 自动回退到可靠的 `input` 通道。键盘和按钮仍使用可靠通道。当前本机手势模拟和三路回环通过，双机丢包/队头阻塞前后数据待 agy 测量。
+
+## P1 手势事件字段修复
+
+`PlatformInputSession.postRotate` 现在使用 CoreGraphics gesture subtype 5，`postMagnify` 保持 subtype 8。两条路径都经过可注入的事件发布闭包，`BinaryInputTests/testGestureEventsUseDistinctRotateAndMagnifySubtypes` 验证 subtype 和数值字段，避免旋转被旧主机误当成缩放。
+
+验证命令
+
+```text
+TAILREMOTE_SKIP_WEBRTC=1 swift test -c release --package-path macos --disable-automatic-resolution --filter BinaryInputTests/testGestureEventsUseDistinctRotateAndMagnifySubtypes
+```
+
+结果：1/1 通过。
