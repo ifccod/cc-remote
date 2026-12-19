@@ -12,7 +12,7 @@ import CoreVideo
         let bare = try Endpoint("127.0.0.1", code: "123456")
         precondition(bare.origin == link.origin && bare.token == "123456")
         precondition((try? Endpoint("http://a:b@localhost/", code: "")) == nil)
-        let display = Display(id: "1", name: "test", pixelWidth: 5120, pixelHeight: 2880, refreshRate: 60, isVirtual: false, primary: true)
+        let display = Display(id: "1", name: "test", pixelWidth: 5120, pixelHeight: 2880, refreshRate: 60, isVirtual: false, primary: true, modeStatus: nil, actualScale: nil)
         precondition(display.limit(1) == ["maxWidth": 2560, "maxHeight": 1440])
         precondition(display.limit(2) == ["maxWidth": 1920, "maxHeight": 1080])
         let node = TSAccess.Node(dictionary: ["ID": "peer", "DNSName": "peer.example.ts.net.",
@@ -33,6 +33,11 @@ import CoreVideo
             "P": ("candidate-pair", ["localCandidateId": "L", "remoteCandidateId": "R", "currentRoundTripTime": 0.0124]),
             "L": ("local-candidate", ["candidateType": "host"]), "R": ("remote-candidate", ["candidateType": "host", "address": "192.168.1.2"]),
             "V": ("inbound-rtp", ["kind": "video", "bytesReceived": NSNumber(value: bytes), "packetsReceived": NSNumber(value: received), "packetsLost": NSNumber(value: lost)])] }
+        let hostStats = HostStats(["captureFPS": 119.6, "encodedFPS": 118, "networkPath": "relay:hkg"])
+        precondition(hostStats.captureFPS == 120 && hostStats.encodedFPS == 118 && hostStats.tailscale == "Tailscale DERP 中继（hkg）")
+        precondition(HostStats(["fps": 60, "networkPath": "direct"]).tailscale == "Tailscale 直连" && HostStats([:]).captureFPS == nil)
+        let degraded = try JSONDecoder().decode(Display.self, from: Data(#"{"id":"9","name":"v","pixelWidth":1710,"pixelHeight":1074,"modeStatus":"degraded","actualScale":1}"#.utf8))
+        precondition(degraded.degradedNote == "  ⚠ 当前 1×，未达所选倍率" && display.degradedNote == nil, "虚拟屏降级提示错误")
         let first = LinkStats(statsEntries(1_000_000, 900, 0), at: 10, previous: nil)
         precondition(first.path == "局域网直连" && first.rttMs == 12 && first.mbps == nil && first.lossPercent == nil)
         let second = LinkStats(statsEntries(3_500_000, 1890, 10), at: 12, previous: first)
