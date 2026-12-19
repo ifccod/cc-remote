@@ -92,8 +92,7 @@ enum BinaryInputFrame: Equatable {
     }
 }
 
-@MainActor
-final class PlatformInputSession: NSObject {
+final class PlatformInputSession: NSObject, @unchecked Sendable {
     private let sessionID = UUID().uuidString
     private var display: CGDirectDisplayID
     private var bounds: CGRect
@@ -110,6 +109,8 @@ final class PlatformInputSession: NSObject {
     private var lastClickCount: Int64 = 1
     private var scrollRemainderX = 0.0
     private var scrollRemainderY = 0.0
+    private var secureInputEnabled = false
+    private var secureInputCheckedAt: TimeInterval = -.infinity
     private let postEvent: (CGEvent) -> Void
 
     init(display: CGDirectDisplayID) {
@@ -166,7 +167,12 @@ final class PlatformInputSession: NSObject {
 
     /// The session selects the display. Coordinates are normalized within its captured image.
     func handle(_ data: Data) {
-        if IsSecureEventInputEnabled(),
+        let now = ProcessInfo.processInfo.systemUptime
+        if now - secureInputCheckedAt >= 0.1 {
+            secureInputEnabled = IsSecureEventInputEnabled()
+            secureInputCheckedAt = now
+        }
+        if secureInputEnabled,
            PrivilegedInputClient.shared.forward(sessionID: sessionID, display: display, data: data) {
             forwardedToDaemon = true
             return

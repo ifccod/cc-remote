@@ -79,3 +79,9 @@ TailRTC RTP playout-delay 在 RTT 15–20 ms 时不再写入 `0xFFFF` 留用旧�
 ## P9 直连画质上限
 
 直连编码器将 `MaxAllowedFrameQP` 设为 38，保留中继路径的 51 以应对带宽波动。VideoToolbox 的 `PrioritizeEncodingSpeedOverQuality`、HEVC 低延迟码控和已验证的 `MaxFrameDelayCount` 行为未改动。`--test-native` 通过。
+
+## P3 输入注入队列
+
+主机数据通道回调现在在 C IO 回调中识别输入负载，直接投递到每个会话的 `.userInteractive` 串行队列。键盘、按钮、滚轮和手势保持到达顺序，`releaseHeld`/切换显示器在关闭或变更时同步排空队列。非输入控制消息继续在主线程处理。`PlatformInputSession` 的 `IsSecureEventInputEnabled()` 检查缓存 100ms，减少高频输入的 Carbon 调用。
+
+验证：release `BinaryInputTests/testGestureEventsUseDistinctRotateAndMagnifySubtypes` 通过，之后的 Viewer `--test` 会覆盖输入与释放回环。Swift 5 编译仍有项目既有的 XCTest 并发警告，没有新增编译错误。

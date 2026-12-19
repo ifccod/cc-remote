@@ -431,6 +431,7 @@ private final class ActiveSession {
     let clientID: String?
     let pairingDeviceID: String?
     private let controls: PlatformInputSession
+    private let inputQueue = DispatchQueue(label: "com.reddawn.tailremote.input", qos: .userInteractive)
 
     var didFinish: (() -> Void)?
     var didCaptureStop: (() -> Void)?
@@ -459,7 +460,9 @@ private final class ActiveSession {
 
     func setDisplay(_ newDisplayID: CGDirectDisplayID) {
         displayID = newDisplayID
-        controls.setDisplay(newDisplayID)
+        inputQueue.sync {
+            controls.setDisplay(newDisplayID)
+        }
     }
 
     func serializedSwitch<T>(_ body: @escaping @MainActor () async throws -> T) async throws -> T {
@@ -616,14 +619,19 @@ private final class ActiveSession {
         }
         transport.onDataChannelMessage = { [weak self] data in
             guard let self, !self.closed else { return }
-            if let first = data.first, first >= 0x01 && first <= 0x06 {
-                self.controls.handle(data)
-            } else if data == Self.pictureReady {
+            if data == Self.pictureReady {
                 self.capture.viewerHasPicture()
             } else if data == Self.requestKeyframe {
                 self.capture.requestKeyframe()
             } else {
                 self.controls.handle(data)
+            }
+        }
+        transport.onInputDataChannelMessage = { [weak self] data in
+            guard let self, !self.closed else { return }
+            let controls = self.controls
+            self.inputQueue.async {
+                controls.handle(data)
             }
         }
     }
@@ -642,7 +650,10 @@ private final class ActiveSession {
         prepareTask = nil
         cursorTask?.cancel()
         cursorTask = nil
-        controls.releaseHeld()
+        transport.onInputDataChannelMessage = nil
+        inputQueue.sync {
+            controls.releaseHeld()
+        }
         capture.stop()
         transport.close()
         let stream = capture.detachStream()

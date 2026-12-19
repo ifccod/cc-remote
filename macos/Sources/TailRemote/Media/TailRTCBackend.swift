@@ -53,6 +53,11 @@ final class TailRTCSession {
     @MainActor var onDataChannelOpen: ((String) -> Void)?
     @MainActor var onDataChannelMessage: ((Data) -> Void)?
 
+    var onInputDataChannelMessage: ((Data) -> Void)? {
+        get { stateLock.withLock { $0.onInputDataChannelMessage } }
+        set { stateLock.withLock { $0.onInputDataChannelMessage = newValue } }
+    }
+
     var onFrameDropped: (() -> Void)? {
         get { stateLock.withLock { $0.onFrameDropped } }
         set { stateLock.withLock { $0.onFrameDropped = newValue } }
@@ -103,6 +108,7 @@ final class TailRTCSession {
     struct SessionState: @unchecked Sendable {
         var onFrameDropped: (() -> Void)?
         var onKeyframeRequest: (() -> Void)?
+        var onInputDataChannelMessage: ((Data) -> Void)?
         var lastKeyframeRequestCallbackNs: UInt64 = 0
         var pendingKeyFrame = false
         var keyFrameDropCount: Int = 0
@@ -219,9 +225,13 @@ final class TailRTCSession {
             } else {
                 payload = Data()
             }
-            Task { @MainActor in
-                defer { session.releaseInboundDCBudget(bytes: len) }
-                session.handleDataChannelMessageFromC(payload)
+            defer { session.releaseInboundDCBudget(bytes: len) }
+            if TailRTCSession.isInputDataChannelPayload(payload) {
+                session.handleInputDataChannelMessageFromC(payload)
+            } else {
+                Task { @MainActor in
+                    session.handleDataChannelMessageFromC(payload)
+                }
             }
         }
         cfg.max_bitrate_bps = 25_000_000
@@ -248,6 +258,7 @@ final class TailRTCSession {
         stateLock.withLock {
             $0.onFrameDropped = nil
             $0.onKeyframeRequest = nil
+            $0.onInputDataChannelMessage = nil
         }
         if let rtc {
             tailrtc_destroy(rtc)
@@ -364,6 +375,15 @@ final class TailRTCSession {
         guard !closed else { return }
         noteInboundActivity()
         onDataChannelMessage?(data)
+    }
+
+    private nonisolated func handleInputDataChannelMessageFromC(_ data: Data) {
+        stateLock.withLock { $0.onInputDataChannelMessage }?(data)
+    }
+
+    private static func isInputDataChannelPayload(_ data: Data) -> Bool {
+        guard let first = data.first else { return false }
+        return (first >= 0x01 && first <= 0x07) || first == 0x7B
     }
 
     @MainActor
