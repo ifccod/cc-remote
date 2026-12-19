@@ -75,3 +75,7 @@ TailRTC RTP playout-delay 在 RTT 15–20 ms 时不再写入 `0xFFFF` 留用旧�
 ## P4 局域网起始码率与运动期码率
 
 `MediaTransportOfferOptions.direct` 会将默认上限设为 40 Mbps、编码器初始目标设为 12 Mbps。中继路径仍使用 25 Mbps 和 4 Mbps。直连路径运动帧的临时码率折扣从 20% 收窄为 5%，中继安全折扣保持不变。现有 Viewer 回环、编译和 TailRTC CTest 均通过。实际网络 BWE 仍会根据 RTT、排队和丢包动态下调，未绕过拥塞控制。
+
+## P9 直连画质上限
+
+直连编码器将 `MaxAllowedFrameQP` 设为 38，保留中继路径的 51 以应对带宽波动。VideoToolbox 的 `PrioritizeEncodingSpeedOverQuality`、HEVC 低延迟码控和已验证的 `MaxFrameDelayCount` 行为未改动。`--test-native` 通过。

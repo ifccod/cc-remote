@@ -295,7 +295,11 @@ extension TailRTCSession {
             (kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality, kCFBooleanTrue)
         ]
         if #available(macOS 12.0, *) {
-            optionalProps.append((kVTCompressionPropertyKey_MaxAllowedFrameQP, NSNumber(value: 51)))
+            let directPath = stateLock.withLock { $0.directPath }
+            // Keep relay sessions permissive under congestion. Direct paths
+            // have measured headroom for a tighter quality floor.
+            optionalProps.append((kVTCompressionPropertyKey_MaxAllowedFrameQP,
+                                  NSNumber(value: directPath ? 38 : 51)))
         }
         for (key, value) in optionalProps {
             _ = VTSessionSetProperty(created, key: key, value: value)
