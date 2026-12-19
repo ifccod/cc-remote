@@ -115,6 +115,7 @@ SWIFT
 
 ## 发布前检查
 
+- [ ] `docs/cc-remote-3.0.0.md` 已有草稿，会原样写入 `latest.json` 并显示在旧版更新提示中。发布前逐条对照双机实测结果，未验证通过的功能从说明中删除。
 - [ ] 复核实测表、已知限制及两端权限说明。记录能复现的失败案例。更新 README 和新建 `docs/cc-remote-3.0.0.md`，分别列出已交付与尚未支持的功能。
 - [ ] 跑完[换机指南](cc-remote-handoff.md)里的本地检查和完整 Xcode 测试。检查 GitHub Actions 的实际结果，分支推送本身不等于 CI 成功。
 - [ ] 在发布提交中同步 `macos/Packaging/Info.plist` 与 `viewer-macos/Info.plist` 的 `CFBundleShortVersionString` 和 `CFBundleVersion`，四处均为 `3.0.0`。保留现有主程序名和两个 Bundle ID。
