@@ -99,3 +99,5 @@ TailRTC RTP playout-delay 在 RTT 15–20 ms 时不再写入 `0xFFFF` 留用旧�
 主机状态新增 `gesture-binary` 能力。控制端在协商到该能力时，用 10 字节的 `magnify`/`rotate` 帧携带 phase、归一化坐标和 Float32 增量，连续 change 帧走无序 mouse 通道，边界帧仍走可靠 input。旧主机没有该能力时继续发送原有 JSON，smartZoom 继续回退为 begin/change/end magnify 序列。特权输入守护进程同步转换新帧为旧 JSON。
 
 验证：`BinaryInputTests` 新增二进制手势解析和原生事件测试，Viewer `--test` 的旧 JSON、二进制手势、回环和旧能力回退均通过。
+
+- Viewer unified：`SIGN_IDENTITY=- bash viewer-macos/build.sh --unified`，双栏、快捷操作、多窗口 `--check` 通过。构建只报告项目既有的 Swift 并发/链接器警告。
