@@ -92,4 +92,4 @@ TailRTC RTP playout-delay 在 RTT 15–20 ms 时不再写入 `0xFFFF` 留用旧�
 - Web 资源：`python3 scripts/minify-web.py --check`，自测通过且 19 个 JS 文件校验通过。
 - Viewer：`SIGN_IDENTITY=- bash viewer-macos/build.sh --test`，Bonjour、信令、手势、H.264/H.265 工厂和三路回环均通过。
 - TailRTC：Release CTest 10/10 通过。
-- 完整 `TAILREMOTE_SKIP_WEBRTC=1 swift test --package-path macos --disable-automatic-resolution` 已完成构建，但当前签名机 Keychain 读取在既有 `DirectSameDeviceTests/testHostControllerStatusAndOfferSameDeviceRules` 处阻塞，未把该挂起过程记为通过。目标 BinaryInput 测试已单独通过。
+- 完整 `TAILREMOTE_SKIP_WEBRTC=1 swift test --package-path macos --disable-automatic-resolution` 已完成构建，但当前签名机 Keychain 读取在既有 `DirectSameDeviceTests/testHostControllerStatusAndOfferSameDeviceRules` 处阻塞，未把该挂起过程记为通过。目标 BinaryInputTests 全部 18/18 已单独通过。
