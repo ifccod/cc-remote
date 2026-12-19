@@ -180,6 +180,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     return (entry.url, entry.name)
                 }
             },
+            pairingVerifier: { [host] headers, method, path, bodyHash in
+                guard let deviceID = headers["x-tailremote-device-id"],
+                      let timestamp = headers["x-tailremote-device-timestamp"],
+                      let nonce = headers["x-tailremote-device-nonce"],
+                      let signature = headers["x-tailremote-device-signature"] else { return false }
+                return await MainActor.run {
+                    host.pairing.verifyDigest(deviceID: deviceID, timestamp: timestamp, nonce: nonce,
+                                              method: method, path: path, bodyHash: bodyHash, signature: signature,
+                                              consumeNonce: path.hasPrefix("/api/files/download"))
+                }
+            },
             localKeyURL: uiTestMode ? nil : LocalKeyStore.defaultURL,
             onDirectPortChanged: directPortChanged
         )

@@ -88,6 +88,7 @@ actor HostHTTPServer {
     typealias UploadCreator = @Sendable (String, String, String?, String?, Bool, String?) async throws -> (url: URL, handle: FileHandle?, relativePath: String, releaseLease: (@Sendable () -> Void)?)
     typealias DownloadLookup = @Sendable (String) async -> (url: URL, name: String)?
     typealias TailscaleProxyVerifier = @Sendable (_ clientIP: String, _ clientPort: UInt16, _ serverPort: UInt16) -> Bool
+    typealias PairingVerifier = @Sendable (_ headers: [String: String], _ method: String, _ path: String, _ bodyHash: String) async -> Bool
 
     private static let directCookieName = "tr_direct"
     private static let authWindowSeconds: TimeInterval = 60
@@ -109,6 +110,7 @@ actor HostHTTPServer {
     private let downloadLookup: DownloadLookup
     private let appleTouchIconProvider: (@Sendable () -> Data?)?
     private let tailscaleProxyVerifier: TailscaleProxyVerifier
+    private let pairingVerifier: PairingVerifier?
     nonisolated let localKey: String
     private let localKeyURL: URL?
     private var persistedLocalKey = false
@@ -163,6 +165,7 @@ actor HostHTTPServer {
         tailscaleProxyVerifier: @escaping TailscaleProxyVerifier = {
             TailscaleProxyPeer.isTrustedLoopbackProxy(clientIP: $0, clientPort: $1, serverPort: $2)
         },
+        pairingVerifier: PairingVerifier? = nil,
         localKey: String = LocalKeyStore.generateKey(),
         localKeyURL: URL? = nil,
         onDirectPortChanged: (@MainActor @Sendable (UInt16?) -> Void)? = nil
@@ -176,6 +179,7 @@ actor HostHTTPServer {
         self.downloadLookup = downloadLookup
         self.appleTouchIconProvider = appleTouchIconProvider
         self.tailscaleProxyVerifier = tailscaleProxyVerifier
+        self.pairingVerifier = pairingVerifier
         self.localKey = localKey
         self.localKeyURL = localKeyURL
     }
@@ -417,12 +421,25 @@ actor HostHTTPServer {
         let pairingProofPresent = ["x-tailremote-device-id", "x-tailremote-device-timestamp",
                                    "x-tailremote-device-nonce", "x-tailremote-device-signature"]
             .allSatisfy { headers[$0]?.isEmpty == false }
-        var authenticated = pairingProofPresent
+        let pairingProofAllowed = !request.path.hasPrefix("/api/files/upload")
+        let emptyHash = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        let declaredHash = headers["x-tailremote-body-sha256"] ?? emptyHash
+        var pairingValid = false
+        if pairingProofPresent && pairingProofAllowed, let pairingVerifier {
+            pairingValid = await pairingVerifier(headers, request.method, request.path, declaredHash)
+        }
+        var authenticated = pairingValid
         var clearStaleCookie = false
-        if pairingProofPresent, let retryAfter = rateLimitRetryAfter(peerIP) {
+        if pairingProofPresent && !pairingValid {
+            recordAuthFailure(peerIP)
+        }
+        if pairingProofPresent && !pairingValid, let retryAfter = rateLimitRetryAfter(peerIP) {
             return rateLimitedResponse(retryAfter: retryAfter)
         }
-        if !pairingProofPresent, let cookieValue = extractDirectCookie(request) {
+        if pairingProofPresent && !pairingValid {
+            return .error("Trusted device proof is invalid or has been revoked.", status: 401, authRequired: true)
+        }
+        if !pairingValid, let cookieValue = extractDirectCookie(request) {
             if let retryAfter = rateLimitRetryAfter(peerIP) {
                 return rateLimitedResponse(retryAfter: retryAfter)
             }

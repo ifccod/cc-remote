@@ -16,7 +16,18 @@ final class PairingGatewayTests: XCTestCase {
         let host = HostController(displays: PlatformDisplays(settingsURL: root.appendingPathComponent("settings.json")))
         let server = HostHTTPServer(webRoot: web, port: 0, handler: { req in await host.handle(req) },
                                     createUpload: { _, _, _, _, _, _ in throw PlatformError("unused") },
-                                    downloadLookup: { _ in nil })
+                                    downloadLookup: { _ in nil },
+                                    pairingVerifier: { headers, method, path, bodyHash in
+                                        guard let deviceID = headers["x-tailremote-device-id"],
+                                              let timestamp = headers["x-tailremote-device-timestamp"],
+                                              let nonce = headers["x-tailremote-device-nonce"],
+                                              let signature = headers["x-tailremote-device-signature"] else { return false }
+                                        return await MainActor.run {
+                                            host.pairing.verifyDigest(deviceID: deviceID, timestamp: timestamp, nonce: nonce,
+                                                                      method: method, path: path, bodyHash: bodyHash, signature: signature,
+                                                                      consumeNonce: path.hasPrefix("/api/files/download"))
+                                        }
+                                    })
         let task = Task { try await server.run() }
         defer { Task { await server.stop() }; task.cancel() }
         try await server.waitUntilListening()
@@ -52,24 +63,32 @@ final class PairingGatewayTests: XCTestCase {
             "X-TailRemote-Device-ID": deviceID,
             "X-TailRemote-Device-Timestamp": timestamp,
             "X-TailRemote-Device-Nonce": nonce,
-            "X-TailRemote-Device-Signature": try key.signature(for: message).base64EncodedString()
+            "X-TailRemote-Device-Signature": try key.signature(for: message).base64EncodedString(),
+            "X-TailRemote-Body-SHA256": digest
         ]
         let trustedResponse = try await Self.requestAsync(path, port: directPort, headers: headers)
         let replayResponse = try await Self.requestAsync(path, port: directPort, headers: headers)
         let noProofResponse = try await Self.requestAsync(path, port: directPort)
+        let fakeHeaders = headers.merging(["X-TailRemote-Device-Signature": "fake"], uniquingKeysWith: { $1 })
+        let fakeDownload = try await Self.requestAsync("/api/files/download?token=unknown", port: directPort, headers: fakeHeaders)
+        let fakeUpload = try await Self.requestAsync("/api/files/upload", method: "POST", port: directPort,
+                                                    headers: fakeHeaders.merging(["Origin": "http://127.0.0.1:\(directPort)"], uniquingKeysWith: { $1 }),
+                                                    body: Data("x".utf8))
         XCTAssertEqual(trustedResponse.status, 200)
         XCTAssertEqual(replayResponse.status, 401)
         XCTAssertEqual(noProofResponse.status, 401)
+        XCTAssertEqual(fakeDownload.status, 401)
+        XCTAssertEqual(fakeUpload.status, 401)
 
         let tampered = headers
         let alteredBody = Data("{}".utf8)
         let altered = try await Self.requestAsync("/api/pairing/request", method: "POST", port: directPort,
                                                   headers: tampered.merging(["Origin": "http://127.0.0.1:\(directPort)"], uniquingKeysWith: { $1 }),
                                                   body: alteredBody)
-        XCTAssertEqual(altered.status, 401)
+        XCTAssertTrue([401, 429].contains(altered.status))
         XCTAssertTrue(host.revokePairing(deviceID: deviceID))
         let revokedResponse = try await Self.requestAsync(path, port: directPort, headers: headers)
-        XCTAssertEqual(revokedResponse.status, 401)
+        XCTAssertTrue([401, 429].contains(revokedResponse.status))
     }
 
     private static func freePort() throws -> UInt16 {
