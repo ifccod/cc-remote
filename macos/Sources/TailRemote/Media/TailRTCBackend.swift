@@ -227,7 +227,7 @@ final class TailRTCSession {
             }
             defer { session.releaseInboundDCBudget(bytes: len) }
             if TailRTCSession.isInputDataChannelPayload(payload) {
-                session.handleInputDataChannelMessageFromC(payload)
+                session.dispatchInputDataChannelMessageFromC(payload)
             } else {
                 Task { @MainActor in
                     session.handleDataChannelMessageFromC(payload)
@@ -377,13 +377,30 @@ final class TailRTCSession {
         onDataChannelMessage?(data)
     }
 
-    private nonisolated func handleInputDataChannelMessageFromC(_ data: Data) {
-        stateLock.withLock { $0.onInputDataChannelMessage }?(data)
+    private nonisolated func dispatchInputDataChannelMessageFromC(_ data: Data) {
+        if let callback = stateLock.withLock({ $0.onInputDataChannelMessage }) {
+            callback(data)
+        } else {
+            // Keep the lightweight backend/test callback compatible when no
+            // ActiveSession input queue is attached.
+            Task { @MainActor [weak self] in
+                self?.handleDataChannelMessageFromC(data)
+            }
+        }
     }
 
     private static func isInputDataChannelPayload(_ data: Data) -> Bool {
         guard let first = data.first else { return false }
-        return (first >= 0x01 && first <= 0x07) || first == 0x7B
+        if first >= 0x01 && first <= 0x07 { return true }
+        guard first == 0x7B,
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let type = object["type"] as? String else { return false }
+        switch type {
+        case "pointer", "magnify", "rotate", "smartZoom", "wheel", "key", "text":
+            return true
+        default:
+            return false
+        }
     }
 
     @MainActor
