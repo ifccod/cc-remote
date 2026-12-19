@@ -5,6 +5,17 @@ out="$PWD/viewer-macos/.build"
 mkdir -p "$out"
 work=$(mktemp -d "$out/build.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
+# 轻量视频路径测试不下载、不链接 WebRTC，也不需要 SwiftPM。
+if [[ ${1:-} == --test-native ]]; then
+    for unit in rtp_rtcp video_depacketizer; do
+        clang -std=c11 -Wall -Wextra -Werror -O2 -Itailrtc/include -Itailrtc/src -c "tailrtc/src/$unit.c" -o "$work/$unit.o"
+    done
+    swiftc -O -D NATIVE_RTP_TEST -import-objc-header viewer-macos/Tests/NativeRTP.h \
+        -Xcc -Itailrtc/include -Xcc -Itailrtc/src macos/Sources/TailRemote/Media/NativeVideoDecoder.swift viewer-macos/Tests/NativeVideo.swift \
+        "$work/rtp_rtcp.o" "$work/video_depacketizer.o" -o "$work/native-video"
+    "$work/native-video"
+    exit 0
+fi
 mkdir "$work/download" "$work/sdk"
 zip=${WEBRTC_ZIP:-"$out/webRTC-M158.zip"}
 if [[ ! -f "$zip" ]]; then
@@ -18,6 +29,7 @@ if [[ ! -f "$out/webRTC-M158.zip" ]]; then cp "$zip" "$out/webRTC-M158.zip"; fi
 unzip -q "$zip" 'WebRTC.xcframework/macos-*/*' 'WebRTC.xcframework/LICENSE' -d "$work/sdk"
 sdk="$work/sdk/WebRTC.xcframework/macos-x86_64_arm64"
 common=(-target arm64-apple-macosx13.0 -F "$sdk" macos/Tests/MediaTransportTests/ReceiverDecoder.swift
+    macos/Sources/TailRemote/Media/NativeVideoDecoder.swift
     macos/Sources/TailRemote/Platform/MacKeyCodes.swift viewer-macos/{Input,Tailnet,Connection,Desktop}.swift)
 if [[ ${1:-} == --unified ]]; then
     swiftc -O -whole-module-optimization -parse-as-library -D CC_UNIFIED -module-name CCViewer \
@@ -28,10 +40,16 @@ if [[ ${1:-} == --unified ]]; then
     exit 0
 fi
 if [[ ${1:-} == --test ]]; then
+    swiftc -DCC_UNIFIED macos/Sources/TailRemote/Bonjour.swift tests/macos/BonjourTests.swift -o "$work/bonjour"
+    "$work/bonjour"
     swiftc "${common[@]}" -Xlinker -rpath -Xlinker "$sdk" viewer-macos/Tests/HTTPSignaling.swift -o "$work/signaling"
     "$work/signaling"
     swiftc "${common[@]}" -Xlinker -rpath -Xlinker "$sdk" viewer-macos/Tests/Gestures.swift -o "$work/gestures"
     "$work/gestures"
+    swiftc -D NATIVE_FACTORY_TEST -F "$sdk" -Xlinker -rpath -Xlinker "$sdk" \
+        macos/Sources/TailRemote/Media/NativeVideoDecoder.swift macos/Tests/MediaTransportTests/ReceiverDecoder.swift \
+        viewer-macos/Tests/NativeVideo.swift -o "$work/factory"
+    "$work/factory"
     # 用 SwiftPM 的调试模块直接测试真实主机编解码器，无需 XCTest。
     if [[ -f macos/Package.resolved ]]; then cp macos/Package.resolved "$work/Package.resolved"; fi
     restore_lock() {
@@ -41,11 +59,12 @@ if [[ ${1:-} == --test ]]; then
     TAILREMOTE_SKIP_WEBRTC=1 swift build --package-path macos --product TailRemote
     b=$(TAILREMOTE_SKIP_WEBRTC=1 swift build --package-path macos --show-bin-path)
     restore_lock
-    swiftc "${common[@]}" -D LOOPBACK_TEST -Xlinker -rpath -Xlinker "$sdk" -I "$b" -I "$b/CTailRTC.build" \
+    swiftc "${common[@]}" -D LOOPBACK_TEST -D DECODER_PROBE -Xlinker -rpath -Xlinker "$sdk" -I "$b" -I "$b/CTailRTC.build" \
         -I "$b/VirtualDisplay.build" -I "$b/Modules" viewer-macos/App.swift viewer-macos/Tests/Loopback.swift \
         macos/Tests/MediaTransportTests/SyntheticMediaGenerator.swift @"$b/TailRemote.product/Objects.LinkFileList" \
         tailrtc/.deps/mbedtls-min/lib/lib{mbedtls_srv,mbedx509,mbedcrypto}.a -o "$work/loopback"
-    "$work/loopback"
+    CC_NATIVE_H264=0 "$work/loopback"
+    CC_NATIVE_H264=1 "$work/loopback"
     exit 0
 fi
 app="$work/LanRemote Viewer.app"

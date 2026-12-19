@@ -233,7 +233,7 @@ final class UpdaterMenuTests: XCTestCase {
             "platforms": [
                 "macos": [
                     "version": version,
-                    "url": "https://github.com/ifccod/tailremote/releases/download/lanremote-v\(version)/CCRemote-\(version)-arm64.zip",
+                    "url": "https://github.com/ifccod/cc-remote/releases/download/lanremote-v\(version)/CCRemote-\(version)-arm64.zip",
                     "sha256": String(repeating: "a", count: 64),
                 ],
             ],
@@ -303,7 +303,7 @@ final class UpdaterMenuTests: XCTestCase {
     }
 
     func testLanRemoteDoesNotOfferUpstreamUpdates() async {
-        XCTAssertEqual(AppUpdater.manifestURL.absoluteString, "https://github.com/ifccod/tailremote/releases/latest/download/latest.json")
+        XCTAssertEqual(AppUpdater.manifestURL.absoluteString, "https://github.com/ifccod/cc-remote/releases/latest/download/latest.json")
         let local = AppUpdater(updatesEnabled: false)
         XCTAssertFalse(local.updatesEnabled)
         local.startAutomaticChecks()

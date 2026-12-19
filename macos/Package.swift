@@ -70,6 +70,7 @@ let dtlsServerOnly = ProcessInfo.processInfo.environment["TAILRTC_DTLS_SERVER_ON
     && FileManager.default.fileExists(atPath: "\(mbedtlsPrefix)/lib/libmbedtls_srv.a")
 
 var cTailRTCCFlags = [
+    "-DTAILRTC_IPV4_ONLY=1",
     "-Wno-shorten-64-to-32",
     "-I\(tailrtcRoot)/include",
     "-I\(tailrtcRoot)/src",

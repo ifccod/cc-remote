@@ -1,8 +1,17 @@
 import AppKit
 
-// 仅记录数据通道帧，不启动会话、不注册事件监听、不向系统发送按键。
+// 使用离屏窗口和合成鼠标事件。只记录发往数据通道的帧，不向系统派发输入。
+@MainActor private final class TestApplication: NSApplication {
+    override var isActive: Bool { true }
+}
+@MainActor private final class TestWindow: NSWindow {
+    override var isKeyWindow: Bool { true }
+    override var mouseLocationOutsideOfEventStream: NSPoint { CGPoint(x: 80, y: 80) }
+}
+
 @main struct Gestures {
     @MainActor static func main() throws {
+        _ = TestApplication.shared
         let desktop = Desktop(frame: .zero)
         let input = desktop.input
         var frames = [Data]()
@@ -52,7 +61,7 @@ import AppKit
             frames.removeAll()
         }
         var time = 1.0
-        let cases: [(CGFloat, CGFloat, String)] = [(-1, 0, "ArrowLeft"), (1, 0, "ArrowRight"),
+        let cases: [(CGFloat, CGFloat, String)] = [(-1, 0, "ArrowRight"), (1, 0, "ArrowLeft"),
                                                    (0, 1, "ArrowUp"), (0, -1, "ArrowDown")]
         for (dx, dy, key) in cases {
             for count in [3, 4] {
@@ -84,9 +93,85 @@ import AppKit
         input.swipe(deltaX: 1, deltaY: 0, at: time)
         precondition(frames.count == 3)
         input.release()
-        checkKeys("ArrowLeft")
+        checkKeys("ArrowRight")
+        for (action, key) in [(RemoteAction.previousSpace, "ArrowLeft"), (.nextSpace, "ArrowRight"),
+                              (.missionControl, "ArrowUp"), (.appWindows, "ArrowDown")] {
+            input.perform(action)
+            checkKeys(key)
+        }
+        let f11 = [Data([5, 0, 0, 3] + "F11".utf8), Data([6, 0, 0, 3] + "F11".utf8)]
+        input.perform(.showDesktop)
+        precondition(frames == f11)
+        frames.removeAll()
+        let spread = touches(4).mapValues { CGPoint(x: $0.x < 0.35 ? $0.x - 0.1 : $0.x + 0.1, y: $0.y) }
+        input.beginTouches(touches(4))
+        input.moveTouches(spread, at: time + 1)
+        input.moveTouches(spread, at: time + 2)
+        input.endTouches()
+        precondition(frames == f11)
+        frames.removeAll()
+        input.smartZoom(at: point)
+        try checkPinch([1])
+        input.smartZoom(at: point)
+        try checkPinch([-0.5])
+        input.beginTouches(touches(4))
+        input.magnify(at: point, amount: 0, phase: .began)
+        desktop.forwardGestures = false
+        input.moveTouches(spread, at: time + 3)
+        try checkPinch([])
+        precondition(!desktop.requiresClick)
+        desktop.autoCapture = false
+        precondition(desktop.requiresClick)
+        desktop.releaseControl(pause: true)
+        desktop.autoCapture = true
+        desktop.stop(keepPause: true)
+        precondition(desktop.requiresClick)
+        desktop.performRemoteAction(.showDesktop)
+        desktop.stop()
+        precondition(!desktop.requiresClick && frames.isEmpty)
         input.scroll(dx: 1, dy: 2, pixels: true, mods: 0)
         precondition(frames.count == 1 && frames[0].first == 4)
-        print("手势模拟通过：缩放阶段与释放、三四指四向轻扫、AppKit 方向及去重、Control 保留、滚动")
+        frames.removeAll()
+        let rect = CGRect(x: 0, y: 0, width: 320, height: 180)
+        let window = TestWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = desktop
+        var image: CVPixelBuffer?
+        precondition(CVPixelBufferCreate(nil, 320, 180, kCVPixelFormatType_32BGRA, nil, &image) == 0)
+        desktop.show(image!)
+        desktop.layoutSubtreeIfNeeded()
+        func event(_ type: NSEvent.EventType) -> NSEvent {
+            NSEvent.mouseEvent(with: type, location: CGPoint(x: 80, y: 80), modifierFlags: [], timestamp: 0,
+                               windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        }
+        let down = event(.leftMouseDown), up = event(.leftMouseUp), move = event(.mouseMoved)
+        func click() { desktop.mouseDown(with: down); desktop.mouseUp(with: up) }
+        desktop.autoCapture = false
+        desktop.start()
+        desktop.mouseEntered(with: down)
+        desktop.mouseMoved(with: move)
+        precondition(desktop.requiresClick && frames.isEmpty)
+        click()
+        precondition(!desktop.requiresClick && frames.isEmpty)
+        click()
+        precondition(frames.map { $0[0] } == [2, 3])
+        desktop.mouseDown(with: down)
+        desktop.mouseExited(with: down)
+        desktop.mouseUp(with: up)
+        precondition(desktop.requiresClick && frames.map { $0[0] } == [2, 3, 2, 3])
+        frames.removeAll()
+        desktop.releaseControl(pause: true)
+        desktop.autoCapture = true
+        desktop.mouseMoved(with: move)
+        desktop.performRemoteAction(.showDesktop)
+        precondition(desktop.requiresClick && frames == f11)
+        frames.removeAll()
+        click()
+        precondition(frames.isEmpty && !desktop.requiresClick)
+        desktop.mouseExited(with: down)
+        desktop.mouseEntered(with: down)
+        click()
+        precondition(frames.map { $0[0] } == [2, 3])
+        desktop.stop()
+        print("手势模拟通过，含四指张开、双指双击、轻扫去重、桌面指令、首次点击接管及移出松键")
     }
 }

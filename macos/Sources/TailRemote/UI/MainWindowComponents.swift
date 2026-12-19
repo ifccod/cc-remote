@@ -3,12 +3,23 @@ import AppKit
 // MARK: - Appearance & Theme Helpers
 
 enum HubTheme {
+    #if CC_UNIFIED
+    // Two-column device workbench: fixed width, height user-resizable, no auto-shrink.
+    static let windowWidth: CGFloat = 920
+    static let initialHeight: CGFloat = 680
+    static let minHeight: CGFloat = 600
+    static let maxAutoHeight: CGFloat = 680
+    static let maxManualHeight: CGFloat = 900
+    static let titlebarHeight: CGFloat = 52
+    static let sidebarWidth: CGFloat = 248
+    #else
     static let windowWidth: CGFloat = 500
     static let initialHeight: CGFloat = 420
     static let minHeight: CGFloat = 400
     static let maxAutoHeight: CGFloat = 620
     static let maxManualHeight: CGFloat = 680
     static let titlebarHeight: CGFloat = 44
+    #endif
 
     static let successGreen = NSColor(srgbRed: 0.11, green: 0.66, blue: 0.33, alpha: 1.0)
     static let lightWindowBg = NSColor(srgbRed: 250.0 / 255.0, green: 250.0 / 255.0, blue: 252.0 / 255.0, alpha: 1.0)
@@ -197,6 +208,98 @@ enum HubTheme {
         dot.layer?.cornerRadius = size / 2
         dot.pinSize(width: size, height: size)
         return dot
+    }
+
+    // MARK: Shared layout tokens (CC 远程 3.0)
+
+    static let sectionSpacing: CGFloat = 20
+    static let headerSpacing: CGFloat = 8
+    static let cardRadius: CGFloat = 14
+    static let cardInset: CGFloat = 4
+    static let actionMinWidth: CGFloat = 88
+    static let inputHeight: CGFloat = 34
+
+    /// Section header: SF Symbol + title, optional inline views next to the title and trailing accessories.
+    @MainActor
+    static func makeSectionHeader(
+        _ label: NSTextField,
+        symbol: String,
+        inline: [NSView] = [],
+        trailing: [NSView] = []
+    ) -> NSStackView {
+        let icon = makeSymbolView(symbol, size: 12, weight: .semibold, tint: .secondaryLabelColor)
+        icon.setContentHuggingPriority(.required, for: .horizontal)
+        icon.setAccessibilityElement(false)
+        label.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+        label.textColor = .labelColor
+        label.setContentHuggingPriority(.required, for: .horizontal)
+        let views = [icon, label] + inline + [makeSpacer(priority: .init(1))] + trailing
+        let header = makeStack(views, orientation: .horizontal, alignment: .centerY, spacing: 6)
+        header.heightAnchor.constraint(greaterThanOrEqualToConstant: 28).isActive = true
+        return header
+    }
+
+    /// The one "连接" button style used by every device list.
+    @MainActor
+    static func makeConnectButton(title: String) -> ModernButton {
+        ModernButton(variant: .primary, compact: true, minWidth: actionMinWidth, title: title)
+    }
+
+    /// Square, icon-only secondary button (refresh etc.).
+    @MainActor
+    static func makeIconButton(symbol: String, help: String) -> ModernButton {
+        let button = ModernButton(variant: .icon, compact: true, minWidth: 28, leadingSymbol: symbol)
+        button.toolTip = help
+        button.customAccessibilityLabel = help
+        return button
+    }
+}
+
+/// List row with a native-feeling hover highlight; used inside cards.
+final class HubHoverRowView: NSView {
+    private var hoverArea: NSTrackingArea?
+    private var hovering = false {
+        didSet { if hovering != oldValue { refreshAppearance() } }
+    }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        translatesAutoresizingMaskIntoConstraints = false
+        layer?.cornerRadius = 10
+        layer?.cornerCurve = .continuous
+    }
+
+    required convenience init?(coder: NSCoder) { fatalError() }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverArea { removeTrackingArea(hoverArea) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil)
+        addTrackingArea(area)
+        hoverArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) { hovering = true }
+    override func mouseExited(with event: NSEvent) { hovering = false }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        hovering = false
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refreshAppearance()
+    }
+
+    private func refreshAppearance() {
+        let dark = HubTheme.isDark(effectiveAppearance)
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = hovering
+                ? NSColor.labelColor.withAlphaComponent(dark ? 0.07 : 0.045).cgColor
+                : NSColor.clear.cgColor
+        }
     }
 }
 
@@ -418,7 +521,7 @@ struct PermissionsBanner {
 
 @MainActor
 final class PeerRow {
-    let view = NSView()
+    let view: NSView = HubHoverRowView()
     private var currentPeer: DesktopPeer
     private let onConnect: (DesktopPeer) -> Void
     private let onWake: (DesktopPeer) -> Void
@@ -441,7 +544,7 @@ final class PeerRow {
     private let directLabel = HubTheme.makeLabel("", size: 12, color: .secondaryLabelColor)
     private let directSubtitleStack: NSStackView
 
-    private static let actionPillMinWidth: CGFloat = 88
+    private static let actionPillMinWidth = HubTheme.actionMinWidth
 
     private let connectButton: ModernButton
     private let wakeButton: ModernButton
@@ -491,12 +594,7 @@ final class PeerRow {
         self.directBars = makeSignalBarsView(isRelayed: false, latencyMs: peer.latencyMs)
         self.directSubtitleStack = HubTheme.makeStack([directBars, directLabel], orientation: .horizontal, alignment: .centerY, spacing: 5)
 
-        self.connectButton = ModernButton(
-            variant: .primary,
-            compact: true,
-            minWidth: Self.actionPillMinWidth,
-            title: AppLanguage.shared.t("devices.connect")
-        )
+        self.connectButton = HubTheme.makeConnectButton(title: AppLanguage.shared.t("devices.connect"))
         self.wakeButton = ModernButton(
             variant: .secondary,
             compact: true,
@@ -533,7 +631,7 @@ final class PeerRow {
         let spacer = HubTheme.makeSpacer(priority: .init(1))
         let row = HubTheme.makeStack([badge.view, textStack, spacer, connectButton, wakeButton], orientation: .horizontal, alignment: .centerY, spacing: 12)
         view.addSubview(row)
-        row.pinEdges(to: view, horizontal: 16, vertical: 10)
+        row.pinEdges(to: view, horizontal: 12, vertical: 10)
 
         update(peer: peer, incoming: incoming, isConnecting: isConnecting, isWaking: isWaking, wakeFeedback: wakeFeedback, copiedURL: copiedURL, lang: AppLanguage.shared)
     }

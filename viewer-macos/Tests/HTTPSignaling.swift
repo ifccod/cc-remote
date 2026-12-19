@@ -96,6 +96,16 @@ private final class MockHost {
 
 @main struct HTTPSignaling {
     static func main() async throws {
+        let mixed = ["o=- 10 2 IN IP6 ::1", "c=IN IP6 2001:db8::1", "a=rtcp:9 IN IP6 ::",
+            "a=candidate:1 1 udp 1 192.0.2.10 5000 typ host", "a=candidate:2 1 udp 1 2001:db8::2 5001 typ host",
+            "a=candidate:3 1 udp 1 192.0.2.20 5002 typ srflx raddr 2001:db8::3 rport 5003",
+            "a=remote-candidates:1 2001:db8::4 5004", "a=fingerprint:sha-256 AA:BB:CC"].joined(separator: "\r\n")
+        let filtered = Receiver.ipv4SDP(mixed)
+        precondition(!filtered.contains("IP6") && !filtered.contains("2001:db8") && !filtered.contains("::1"))
+        precondition(filtered.contains("192.0.2.10 5000 typ host") && filtered.hasSuffix("AA:BB:CC\r\n"))
+        precondition(Receiver.ipv4SDP(filtered) == filtered)
+        precondition((try? Endpoint("http://[2001:db8::1]:7444", code: "")) == nil)
+        print("IPv4 媒体描述及地址检查通过")
         let dns = "studio.example.ts.net"
         let link = try Endpoint(dns, code: "")
         precondition(link.origin.absoluteString == "https://studio.example.ts.net:7443" && link.token.isEmpty)

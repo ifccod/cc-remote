@@ -313,6 +313,16 @@ struct TSAccess: Sendable {
     struct Link: Sendable {
         let hostIPs: [String]
         let viewer: Node
+
+        init(hostIPs: [String], viewer: Node) throws {
+            self.viewer = viewer
+            // 保留双栈设备身份匹配，但向媒体层只交付 IPv4 地址。
+            self.hostIPs = hostIPs.filter { address in
+                var ip = in_addr()
+                return inet_pton(AF_INET, address, &ip) == 1
+            }
+            guard !self.hostIPs.isEmpty else { throw AccessError("Tailscale IPv4 address unavailable.") }
+        }
     }
 
     func cachedLink(from clientIP: String?) throws -> Link? {
@@ -323,8 +333,7 @@ struct TSAccess: Sendable {
         guard let viewer = peers.first(where: { $0.TailscaleIPs?.contains(clientIP) == true }) else {
             return nil
         }
-        let hostIPs = addresses.filter { !$0.contains(":") } + addresses.filter { $0.contains(":") }
-        return Link(hostIPs: hostIPs, viewer: viewer)
+        return try Link(hostIPs: addresses, viewer: viewer)
     }
 
     static func linkSync(from clientIP: String?) throws -> Link {
@@ -338,8 +347,7 @@ struct TSAccess: Sendable {
         guard let viewer = state.Peer?.values.first(where: { $0.TailscaleIPs?.contains(clientIP) == true }) else {
             throw AccessError("Could not identify the viewing device on Tailscale.")
         }
-        let hostIPs = ips.filter { !$0.contains(":") } + ips.filter { $0.contains(":") }
-        return Link(hostIPs: hostIPs, viewer: viewer)
+        return try Link(hostIPs: ips, viewer: viewer)
     }
 
     static func link(from clientIP: String?, completion: @escaping @Sendable (Result<Link, Error>) -> Void) {

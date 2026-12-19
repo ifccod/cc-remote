@@ -125,7 +125,28 @@ import VideoToolbox
 extension Viewer: NSApplicationDelegate {}
 #endif
 
-@MainActor final class SessionWindow: NSObject, NSWindowDelegate {
+@MainActor final class SessionWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
+    private static let networkHint = "局域网直连可粘贴完整链接，或输入 IP、端口和口令。Tailscale HTTPS 免口令。"
+
+    // Only describe the signaling origin. The media transport is negotiated separately.
+    private static func signalingEntry(_ origin: URL) -> String {
+        guard let host = origin.host, !host.isEmpty else { return "地址待确认" }
+        let kind: String
+        let port: Int
+        switch origin.scheme?.lowercased() {
+        case "https":
+            kind = Tailnet.matches(host) ? "Tailscale HTTPS" : "普通 HTTPS"
+            port = origin.port ?? 443
+        case "http":
+            kind = "直连地址"
+            port = origin.port ?? 80
+        default:
+            return "地址待确认"
+        }
+        let name = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host
+        return "\(kind) · \(name):\(port)"
+    }
+
     private weak var owner: Viewer?
     private var retirement: Task<Void, Never>?
     private let bitrate = NSPopUpButton()
@@ -134,14 +155,56 @@ extension Viewer: NSApplicationDelegate {}
     private let desktop = Desktop(frame: .zero)
     private let form = NSStackView()
     private let bar = NSStackView()
-    private let address = NSTextField(), code = NSSecureTextField()
+    // A pasted link can itself contain a credential. Preview only its parsed origin.
+    private let address = NSSecureTextField(), code = NSSecureTextField()
+    private let entry = NSTextField(labelWithString: "连接地址 · 等待输入地址")
     private let display = NSPopUpButton(), quality = NSPopUpButton(), fps = NSPopUpButton(), codec = NSPopUpButton()
     private let sound = NSButton(checkboxWithTitle: "播放主机声音", target: nil, action: nil)
     private let systemKeys = NSButton(checkboxWithTitle: "接管系统快捷键（需辅助功能权限）", target: nil, action: nil)
-    private let status = NSTextField(wrappingLabelWithString: "粘贴主机完整链接。Tailscale HTTPS 无需口令，直连 IP 需要口令。")
+    private let gestures = NSButton(checkboxWithTitle: "转发触控板手势", target: nil, action: nil)
+    private let autoCapture = NSButton(checkboxWithTitle: "鼠标移入画面自动接管", target: nil, action: nil)
+
+    // Non-sensitive input preferences; restoring them never triggers a permission prompt.
+    private enum Pref: String {
+        case systemKeys = "CCRemoteViewer.systemKeys", gestures = "CCRemoteViewer.forwardGestures", autoCapture = "CCRemoteViewer.autoCapture"
+        var fallback: Bool { self != .systemKeys }
+        var value: Bool { UserDefaults.standard.object(forKey: rawValue) as? Bool ?? fallback }
+    }
+    private static let inputHint = "如果 macOS 拦截了三指或四指手势，请用顶部浮条的“桌面操作”菜单。关闭自动接管后，首次单击仅接管画面。按 ⌃⌥Esc 可释放键鼠。"
+    private static let gesturesHelp = "双指捏合或轻点两下缩放，三指或四指轻扫切换桌面或查看窗口，四指张开显示桌面。关闭后仍可滚动。"
+    private static let autoCaptureHelp = "关闭后需单击画面才会接管键鼠。按 ⌃⌥Esc 可释放。"
+    private let status = NSTextField(wrappingLabelWithString: "输入地址后，点击“读取显示器”选择远程屏幕。")
     private let state = NSTextField(labelWithString: "本机控制")
     private let stats = NSTextField(labelWithString: "等待首帧…")
     private lazy var connect = NSButton(title: "读取显示器", target: self, action: #selector(begin))
+    private weak var fitButton: NSButton?
+
+    private static let toolbarItems: [(String, String, Selector)] = [
+        ("cursorarrow.rays", "释放键鼠（⌃⌥Esc）", #selector(releaseKeys)),
+        ("rectangle.3.group", "桌面操作：切换空间、调度中心等", #selector(desktopActions(_:))),
+        ("slider.horizontal.3", "连接设置", #selector(settings)),
+        ("arrow.clockwise", "刷新画面", #selector(refresh)),
+        ("plus.rectangle.on.rectangle", "新建标签页", #selector(addTab)),
+        ("crop", "裁剪铺满", #selector(toggleFit(_:))),
+        ("arrow.up.left.and.arrow.down.right", "全屏", #selector(fullScreen)),
+        ("xmark.circle.fill", "断开连接", #selector(disconnect)),
+    ]
+
+    // Borderless accessory-bar button: native hover + pressed highlight, SF Symbol only.
+    private static func toolbarButton(_ symbol: String, help: String, target: AnyObject, action: Selector) -> NSButton {
+        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: help)?
+            .withSymbolConfiguration(.init(pointSize: 13, weight: .medium))
+        let button = NSButton(image: image ?? NSImage(), target: target, action: action)
+        button.bezelStyle = .accessoryBarAction
+        button.showsBorderOnlyWhileMouseInside = true
+        button.imagePosition = .imageOnly
+        button.contentTintColor = .labelColor
+        button.toolTip = help
+        button.setAccessibilityLabel(help)
+        button.widthAnchor.constraint(equalToConstant: 30).isActive = true
+        button.heightAnchor.constraint(equalToConstant: 26).isActive = true
+        return button
+    }
     private lazy var cancel = NSButton(title: "取消", target: self, action: #selector(disconnect))
     private var api: HostAPI?
     private var host: Host?
@@ -153,11 +216,25 @@ extension Viewer: NSApplicationDelegate {}
     private var smartSize: CGSize?
     private var smart: Bool { host?.platform == "macos" && display.indexOfSelectedItem == host?.displays.count }
 
+    private var signalingOrigin: URL?
     var connectedToHost: Bool { receiver != nil }
-    func matches(_ origin: URL) -> Bool { connectedToHost && origin.absoluteString == address.stringValue }
+    func matches(_ origin: URL) -> Bool { connectedToHost && origin == signalingOrigin }
+
+    func controlTextDidChange(_ notification: Notification) {
+        updateEntry()
+    }
+
+    private func updateEntry() {
+        let raw = address.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let origin = signalingOrigin ?? (try? Endpoint(raw, code: "").origin)
+        let summary = origin.map { Self.signalingEntry($0) } ?? (raw.isEmpty ? "等待输入地址" : "请检查地址或链接")
+        entry.stringValue = "连接地址 · \(summary)"
+    }
+
     func prefill(_ raw: String) {
         guard !raw.isEmpty else { return }
         address.stringValue = raw
+        updateEntry()
         if let link = try? Endpoint(raw, code: ""), !link.token.isEmpty || link.origin.scheme == "https" { begin() }
         else { window.makeFirstResponder(code) }
     }
@@ -174,11 +251,36 @@ extension Viewer: NSApplicationDelegate {}
         let root = viewer.window.contentView!
         root.layoutSubtreeIfNeeded()
         precondition(root.bounds.contains(viewer.form.frame) && viewer.form.frame.width > 400 && viewer.form.frame.height > 200)
+        viewer.window.setContentSize(viewer.window.contentMinSize)
+        for (raw, expected) in [
+            ("192.0.2.1:7444/t/example", "直连地址 · 192.0.2.1:7444"),
+            ("https://mac.test.ts.net:7443", "Tailscale HTTPS · mac.test.ts.net:7443"),
+            ("https://mac.ts.net.example.org/?token=example", "普通 HTTPS · mac.ts.net.example.org:443")
+        ] {
+            viewer.address.stringValue = raw
+            viewer.updateEntry()
+            precondition(viewer.entry.stringValue == "连接地址 · \(expected)")
+        }
+        root.layoutSubtreeIfNeeded()
+        precondition(root.bounds.contains(viewer.form.frame))
+        // Worst case at 760×500: three-line status and both input rows must stay on screen.
+        let savedStatus = viewer.status.stringValue
+        viewer.status.stringValue = String(repeating: "未收到画面或输入通道未就绪，请检查 UDP 网络或尝试切换编码。", count: 3)
+        root.layoutSubtreeIfNeeded()
+        precondition(root.bounds.contains(viewer.form.frame), "连接表单在最小窗口溢出")
+        for box in [viewer.systemKeys, viewer.gestures, viewer.autoCapture] {
+            precondition(root.bounds.contains(box.convert(box.bounds, to: root)) && box.target === viewer, "键鼠输入开关不可见")
+        }
+        viewer.status.stringValue = savedStatus
+        let menu = viewer.desktopActionsMenu()
+        precondition(menu.items.map(\.title) == RemoteAction.allCases.map(\.rawValue) && menu.items.allSatisfy { $0.target === viewer }, "桌面操作菜单不完整")
+        precondition(viewer.bar.arrangedSubviews.contains { ($0 as? NSButton)?.action == #selector(desktopActions(_:)) }, "浮条缺少桌面操作")
+        viewer.address.stringValue = ""
+        viewer.updateEntry()
         viewer.form.isHidden = true
         viewer.desktop.isHidden = false
         viewer.state.stringValue = "远程控制 · 系统快捷键"
         viewer.stats.stringValue = "H.265 · 2560×1440 · 120 fps"
-        viewer.window.setContentSize(viewer.window.contentMinSize)
         root.layoutSubtreeIfNeeded()
         precondition(viewer.desktop.bounds.contains(viewer.bar.frame) && viewer.bar.frame.width > 300)
     }
@@ -203,36 +305,81 @@ extension Viewer: NSApplicationDelegate {}
         root.addSubview(form)
         form.orientation = .vertical
         form.alignment = .leading
-        form.spacing = 15
+        form.spacing = 11
         form.translatesAutoresizingMaskIntoConstraints = false
         let title = NSTextField(labelWithString: "连接远程桌面")
-        title.font = .systemFont(ofSize: 26, weight: .semibold)
-        form.addArrangedSubview(title)
+        title.font = .systemFont(ofSize: 24, weight: .semibold)
+        let mark = NSImageView(image: NSImage(systemSymbolName: "display", accessibilityDescription: nil)!
+            .withSymbolConfiguration(.init(pointSize: 22, weight: .semibold))!)
+        mark.contentTintColor = .controlAccentColor
+        let heading = NSStackView(views: [mark, title])
+        heading.spacing = 10
+        form.addArrangedSubview(heading)
+        form.setCustomSpacing(12, after: heading)
+        // Fixed-width captions keep every settings row on one column, like a native form.
+        func caption(_ text: String) -> NSTextField {
+            let label = NSTextField(labelWithString: text)
+            label.textColor = .secondaryLabelColor
+            label.alignment = .right
+            label.widthAnchor.constraint(equalToConstant: 72).isActive = true
+            return label
+        }
         address.placeholderString = "粘贴完整链接，或输入 IP 地址和端口"
+        address.setAccessibilityLabel("主机链接或 IP 地址和端口")
+        address.delegate = self
         code.placeholderString = "访问口令"
         address.widthAnchor.constraint(equalToConstant: 374).isActive = true
         code.widthAnchor.constraint(equalToConstant: 118).isActive = true
-        form.addArrangedSubview(NSStackView(views: [address, code]))
+        let fields = NSStackView(views: [address, code])
+        entry.font = .systemFont(ofSize: 12, weight: .medium)
+        entry.lineBreakMode = .byTruncatingMiddle
+        let hint = NSTextField(wrappingLabelWithString: Self.networkHint)
+        hint.font = .systemFont(ofSize: 12)
+        hint.textColor = .secondaryLabelColor
+        let network = NSStackView(views: [fields, entry, hint])
+        network.orientation = .vertical
+        network.alignment = .leading
+        network.spacing = 5
+        entry.widthAnchor.constraint(equalTo: fields.widthAnchor).isActive = true
+        hint.widthAnchor.constraint(equalTo: fields.widthAnchor).isActive = true
+        form.addArrangedSubview(network)
         display.addItem(withTitle: "连接后选择显示器")
         display.widthAnchor.constraint(equalToConstant: 400).isActive = true
         display.isEnabled = false
-        form.addArrangedSubview(NSStackView(views: [NSTextField(labelWithString: "远程显示器"), display]))
+        form.addArrangedSubview(NSStackView(views: [caption("远程显示器"), display]))
         quality.addItems(withTitles: ["原始", "均衡", "极速"])
         quality.selectItem(at: 1)
         fps.addItems(withTitles: ["自动帧率", "30 fps", "60 fps", "90 fps", "120 fps"])
         codec.addItems(withTitles: ["自动编码", "H.265", "H.264"])
-        form.addArrangedSubview(NSStackView(views: [NSTextField(labelWithString: "串流画质"), quality, fps, codec]))
+        form.addArrangedSubview(NSStackView(views: [caption("串流画质"), quality, fps, codec]))
         bitrate.addItems(withTitles: caps.map { $0 == 0 ? "默认码率" : "\($0) Mbps" })
-        form.addArrangedSubview(NSStackView(views: [NSTextField(labelWithString: "码率上限"), bitrate]))
         sound.state = .on
-        systemKeys.target = self
-        systemKeys.action = #selector(permission)
-        form.addArrangedSubview(NSStackView(views: [sound, systemKeys]))
-        let help = NSTextField(labelWithString: "鼠标移出画面回到本机。移到顶部显示工具栏，⌃⌥Esc 可紧急释放。")
+        form.addArrangedSubview(NSStackView(views: [caption("码率上限"), bitrate, sound]))
+        gestures.toolTip = Self.gesturesHelp
+        autoCapture.toolTip = Self.autoCaptureHelp
+        for (pref, box) in [(Pref.systemKeys, systemKeys), (.gestures, gestures), (.autoCapture, autoCapture)] {
+            box.state = pref.value ? .on : .off
+            box.target = self
+            box.action = #selector(inputChanged(_:))
+        }
+        let inputs = NSStackView(views: [systemKeys, NSStackView(views: [gestures, autoCapture])])
+        inputs.orientation = .vertical
+        inputs.alignment = .leading
+        inputs.spacing = 4
+        let inputRow = NSStackView(views: [caption("键鼠输入"), inputs])
+        inputRow.alignment = .firstBaseline
+        form.addArrangedSubview(inputRow)
+        let help = NSTextField(wrappingLabelWithString: Self.inputHint)
+        help.font = .systemFont(ofSize: 11.5)
         help.textColor = .secondaryLabelColor
+        help.preferredMaxLayoutWidth = 495
+        help.widthAnchor.constraint(equalToConstant: 495).isActive = true
         form.addArrangedSubview(help)
         connect.keyEquivalent = "\r"
         cancel.isHidden = true
+        for button in [connect, cancel] { button.controlSize = .large }
+        connect.widthAnchor.constraint(greaterThanOrEqualToConstant: 120).isActive = true
+        form.setCustomSpacing(14, after: help)
         form.addArrangedSubview(NSStackView(views: [connect, cancel]))
         status.preferredMaxLayoutWidth = 495
         status.maximumNumberOfLines = 3
@@ -243,13 +390,39 @@ extension Viewer: NSApplicationDelegate {}
         bar.translatesAutoresizingMaskIntoConstraints = false
         bar.appearance = NSAppearance(named: .darkAqua)
         bar.wantsLayer = true
-        bar.layer?.backgroundColor = NSColor(white: 0.13, alpha: 0.95).cgColor
+        bar.layer?.backgroundColor = NSColor(white: 0.11, alpha: 0.94).cgColor
         bar.layer?.cornerRadius = 12
-        bar.edgeInsets = NSEdgeInsets(top: 7, left: 9, bottom: 7, right: 9)
-        bar.spacing = 4
-        for label in [state, stats] { label.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium); bar.addArrangedSubview(label) }
-        for (title, action) in [("释放", #selector(releaseKeys)), ("设置", #selector(settings)), ("刷新", #selector(refresh)), ("＋", #selector(addTab)), ("裁剪铺满", #selector(toggleFit(_:))), ("全屏", #selector(fullScreen)), ("断开", #selector(disconnect))] {
-            bar.addArrangedSubview(NSButton(title: title, target: self, action: action))
+        bar.layer?.cornerCurve = .continuous
+        bar.layer?.borderWidth = 0.5
+        bar.layer?.borderColor = NSColor(white: 1, alpha: 0.12).cgColor
+        bar.layer?.shadowColor = NSColor.black.cgColor
+        bar.layer?.shadowOpacity = 0.35
+        bar.layer?.shadowRadius = 10
+        bar.layer?.shadowOffset = CGSize(width: 0, height: -3)
+        bar.edgeInsets = NSEdgeInsets(top: 5, left: 12, bottom: 5, right: 6)
+        bar.spacing = 2
+        let liveDot = NSImageView(image: NSImage(systemSymbolName: "circle.fill", accessibilityDescription: nil)!
+            .withSymbolConfiguration(.init(pointSize: 7, weight: .regular))!)
+        liveDot.contentTintColor = .systemGreen
+        bar.addArrangedSubview(liveDot)
+        bar.setCustomSpacing(6, after: liveDot)
+        state.font = .systemFont(ofSize: 12, weight: .semibold)
+        stats.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
+        stats.textColor = .secondaryLabelColor
+        for label in [state, stats] { bar.addArrangedSubview(label) }
+        bar.setCustomSpacing(8, after: state)
+        bar.setCustomSpacing(10, after: stats)
+        for (symbol, help, action) in Self.toolbarItems {
+            let button = Self.toolbarButton(symbol, help: help, target: self, action: action)
+            if action == #selector(disconnect) { button.contentTintColor = .systemRed }
+            if action == #selector(toggleFit(_:)) { fitButton = button }
+            if action == #selector(addTab) || action == #selector(disconnect) {
+                let gap = NSBox()
+                gap.boxType = .separator
+                gap.heightAnchor.constraint(equalToConstant: 16).isActive = true
+                bar.addArrangedSubview(gap)
+            }
+            bar.addArrangedSubview(button)
         }
         NSLayoutConstraint.activate([form.centerXAnchor.constraint(equalTo: root.centerXAnchor), form.centerYAnchor.constraint(equalTo: root.centerYAnchor),
             bar.centerXAnchor.constraint(equalTo: desktop.centerXAnchor), bar.topAnchor.constraint(equalTo: desktop.topAnchor, constant: 9)])
@@ -273,7 +446,9 @@ extension Viewer: NSApplicationDelegate {}
         desktop.releaseControl()
         let alert = NSAlert()
         alert.messageText = "连接设置"
-        alert.informativeText = "应用后只重连当前桌面。智能适配会创建或调整主机虚拟屏。"
+        alert.icon = NSImage(systemSymbolName: "slider.horizontal.3", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 32, weight: .regular))
+        alert.informativeText = "画质、帧率、编码或声音变化时只重连当前桌面；只改键鼠输入选项会立即生效，不中断画面。智能适配会创建或调整主机虚拟屏。"
         let originals = [display, quality, fps, bitrate, codec]
         let choices = originals.map { original -> NSPopUpButton in
             let copy = NSPopUpButton()
@@ -283,30 +458,51 @@ extension Viewer: NSApplicationDelegate {}
         }
         let audio = NSButton(checkboxWithTitle: sound.title, target: nil, action: nil)
         audio.state = sound.state
-        let keys = NSButton(checkboxWithTitle: systemKeys.title, target: nil, action: nil)
-        keys.state = systemKeys.state
+        let inputOriginals = [systemKeys, gestures, autoCapture]
+        let inputChoices = inputOriginals.map { original -> NSButton in
+            let copy = NSButton(checkboxWithTitle: original.title, target: nil, action: nil)
+            copy.state = original.state
+            copy.toolTip = original.toolTip
+            return copy
+        }
         var rows: [[NSView]] = zip(["显示器", "画质", "帧率", "码率上限", "编码"], choices).map {
             [NSTextField(labelWithString: $0.0), $0.1]
         }
-        rows += [[NSView(), audio], [NSView(), keys]]
+        if let signalingOrigin {
+            let summary = NSTextField(labelWithString: Self.signalingEntry(signalingOrigin))
+            summary.lineBreakMode = .byTruncatingMiddle
+            summary.toolTip = summary.stringValue
+            summary.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            rows.insert([NSTextField(labelWithString: "连接地址"), summary], at: 0)
+        }
+        let inputHint = NSTextField(wrappingLabelWithString: Self.inputHint)
+        inputHint.font = .systemFont(ofSize: 11)
+        inputHint.textColor = .secondaryLabelColor
+        inputHint.preferredMaxLayoutWidth = 310
+        rows += [[NSView(), audio], [NSTextField(labelWithString: "键鼠输入"), inputChoices[0]]]
+        rows += inputChoices.dropFirst().map { [NSView(), $0] }
+        rows += [[NSView(), inputHint]]
         let grid = NSGridView(views: rows)
+        grid.column(at: 0).xPlacement = .trailing
         grid.column(at: 1).width = 310
         grid.rowSpacing = 9
         grid.frame.size = grid.fittingSize
         alert.accessoryView = grid
-        alert.addButton(withTitle: "应用并刷新")
+        alert.addButton(withTitle: "应用")
         alert.addButton(withTitle: "取消")
         alert.beginSheetModal(for: window) { [weak self, weak peer] result in
             guard let self, let peer, self.receiver === peer, peer.ready else { return }
-            guard result == .alertFirstButtonReturn,
-                  audio.state != self.sound.state || keys.state != self.systemKeys.state ||
-                  zip(originals, choices).contains(where: { $0.0.indexOfSelectedItem != $0.1.indexOfSelectedItem })
-            else { self.scheduleResize(); return }
+            guard result == .alertFirstButtonReturn else { self.scheduleResize(); return }
+            let videoChanged = audio.state != self.sound.state ||
+                zip(originals, choices).contains(where: { $0.0.indexOfSelectedItem != $0.1.indexOfSelectedItem })
+            for (original, choice) in zip(inputOriginals, inputChoices) where original.state != choice.state {
+                original.state = choice.state
+                self.inputChanged(original)
+            }
+            self.applyInputPreferences()
+            guard videoChanged else { self.scheduleResize(); return }
             for (original, choice) in zip(originals, choices) { original.selectItem(at: choice.indexOfSelectedItem) }
             self.sound.state = audio.state
-            let requestPermission = keys.state == .on && self.systemKeys.state != .on
-            self.systemKeys.state = keys.state
-            if requestPermission { self.permission() }
             DispatchQueue.main.async { [weak self, weak peer] in
                 guard let self, let peer, self.receiver === peer else { return }
                 self.refresh()
@@ -314,16 +510,55 @@ extension Viewer: NSApplicationDelegate {}
         }
     }
 
-    @objc private func permission() {
-        if systemKeys.state == .on && !AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary) {
+    // 仅保存本次改动，避免旧窗口覆盖其他窗口刚更新的偏好。
+    @objc private func inputChanged(_ box: NSButton) {
+        let pref: Pref = box === systemKeys ? .systemKeys : box === gestures ? .gestures : .autoCapture
+        UserDefaults.standard.set(box.state == .on, forKey: pref.rawValue)
+        guard box === systemKeys, box.state == .on else { return }
+        if !AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary) {
             status.stringValue = "请在系统设置 → 隐私与安全性 → 辅助功能中允许 \(Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "CC 远程")。未授权时使用窗口快捷键。"
         }
     }
+
+    private func applyInputPreferences() {
+        desktop.systemKeys = systemKeys.state == .on
+        desktop.forwardGestures = gestures.state == .on
+        desktop.autoCapture = autoCapture.state == .on
+    }
+
+    private func desktopActionsMenu() -> NSMenu {
+        let menu = NSMenu(title: "桌面操作")
+        for action in RemoteAction.allCases {
+            let item = NSMenuItem(title: action.rawValue, action: #selector(sendRemoteAction(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = action.rawValue
+            menu.addItem(item)
+        }
+        return menu
+    }
+
+    // Fallback for gestures macOS keeps for itself (Spaces, Mission Control…).
+    @objc private func desktopActions(_ sender: NSButton) {
+        guard receiver?.ready == true else { return }
+        desktopActionsMenu().popUp(positioning: nil, at: NSPoint(x: 0, y: sender.isFlipped ? sender.bounds.maxY + 6 : -6), in: sender)
+    }
+
+    @objc private func sendRemoteAction(_ item: NSMenuItem) {
+        guard receiver?.ready == true, let raw = item.representedObject as? String, let action = RemoteAction(rawValue: raw) else { return }
+        desktop.performRemoteAction(action)
+    }
+
     @objc private func releaseKeys() { desktop.releaseControl(pause: true) }
     @objc private func fullScreen() { window.toggleFullScreen(nil) }
-    @objc private func toggleFit(_ button: NSButton) {
+    @objc private func toggleFit(_ sender: Any?) {
         desktop.fill.toggle()
-        button.title = desktop.fill ? "保持比例" : "裁剪铺满"
+        guard let button = fitButton else { return }
+        let help = desktop.fill ? "保持比例" : "裁剪铺满"
+        let symbol = desktop.fill ? "aspectratio" : "crop"
+        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: help)?
+            .withSymbolConfiguration(.init(pointSize: 13, weight: .medium))
+        button.toolTip = help
+        button.setAccessibilityLabel(help)
     }
     func windowDidResignKey(_ notification: Notification) { desktop.releaseControl() }
     func releaseFocus() { desktop.releaseControl() }
@@ -366,6 +601,8 @@ extension Viewer: NSApplicationDelegate {}
     private func reset() {
         api = nil
         host = nil
+        signalingOrigin = nil
+        updateEntry()
         window.title = "CC 远程 · 新建连接"
         address.isEnabled = true
         code.isEnabled = true
@@ -402,6 +639,8 @@ extension Viewer: NSApplicationDelegate {}
                     code.isEnabled = false
                     address.stringValue = link.origin.absoluteString
                     code.stringValue = ""
+                    signalingOrigin = link.origin
+                    updateEntry()
                     let service = HostAPI(link.origin)
                     let remote = try await service.load(link.token)
                     try Task.checkCancellation()
@@ -491,7 +730,7 @@ extension Viewer: NSApplicationDelegate {}
         desktop.isHidden = false
         bar.isHidden = false
         stats.stringValue = actual
-        desktop.systemKeys = systemKeys.state == .on
+        applyInputPreferences()
         desktop.layoutSubtreeIfNeeded()
         desktop.start()
         lastSample = ProcessInfo.processInfo.systemUptime

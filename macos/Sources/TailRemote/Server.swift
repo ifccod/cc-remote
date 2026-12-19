@@ -93,6 +93,7 @@ actor HostHTTPServer {
 
     private let listener: TailHTTPServer
     private let pacer: HTTPTransferPacer
+    private let onDirectPortChanged: (@MainActor @Sendable (UInt16?) -> Void)?
     private var directListener: TailHTTPServer?
     private var directTask: Task<Void, Never>?
     private var directConfig = DirectNetworkConfig()
@@ -160,8 +161,10 @@ actor HostHTTPServer {
             TailscaleProxyPeer.isTrustedLoopbackProxy(clientIP: $0, clientPort: $1, serverPort: $2)
         },
         localKey: String = LocalKeyStore.generateKey(),
-        localKeyURL: URL? = nil
+        localKeyURL: URL? = nil,
+        onDirectPortChanged: (@MainActor @Sendable (UInt16?) -> Void)? = nil
     ) {
+        self.onDirectPortChanged = onDirectPortChanged
         self.pacer = pacer
         self.listener = TailHTTPServer(host: "127.0.0.1", port: port, pacer: pacer)
         self.webRoot = webRoot
@@ -249,6 +252,8 @@ actor HostHTTPServer {
             catch {
                 NSLog("TailRemote Direct HTTP: %@", error.localizedDescription)
             }
+            // 换端口时旧监听也会退出，不能撤销新监听的公告。
+            if directListener === newServer { await onDirectPortChanged?(nil) }
         }
         do {
             try await newServer.waitUntilListening()
@@ -258,6 +263,7 @@ actor HostHTTPServer {
             throw error
         }
 
+        let boundPort = await newServer.listeningPort
         guard gen == directGeneration else {
             await newServer.stop()
             newTask.cancel()
@@ -270,6 +276,7 @@ actor HostHTTPServer {
         directTask = newTask
         directConfig = config
         clearAllAuthFailures()
+        await onDirectPortChanged?(boundPort)
 
         if let oldServer {
             await oldServer.stop()
@@ -282,6 +289,7 @@ actor HostHTTPServer {
         let task = directTask
         directListener = nil
         directTask = nil
+        await onDirectPortChanged?(nil)
         if let server {
             await server.stop()
         }

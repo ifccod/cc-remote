@@ -25,7 +25,8 @@ struct UpdateManifest: Sendable {
         }
 
         var resolvedURLs: [URL] {
-            let raw = (urls?.isEmpty == false ? urls! : (url.map { [$0] } ?? []))
+            // 新版优先使用 cc-remote 的规范地址；urls 只供已发布的旧客户端兼容。
+            let raw = url.map { [$0] } ?? urls ?? []
             return raw.compactMap { URL(string: $0) }
         }
 

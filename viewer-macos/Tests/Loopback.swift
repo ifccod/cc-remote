@@ -15,6 +15,13 @@ import CoreVideo
         let display = Display(id: "1", name: "test", pixelWidth: 5120, pixelHeight: 2880, refreshRate: 60, isVirtual: false, primary: true)
         precondition(display.limit(1) == ["maxWidth": 2560, "maxHeight": 1440])
         precondition(display.limit(2) == ["maxWidth": 1920, "maxHeight": 1080])
+        let node = TSAccess.Node(dictionary: ["ID": "peer", "DNSName": "peer.example.ts.net.",
+            "OS": "macOS", "Online": true, "TailscaleIPs": ["100.64.0.2", "fd7a:115c:a1e0::2"]])!
+        let access = TSAccess(url: URL(string: "https://host.example.ts.net:7443")!,
+            addresses: ["fd7a:115c:a1e0::1", "100.64.0.1"], peers: [node])
+        let linkFromPeer = try access.cachedLink(from: "fd7a:115c:a1e0::2")
+        precondition(linkFromPeer?.hostIPs == ["100.64.0.1"])
+        precondition((try? TSAccess.Link(hostIPs: ["fd7a:115c:a1e0::1"], viewer: node)) == nil)
         Viewer.checkLayout()
         let view = Desktop(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
         let source = CGSize(width: 1280, height: 720)
@@ -40,9 +47,28 @@ import CoreVideo
             try await screens.setVirtual(width: 1440, height: 900, hiDPI: true, refreshRate: 180)
             preconditionFailure("刷新率校验失效")
         } catch let error as PlatformError { precondition(error.status == 400) }
-        print("离屏窗口布局、缩放、临时虚拟屏配置通过")
+        var attempts = 0
+        screens.applyVirtualHook = { width, height, retina in
+            precondition(width == 1440 && height == 900 && retina)
+            attempts += 1
+            if attempts == 1 { throw PlatformError("模拟休眠时恢复失败") }
+        }
+        do {
+            try await screens.restoreVirtual()
+            preconditionFailure("应返回首次恢复错误")
+        } catch is PlatformError {}
+        try await screens.restoreVirtual()
+        screens.virtualDisplayIDProvider = { 42 }
+        try await screens.restoreVirtual()
+        precondition(attempts == 2)
+        screens.virtualDisplayIDProvider = nil
+        try screens.removeVirtual()
+        try await screens.restoreVirtual()
+        precondition(attempts == 2)
+        print("离屏窗口布局、缩放、临时虚拟屏配置与恢复重试通过")
         let backend = TailRTCBackend(useSystemAudioCapture: false)
-        for codec in ["H265", "H264"] {
+        let native = ProcessInfo.processInfo.environment["CC_NATIVE_H264"] == "1"
+        for codec in (native ? ["H264"] : ["H265", "H264"]) {
             let sender = try backend.makeSession()
             let receiver = Receiver()
             defer { receiver.close(); sender.close() }
@@ -58,6 +84,11 @@ import CoreVideo
             }
             receiver.onFailure = { print($0) }
             let offer = try await receiver.offer(codec: codec, audio: false)
+            precondition(!offer.contains("IN IP6") && offer == Receiver.ipv4SDP(offer))
+            do {
+                try await receiver.apply("v=0\r\na=candidate:1 1 udp 1 2001:db8::1 54321 typ host\r\n")
+                preconditionFailure("只有 IPv6 候选时应拒绝连接")
+            } catch let error as ViewerError { precondition(error.message.contains("IPv4")) }
             let options = MediaTransportOfferOptions(sdp: offer, fps: 60, codec: codec, preferredCodec: codec, hostIPs: ["127.0.0.1"], direct: true)
             let answer = try await sender.negotiateOffer(options, onNegotiated: nil)
             guard answer.sdp.contains(" \(codec)/90000") else { throw ViewerError("协商失败 \(codec)") }
@@ -75,11 +106,18 @@ import CoreVideo
                     input.scroll(dx: 2, dy: -3, pixels: true, mods: 0)
                     input.release()
                     input.release()
+                    input.perform(.missionControl)
+                    input.perform(.showDesktop)
                     sent = true
                 }
                 if frames >= 30 && collector.valid { break }
                 try await Task.sleep(nanoseconds: 16_666_667)
             }
+            #if DECODER_PROBE
+            let decoded = ReceiverVideoDecoderFactory.nativeH264Frames
+            print("自研 H.264 路径解码 \(decoded) 帧")
+            precondition(native ? decoded >= 30 : decoded == 0)
+            #endif
             precondition(view.resolution == "1280×720")
             view.stop()
             print("\(codec) 1280×720，收到 \(frames) 帧，输入及释放校验 \(collector.valid)")
@@ -100,7 +138,16 @@ private final class Messages: @unchecked Sendable {
     }
     var valid: Bool {
         lock.withLock {
-            ack && events.count == 7 && events.contains(.key(down: true, modifiers: 8, isRepeat: false, code: "KeyC")) &&
+            let actions: [BinaryInputFrame] = [
+                .key(down: true, modifiers: 2, isRepeat: false, code: "ControlLeft"),
+                .key(down: true, modifiers: 2, isRepeat: false, code: "ArrowUp"),
+                .key(down: false, modifiers: 2, isRepeat: false, code: "ArrowUp"),
+                .key(down: false, modifiers: 0, isRepeat: false, code: "ControlLeft"),
+                .key(down: true, modifiers: 0, isRepeat: false, code: "F11"),
+                .key(down: false, modifiers: 0, isRepeat: false, code: "F11")
+            ]
+            return ack && events.count == 7 + actions.count && events.suffix(actions.count).elementsEqual(actions) &&
+            events.contains(.key(down: true, modifiers: 8, isRepeat: false, code: "KeyC")) &&
             events.contains(.key(down: false, modifiers: 0, isRepeat: false, code: "KeyC")) &&
             events.contains(.key(down: false, modifiers: 0, isRepeat: false, code: "MetaLeft")) &&
             events.contains(.mouseButton(down: false, modifiers: 0, button: 2, x: 32768, y: 65535, seq: 2)) &&

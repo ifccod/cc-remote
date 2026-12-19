@@ -13,7 +13,7 @@ import Foundation
         guard let asset = manifest.assetForCurrentMac(), let remote = asset.resolvedURLs.first,
               let version = manifest.version else { throw CocoaError(.fileReadCorruptFile) }
         let name = "\(InstalledAppBundle.releaseName)-\(version)-arm64.zip"
-        precondition(remote.absoluteString == "https://github.com/ifccod/tailremote/releases/download/lanremote-v\(version)/\(name)")
+        precondition(remote.absoluteString == "https://github.com/ifccod/cc-remote/releases/download/lanremote-v\(version)/\(name)")
         let zip = manifestURL.deletingLastPathComponent().appendingPathComponent(name)
         let fm = FileManager.default
         let work = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)

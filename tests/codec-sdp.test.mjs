@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { setAudioOffer, setViewerOffer } from '../web/codec.js';
+import { ipv4SDP, setAudioOffer, setViewerOffer } from '../web/codec.js';
 
 function makePc(offerSdp, failPredicate = null) {
   const calls = [];
@@ -203,4 +203,20 @@ test('setViewerOffer leaves Main at 3.1 when rejected and steps down to highest 
     assert.match(sdp, /a=fmtp:102 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=4d002a\r\n/);
     assert.match(sdp, /a=fmtp:103 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=4d402a\r\n/);
   });
+});
+
+test('IPv4 媒体描述只保留 IPv4 候选，不破坏指纹和换行', () => {
+  const sdp = [
+    'o=- 10 2 IN IP6 ::1', 'c=IN IP6 2001:db8::1', 'a=rtcp:9 IN IP6 ::',
+    'a=candidate:1 1 udp 1 192.0.2.10 5000 typ host',
+    'a=candidate:2 1 udp 1 2001:db8::2 5001 typ host',
+    'a=candidate:3 1 udp 1 192.0.2.20 5002 typ srflx raddr 2001:db8::3 rport 5003',
+    'a=remote-candidates:1 2001:db8::4 5004', 'a=fingerprint:sha-256 AA:BB:CC', ''
+  ].join('\r\n');
+  const result = ipv4SDP(sdp);
+  assert.doesNotMatch(result, /IP6|2001:db8|::1/);
+  assert.match(result, /c=IN IP4 0.0.0.0\r\n/);
+  assert.match(result, /192.0.2.10 5000 typ host/);
+  assert.ok(result.endsWith('a=fingerprint:sha-256 AA:BB:CC\r\n'));
+  assert.equal(ipv4SDP(result), result);
 });

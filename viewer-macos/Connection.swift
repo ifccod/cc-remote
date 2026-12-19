@@ -20,6 +20,7 @@ struct Endpoint {
               let scheme = parts.scheme?.lowercased(), ["http", "https"].contains(scheme),
               let host = parts.host, !host.isEmpty, parts.user == nil, parts.password == nil,
               parts.fragment == nil, (1...65535).contains(parts.port ?? 7444) else { throw invalid }
+        guard !host.contains(":") else { throw ViewerError("当前使用 IPv4 模式，请输入 IPv4 地址或 Tailscale 域名。") }
         let tailnet = Tailnet.matches(host)
         if tailnet && (!bare && scheme != "https" || parts.port == 7444) {
             throw ViewerError("请使用 Tailscale 卡片的 HTTPS 域名链接。直连请用 IP 地址和口令。")
@@ -155,7 +156,9 @@ final class HostAPI {
 final class Receiver: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegate, RTCVideoRenderer {
     private static let factory: RTCPeerConnectionFactory = {
         RTCInitializeSSL()
-        let factory = RTCPeerConnectionFactory(encoderFactory: nil, decoderFactory: ReceiverVideoDecoderFactory())
+        // 试验开关按进程读取，默认仍使用 WebRTC 的 H.264 解码器。
+        let native = ProcessInfo.processInfo.environment["CC_NATIVE_H264"] == "1"
+        let factory = RTCPeerConnectionFactory(encoderFactory: nil, decoderFactory: ReceiverVideoDecoderFactory(nativeH264: native))
         let options = RTCPeerConnectionFactoryOptions()
         options.ignoreVPNNetworkAdapter = false
         #if LOOPBACK_TEST
@@ -182,6 +185,8 @@ final class Receiver: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegat
         let config = RTCConfiguration()
         config.sdpSemantics = .unifiedPlan
         config.tcpCandidatePolicy = .disabled
+        config.disableIPV6OnWiFi = true
+        config.maxIPv6Networks = 0
         let constraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
         let failed = ViewerError("无法初始化 WebRTC 接收端。")
         guard let pc = Self.factory.peerConnection(with: config, constraints: constraints, delegate: self) else { throw failed }
@@ -209,11 +214,34 @@ final class Receiver: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegat
             try await Task.sleep(nanoseconds: 10_000_000)
         }
         guard let sdp = pc.localDescription?.sdp, sdp.contains(" \(codec)/90000") else { throw failed }
-        return sdp
+        return Self.ipv4SDP(sdp)
+    }
+
+    // 保留 DTLS 指纹等非地址字段。旧主机应答可能仍含双栈候选。
+    static func ipv4SDP(_ sdp: String) -> String {
+        let lines = sdp.split(whereSeparator: \.isNewline).compactMap { raw -> String? in
+            let line = String(raw)
+            if line.hasPrefix("a=candidate:") {
+                let fields = raw.split(whereSeparator: \.isWhitespace)
+                var ip = in_addr()
+                guard fields.count >= 8, inet_pton(AF_INET, String(fields[4]), &ip) == 1,
+                      !fields.dropFirst().contains(where: { $0.contains(":") }) else { return nil }
+            } else if line.hasPrefix("a=remote-candidates:") {
+                return nil
+            } else if line.hasPrefix("o=") || line.hasPrefix("c=") || line.hasPrefix("a=rtcp:") {
+                return line.replacingOccurrences(of: #"(?i)IN\s+IP6\s+\S+"#, with: "IN IP4 0.0.0.0", options: .regularExpression)
+            }
+            return line
+        }
+        return lines.joined(separator: "\r\n") + "\r\n"
     }
 
     @MainActor func apply(_ answer: String) async throws {
-        try await peer.setRemoteDescription(RTCSessionDescription(type: .answer, sdp: answer))
+        let filtered = Self.ipv4SDP(answer)
+        guard filtered.contains("a=candidate:") else {
+            throw ViewerError("主机没有提供可用的 IPv4 媒体地址。请检查局域网或 Tailscale 连接。")
+        }
+        try await peer.setRemoteDescription(RTCSessionDescription(type: .answer, sdp: filtered))
     }
 
     func send(_ bytes: Data, hover: Bool = false, binary: Bool = true) {

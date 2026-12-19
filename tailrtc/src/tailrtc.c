@@ -139,6 +139,23 @@ static void disable_udp_connreset(tailrtc_sock_t fd)
 #endif
 }
 
+#if defined(TAILRTC_IPV4_ONLY) && (TAILRTC_IPV4_ONLY)
+static size_t filter_ipv4_host_ips(const char *const *host_ips,
+                                   size_t host_ip_count,
+                                   const char **out_ips,
+                                   size_t out_cap)
+{
+    size_t count = 0;
+    for (size_t i = 0; i < host_ip_count && count < out_cap; i++) {
+        struct in_addr a4;
+        if (host_ips[i] && inet_pton(AF_INET, host_ips[i], &a4) == 1) {
+            out_ips[count++] = host_ips[i];
+        }
+    }
+    return count;
+}
+#endif
+
 static int offer_video_send_enabled(const tailrtc_sdp_offer_t *offer)
 {
     if (!offer || !offer->has_video ||
@@ -263,6 +280,7 @@ tailrtc_t *tailrtc_create(const tailrtc_config_t *config)
     }
 
     int dual_stack = 0;
+#if !defined(TAILRTC_IPV4_ONLY) || !(TAILRTC_IPV4_ONLY)
     rtc->sock = socket(AF_INET6, SOCK_DGRAM, 0);
     if (tailrtc_sock_is_valid(rtc->sock)) {
         int v6only = 0;
@@ -285,6 +303,7 @@ tailrtc_t *tailrtc_create(const tailrtc_config_t *config)
             rtc->sock = TAILRTC_INVALID_SOCK;
         }
     }
+#endif
     if (!dual_stack) {
         rtc->sock = socket(AF_INET, SOCK_DGRAM, 0);
         if (!tailrtc_sock_is_valid(rtc->sock)) {
@@ -472,6 +491,17 @@ int tailrtc_handle_offer(tailrtc_t *rtc,
         return -2;
     }
 
+#if defined(TAILRTC_IPV4_ONLY) && (TAILRTC_IPV4_ONLY)
+    const char *ipv4_host_ips[TAILRTC_MAX_CANDIDATES];
+    size_t ipv4_host_ip_count = filter_ipv4_host_ips(
+        host_ips, host_ip_count, ipv4_host_ips, TAILRTC_MAX_CANDIDATES);
+    if (ipv4_host_ip_count == 0) {
+        return -1;
+    }
+    host_ips = ipv4_host_ips;
+    host_ip_count = ipv4_host_ip_count;
+#endif
+
     const char *pref = rtc->preferred_codec[0] ? rtc->preferred_codec : NULL;
     if (rtc->prefer_h265_main10 && pref &&
         (strcasecmp(pref, "H265") == 0 || strcasecmp(pref, "HEVC") == 0)) {
@@ -496,18 +526,24 @@ int tailrtc_handle_offer(tailrtc_t *rtc,
         struct sockaddr_storage raw;
         memset(&raw, 0, sizeof(raw));
         struct in_addr a4;
+#if !defined(TAILRTC_IPV4_ONLY) || !(TAILRTC_IPV4_ONLY)
         struct in6_addr a6;
+#endif
         if (inet_pton(AF_INET, rtc->offer.candidates[i].ip, &a4) == 1) {
             struct sockaddr_in *sa4 = (struct sockaddr_in *)&raw;
             sa4->sin_family = AF_INET;
             sa4->sin_port = htons(rtc->offer.candidates[i].port);
             sa4->sin_addr = a4;
-        } else if (inet_pton(AF_INET6, rtc->offer.candidates[i].ip, &a6) == 1) {
+        }
+#if !defined(TAILRTC_IPV4_ONLY) || !(TAILRTC_IPV4_ONLY)
+        else if (inet_pton(AF_INET6, rtc->offer.candidates[i].ip, &a6) == 1) {
             struct sockaddr_in6 *sa6 = (struct sockaddr_in6 *)&raw;
             sa6->sin6_family = AF_INET6;
             sa6->sin6_port = htons(rtc->offer.candidates[i].port);
             sa6->sin6_addr = a6;
-        } else {
+        }
+#endif
+        else {
             continue;
         }
         if (tailscale_only && !tailrtc_is_tailscale_sockaddr(&raw)) {
@@ -631,6 +667,17 @@ int tailrtc_renegotiate_offer(tailrtc_t *rtc,
     if (!rtc->has_offer || atomic_load_explicit(&rtc->stop_flag, memory_order_acquire)) {
         return -2;
     }
+
+#if defined(TAILRTC_IPV4_ONLY) && (TAILRTC_IPV4_ONLY)
+    const char *ipv4_host_ips[TAILRTC_MAX_CANDIDATES];
+    size_t ipv4_host_ip_count = filter_ipv4_host_ips(
+        host_ips, host_ip_count, ipv4_host_ips, TAILRTC_MAX_CANDIDATES);
+    if (ipv4_host_ip_count == 0) {
+        return -1;
+    }
+    host_ips = ipv4_host_ips;
+    host_ip_count = ipv4_host_ip_count;
+#endif
 
     const char *pref = rtc->offer.has_video
         ? (rtc->offer.video_codec == TAILRTC_CODEC_H265

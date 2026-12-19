@@ -843,6 +843,7 @@ static void run_m3_audio_renegotiation_and_dc_scenario(void)
     tailrtc_sock_close(peer_sock);
 }
 
+#if !defined(TAILRTC_IPV4_ONLY) || !(TAILRTC_IPV4_ONLY)
 typedef struct peer_udp6_ctx_s {
     tailrtc_sock_t sock;
     struct sockaddr_in6 server_addr;
@@ -1062,6 +1063,165 @@ static void run_ipv6_loopback_session_scenario(void)
     tailrtc_dtls_destroy(peer_dtls);
     tailrtc_sock_close(peer_sock);
 }
+#else
+static void run_ipv4_only_enforcement_scenario(void)
+{
+    session_cb_state_t cb_state;
+    memset(&cb_state, 0, sizeof(cb_state));
+    atomic_init(&cb_state.connected_count, 0);
+    atomic_init(&cb_state.disconnected_count, 0);
+    atomic_init(&cb_state.keyframe_req_count, 0);
+    atomic_init(&cb_state.destroy_cb_done, 0);
+    atomic_init(&cb_state.rtc_handle, NULL);
+
+    tailrtc_config_t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.user_data = &cb_state;
+    cfg.on_connected = on_connected_cb;
+    cfg.on_disconnected = on_disconnected_cb;
+    cfg.max_bitrate_bps = 10000000u;
+    cfg.mtu = 1200u;
+    cfg.tailscale_only = 0;
+
+    tailrtc_t *rtc = tailrtc_create(&cfg);
+    CHECK(rtc != NULL);
+
+    /* Media socket must be AF_INET only (not dual-stack AF_INET6). */
+    CHECK(rtc->is_dual_stack == 0);
+    struct sockaddr_storage bound;
+    memset(&bound, 0, sizeof(bound));
+    socklen_t blen = sizeof(bound);
+    CHECK(getsockname(rtc->sock, (struct sockaddr *)&bound, &blen) == 0);
+    CHECK(bound.ss_family == AF_INET);
+
+    uint16_t server_port = tailrtc_local_port(rtc);
+    CHECK(server_port > 0);
+    CHECK(ntohs(((const struct sockaddr_in *)&bound)->sin_port) == server_port);
+
+    uint16_t peer_port = 0;
+    tailrtc_sock_t peer_sock = make_loopback_udp_sock(&peer_port);
+
+    tailrtc_dtls_t *peer_dtls = tailrtc_dtls_create();
+    CHECK(peer_dtls != NULL);
+
+    const char *peer_ufrag = "v4onlyuf";
+    const char *peer_pwd = "v4onlypassword1234567890";
+    char offer_sdp[2048];
+    int olen = snprintf(
+        offer_sdp, sizeof(offer_sdp),
+        "v=0\r\n"
+        "o=- 3002 2 IN IP4 127.0.0.1\r\n"
+        "s=-\r\n"
+        "t=0 0\r\n"
+        "a=group:BUNDLE 0\r\n"
+        "m=video 9 UDP/TLS/RTP/SAVPF 104\r\n"
+        "c=IN IP4 127.0.0.1\r\n"
+        "a=candidate:1 1 udp 2122260223 ::1 %u typ host generation 0\r\n"
+        "a=candidate:2 1 udp 2122259967 ::ffff:127.0.0.1 %u typ host generation 0\r\n"
+        "a=candidate:3 1 udp 2122259711 fd7a:115c:a1e0::2 55557 typ host generation 0\r\n"
+        "a=candidate:4 1 udp 2122259455 127.0.0.1 %u typ host generation 0\r\n"
+        "a=ice-ufrag:%s\r\n"
+        "a=ice-pwd:%s\r\n"
+        "a=fingerprint:sha-256 %s\r\n"
+        "a=setup:active\r\n"
+        "a=mid:0\r\n"
+        "a=recvonly\r\n"
+        "a=rtcp-mux\r\n"
+        "a=rtpmap:104 H264/90000\r\n"
+        "a=fmtp:104 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=640032\r\n",
+        (unsigned)peer_port, (unsigned)peer_port, (unsigned)peer_port,
+        peer_ufrag, peer_pwd, tailrtc_dtls_fingerprint(peer_dtls));
+    CHECK(olen > 0 && (size_t)olen < sizeof(offer_sdp));
+
+    char answer_sdp[4096];
+    const char *v6_only_host_ips[] = {"::1"};
+    CHECK(tailrtc_handle_offer(rtc, offer_sdp, v6_only_host_ips, 1, answer_sdp, sizeof(answer_sdp)) == -1);
+    CHECK(rtc->has_offer == 0);
+    CHECK(rtc->io_thread_started == 0);
+
+    const char *mixed_host_ips[] = {"::1", "127.0.0.1", "fd7a:115c:a1e0::1"};
+    CHECK(tailrtc_handle_offer(rtc, offer_sdp, mixed_host_ips, 3, answer_sdp, sizeof(answer_sdp)) == 0);
+
+    /* Only the IPv4 remote candidate must be accepted; all IPv6 candidates must be dropped. */
+    CHECK(rtc->remote_candidate_count == 1);
+    CHECK(rtc->remote_candidates[0].ss_family == AF_INET);
+    const struct sockaddr_in *cand4 = (const struct sockaddr_in *)&rtc->remote_candidates[0];
+    CHECK(cand4->sin_addr.s_addr == htonl(INADDR_LOOPBACK));
+    CHECK(ntohs(cand4->sin_port) == peer_port);
+
+    /* Answer SDP must advertise only IPv4 host candidates. */
+    CHECK(strstr(answer_sdp, "c=IN IP4 127.0.0.1\r\n") != NULL);
+    CHECK(strstr(answer_sdp, " 127.0.0.1 ") != NULL);
+    CHECK(strstr(answer_sdp, "::1") == NULL);
+    CHECK(strstr(answer_sdp, "fd7a:115c:a1e0::1") == NULL);
+    CHECK(strstr(answer_sdp, "IN IP6") == NULL);
+
+    char srv_ufrag[64], srv_pwd[128], srv_fp[128];
+    CHECK(parse_answer_field(answer_sdp, "a=ice-ufrag:", srv_ufrag, sizeof(srv_ufrag)) == 0);
+    CHECK(parse_answer_field(answer_sdp, "a=ice-pwd:", srv_pwd, sizeof(srv_pwd)) == 0);
+    CHECK(parse_answer_field(answer_sdp, "a=fingerprint:sha-256 ", srv_fp, sizeof(srv_fp)) == 0);
+
+    peer_udp_ctx_t pctx;
+    tailrtc_srtp_keys_t peer_keys;
+    const uint8_t tx_id[12] = {0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4A, 0x4B, 0x4C};
+    establish_peer_ice_dtls(rtc, &cb_state, peer_dtls, &pctx, peer_sock, server_port,
+                            srv_ufrag, srv_pwd, srv_fp, peer_ufrag,
+                            0x445566778899AABBULL, tx_id, &peer_keys);
+
+    /* Renegotiation must also reject IPv6-only host_ips and strip IPv6 from mixed host_ips. */
+    CHECK(tailrtc_renegotiate_offer(rtc, offer_sdp, v6_only_host_ips, 1, answer_sdp, sizeof(answer_sdp)) == -1);
+    CHECK(tailrtc_renegotiate_offer(rtc, offer_sdp, mixed_host_ips, 3, answer_sdp, sizeof(answer_sdp)) == 0);
+    CHECK(strstr(answer_sdp, "c=IN IP4 127.0.0.1\r\n") != NULL);
+    CHECK(strstr(answer_sdp, "::1") == NULL);
+    CHECK(strstr(answer_sdp, "IN IP6") == NULL);
+
+    tailrtc_srtp_t *peer_srtp = tailrtc_srtp_create(&peer_keys);
+    CHECK(peer_srtp != NULL);
+
+    uint8_t sps[8] = {0x67, 0x64, 0x00, 0x32, 0xAC, 0xD9, 0x40, 0x50};
+    uint8_t pps[4] = {0x68, 0xEB, 0xEC, 0xB2};
+    uint8_t avcc[4 + 64];
+    avcc[0] = 0; avcc[1] = 0; avcc[2] = 0; avcc[3] = 64;
+    avcc[4] = 0x65;
+    memset(avcc + 5, 0xEF, 63);
+    tailrtc_video_frame_t vf = {0};
+    vf.codec = TAILRTC_CODEC_H264;
+    vf.data = avcc;
+    vf.len = sizeof(avcc);
+    vf.is_avcc = 1;
+    vf.rtp_timestamp_90khz = 90000;
+    vf.is_keyframe = 1;
+    vf.sps = sps;
+    vf.sps_len = sizeof(sps);
+    vf.pps = pps;
+    vf.pps_len = sizeof(pps);
+    CHECK(tailrtc_send_video_frame_ex(rtc, &vf) == 2);
+
+    int rtp_received = 0;
+    uint64_t deadline = tailrtc_now_ms() + 2000ULL;
+    while (tailrtc_now_ms() < deadline && rtp_received < 2) {
+        if (test_poll_read(peer_sock, 10)) {
+            uint8_t rx[2048];
+            for (;;) {
+                ssize_t n = tailrtc_recvfrom(peer_sock, rx, sizeof(rx), 0, NULL, NULL);
+                if (n <= 0) break;
+                if (tailrtc_demux_packet(rx, (size_t)n) == TAILRTC_PKT_RTP) {
+                    int rlen = (int)n;
+                    CHECK(tailrtc_srtp_unprotect_rtp(peer_srtp, rx, &rlen) == 0);
+                    CHECK(rlen > 12);
+                    rtp_received++;
+                }
+            }
+        }
+    }
+    CHECK(rtp_received == 2);
+
+    tailrtc_destroy(rtc);
+    tailrtc_srtp_destroy(peer_srtp);
+    tailrtc_dtls_destroy(peer_dtls);
+    tailrtc_sock_close(peer_sock);
+}
+#endif
 
 static void run_tailscale_only_rejection_scenario(void)
 {
@@ -1085,8 +1245,12 @@ static void run_tailscale_only_rejection_scenario(void)
 
     uint16_t peer4_port = 0;
     tailrtc_sock_t peer4_sock = make_loopback_udp_sock(&peer4_port);
+#if !defined(TAILRTC_IPV4_ONLY) || !(TAILRTC_IPV4_ONLY)
     uint16_t peer6_port = 0;
     tailrtc_sock_t peer6_sock = make_loopback_udp6_sock(&peer6_port);
+#else
+    uint16_t peer6_port = 55554u;
+#endif
 
     tailrtc_dtls_t *peer_dtls = tailrtc_dtls_create();
     CHECK(peer_dtls != NULL);
@@ -1107,6 +1271,9 @@ static void run_tailscale_only_rejection_scenario(void)
         "a=candidate:2 1 udp 2122259967 ::1 %u typ host generation 0\r\n"
         "a=candidate:3 1 udp 2122259711 192.168.1.50 55555 typ host generation 0\r\n"
         "a=candidate:4 1 udp 2122259455 fd00::1 55556 typ host generation 0\r\n"
+#if defined(TAILRTC_IPV4_ONLY) && (TAILRTC_IPV4_ONLY)
+        "a=candidate:5 1 udp 2122259199 fd7a:115c:a1e0::2 55557 typ host generation 0\r\n"
+#endif
         "a=ice-ufrag:%s\r\n"
         "a=ice-pwd:%s\r\n"
         "a=fingerprint:sha-256 %s\r\n"
@@ -1122,6 +1289,10 @@ static void run_tailscale_only_rejection_scenario(void)
     const char *host_ips[] = {"100.64.0.1", "fd7a:115c:a1e0::1"};
     char answer_sdp[4096];
     CHECK(tailrtc_handle_offer(rtc, offer_sdp, host_ips, 2, answer_sdp, sizeof(answer_sdp)) == 0);
+#if defined(TAILRTC_IPV4_ONLY) && (TAILRTC_IPV4_ONLY)
+    CHECK(rtc->remote_candidate_count == 0);
+    CHECK(strstr(answer_sdp, "fd7a:115c:a1e0::1") == NULL);
+#endif
 
     char srv_ufrag[64], srv_pwd[128];
     CHECK(parse_answer_field(answer_sdp, "a=ice-ufrag:", srv_ufrag, sizeof(srv_ufrag)) == 0);
@@ -1131,15 +1302,15 @@ static void run_tailscale_only_rejection_scenario(void)
     test_usleep(120000);
     uint8_t rx[2048];
     CHECK(tailrtc_recvfrom(peer4_sock, rx, sizeof(rx), 0, NULL, NULL) < 0);
+#if !defined(TAILRTC_IPV4_ONLY) || !(TAILRTC_IPV4_ONLY)
     CHECK(tailrtc_recvfrom(peer6_sock, rx, sizeof(rx), 0, NULL, NULL) < 0);
+#endif
 
-    /* Send valid authenticated STUN Binding Requests from 127.0.0.1 and ::1 -> MUST be dropped */
+    /* Send valid authenticated STUN Binding Requests from 127.0.0.1 (and ::1 in dual-stack) -> MUST be dropped */
     const uint8_t tx4[12] = {1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23};
-    const uint8_t tx6[12] = {2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24};
-    uint8_t req4[256], req6[256];
+    uint8_t req4[256];
     int len4 = tailrtc_stun_build_binding_request(srv_ufrag, peer_ufrag, srv_pwd, 1ULL, tx4, req4, sizeof(req4));
-    int len6 = tailrtc_stun_build_binding_request(srv_ufrag, peer_ufrag, srv_pwd, 2ULL, tx6, req6, sizeof(req6));
-    CHECK(len4 > 20 && len6 > 20);
+    CHECK(len4 > 20);
 
     struct sockaddr_in srv4;
     memset(&srv4, 0, sizeof(srv4));
@@ -1148,16 +1319,24 @@ static void run_tailscale_only_rejection_scenario(void)
     srv4.sin_port = htons(server_port);
     CHECK(tailrtc_sendto(peer4_sock, req4, (size_t)len4, 0, (const struct sockaddr *)&srv4, sizeof(srv4)) == len4);
 
+#if !defined(TAILRTC_IPV4_ONLY) || !(TAILRTC_IPV4_ONLY)
+    const uint8_t tx6[12] = {2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24};
+    uint8_t req6[256];
+    int len6 = tailrtc_stun_build_binding_request(srv_ufrag, peer_ufrag, srv_pwd, 2ULL, tx6, req6, sizeof(req6));
+    CHECK(len6 > 20);
     struct sockaddr_in6 srv6;
     memset(&srv6, 0, sizeof(srv6));
     srv6.sin6_family = AF_INET6;
     srv6.sin6_addr = in6addr_loopback;
     srv6.sin6_port = htons(server_port);
     CHECK(tailrtc_sendto(peer6_sock, req6, (size_t)len6, 0, (const struct sockaddr *)&srv6, sizeof(srv6)) == len6);
+#endif
 
     test_usleep(120000);
     CHECK(tailrtc_recvfrom(peer4_sock, rx, sizeof(rx), 0, NULL, NULL) < 0);
+#if !defined(TAILRTC_IPV4_ONLY) || !(TAILRTC_IPV4_ONLY)
     CHECK(tailrtc_recvfrom(peer6_sock, rx, sizeof(rx), 0, NULL, NULL) < 0);
+#endif
 
     tailrtc_stats_t st;
     tailrtc_get_stats(rtc, &st);
@@ -1169,7 +1348,9 @@ static void run_tailscale_only_rejection_scenario(void)
     tailrtc_destroy(rtc);
     tailrtc_dtls_destroy(peer_dtls);
     tailrtc_sock_close(peer4_sock);
+#if !defined(TAILRTC_IPV4_ONLY) || !(TAILRTC_IPV4_ONLY)
     tailrtc_sock_close(peer6_sock);
+#endif
 }
 
 int main(void)
@@ -1189,8 +1370,13 @@ int main(void)
     /* Scenario 3: Live loopback audio renegotiation (enable/disable), SRTP audio, and SCTP-over-DTLS DataChannel */
     run_m3_audio_renegotiation_and_dc_scenario();
 
+#if !defined(TAILRTC_IPV4_ONLY) || !(TAILRTC_IPV4_ONLY)
     /* Scenario 4: Dual-stack IPv6 [::1] loopback session (ICE/STUN + DTLS + SRTP video) */
     run_ipv6_loopback_session_scenario();
+#else
+    /* Scenario 4 (IPv4-only): AF_INET-only socket & IPv6 candidate/host_ip rejection */
+    run_ipv4_only_enforcement_scenario();
+#endif
 
     /* Scenario 5: Tailscale-only enforcement rejects non-Tailscale candidates & packets */
     run_tailscale_only_rejection_scenario();

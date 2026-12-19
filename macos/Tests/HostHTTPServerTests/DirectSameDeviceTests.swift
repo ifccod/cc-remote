@@ -184,6 +184,23 @@ final class DirectSameDeviceTests: XCTestCase {
         let localPort = try XCTUnwrap(boundPort)
         try await srv.configureDirect(DirectNetworkConfig(enabled: true, port: directPort, token: token))
 
+        // 仅绑定 0.0.0.0 仍可能得到双栈监听器；在有 IPv6 回环的主机上验证实际连接。
+        let v6 = socket(AF_INET6, SOCK_STREAM, 0)
+        if v6 >= 0 {
+            defer { Darwin.close(v6) }
+            var addr = sockaddr_in6()
+            addr.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
+            addr.sin6_family = sa_family_t(AF_INET6)
+            addr.sin6_port = directPort.bigEndian
+            addr.sin6_addr = in6addr_loopback
+            let result = withUnsafePointer(to: &addr) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    Darwin.connect(v6, $0, socklen_t(MemoryLayout<sockaddr_in6>.size))
+                }
+            }
+            XCTAssertNotEqual(result, 0, "IPv4 直连端口不应接受 IPv6")
+        }
+
         // Exercise directPort over loopback TCP with both direct and forwarded Host/Origin authorities.
         for forwardedHost in ["127.0.0.1:\(directPort)", "127.0.0.1:19999"] {
             let unauth = try request("/api/status", hostHeader: forwardedHost, on: directPort)

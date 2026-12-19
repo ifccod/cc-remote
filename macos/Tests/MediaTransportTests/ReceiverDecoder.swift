@@ -1,237 +1,115 @@
-import CoreMedia
-import CoreVideo
 import Foundation
 import VideoToolbox
 import WebRTC
+#if SWIFT_PACKAGE
+@testable import TailRemote
+#endif
 
-// 原生控制端和媒体互通测试共用相同的解码路径。
-final class VideoToolboxHEVCDecoder: NSObject, RTCVideoDecoder {
+// 工厂可跨会话共享，参数集、参考帧、回调和后备解码器只属于当前解码实例。
+private final class ReceiverVideoDecoder: NSObject, RTCVideoDecoder {
+    private let decoder: NativeVideoDecoder
+    private let name: String
+    private let makeFallback: (() -> RTCVideoDecoder?)?
+    private var fallback: RTCVideoDecoder?
     private var callback: RTCVideoDecoderCallback?
-    private var formatDescription: CMVideoFormatDescription?
-    private var session: VTDecompressionSession?
-    private var vps: Data?
-    private var sps: Data?
-    private var pps: Data?
+    private var cores: Int32 = 1
+
+    init(_ codec: NativeVideoDecoder.Codec, makeFallback: (() -> RTCVideoDecoder?)? = nil) {
+        decoder = NativeVideoDecoder(codec: codec)
+        name = codec == .h264 ? "VideoToolbox H264 Decoder" : "VideoToolbox HEVC Decoder"
+        self.makeFallback = makeFallback
+    }
 
     func setCallback(_ callback: @escaping RTCVideoDecoderCallback) {
         self.callback = callback
+        fallback?.setCallback(callback)
     }
-
     func startDecode(withNumberOfCores numberOfCores: Int32) -> Int {
-        0
+        reset()
+        cores = numberOfCores
+        return 0
     }
-
+    func implementationName() -> String { fallback?.implementationName() ?? name }
+    private func reset() {
+        decoder.reset()
+        _ = fallback?.release()
+        fallback = nil
+    }
     func release() -> Int {
-        if let session {
-            VTDecompressionSessionWaitForAsynchronousFrames(session)
-            VTDecompressionSessionInvalidate(session)
-        }
-        session = nil
-        formatDescription = nil
-        vps = nil
-        sps = nil
-        pps = nil
+        reset()
+        callback = nil
         return 0
     }
 
-    func implementationName() -> String {
-        "VideoToolbox HEVC Decoder"
-    }
-
-    func decode(_ encodedImage: RTCEncodedImage, missingFrames: Bool, codecSpecificInfo info: RTCCodecSpecificInfo?, renderTimeMs: Int64) -> Int {
-        let nalUnits = Self.splitAnnexB(encodedImage.buffer)
-        guard !nalUnits.isEmpty else { return 0 }
-
-        var paramSetsChanged = false
-        var vclUnits: [Data] = []
-        for nal in nalUnits {
-            guard !nal.isEmpty else { continue }
-            let nalType = (nal[0] >> 1) & 0x3F
-            switch nalType {
-            case 32: // VPS
-                if vps != nal { vps = nal; paramSetsChanged = true }
-            case 33: // SPS
-                if sps != nal { sps = nal; paramSetsChanged = true }
-            case 34: // PPS
-                if pps != nal { pps = nal; paramSetsChanged = true }
-            case 39, 40: // SEI
-                continue
-            default:
-                vclUnits.append(nal)
-            }
+    func decode(_ image: RTCEncodedImage, missingFrames: Bool, codecSpecificInfo info: RTCCodecSpecificInfo?, renderTimeMs: Int64) -> Int {
+        guard let callback else { return -1 }
+        func decodeFallback(_ fallback: RTCVideoDecoder, lost: Bool) -> Int {
+            // 默认 H264 解码器可能静默丢弃三字节前缀。保留原始输入给上层。
+            guard let bytes = try? NativeVideoDecoder.fourByteAnnexB(image.buffer) else { return -1 }
+            let frame = RTCEncodedImage()
+            frame.buffer = bytes
+            frame.timeStamp = image.timeStamp
+            frame.frameType = image.frameType
+            frame.rotation = image.rotation
+            frame.encodedWidth = image.encodedWidth
+            frame.encodedHeight = image.encodedHeight
+            frame.captureTimeMs = image.captureTimeMs
+            frame.ntpTimeMs = image.ntpTimeMs
+            return fallback.decode(frame, missingFrames: lost, codecSpecificInfo: info, renderTimeMs: renderTimeMs)
         }
-
-        if paramSetsChanged || session == nil {
-            guard let vps, let sps, let pps else { return 0 }
-            if !configureSession(vps: vps, sps: sps, pps: pps) {
+        if let fallback { return decodeFallback(fallback, lost: missingFrames) }
+        do {
+            guard let buffer = try decoder.decode(image.buffer, timestamp90k: image.timeStamp, missingFrames: missingFrames) else {
+                return decoder.needsKeyFrame ? -1 : 0
+            }
+            let frame = RTCVideoFrame(buffer: RTCCVPixelBuffer(pixelBuffer: buffer), rotation: image.rotation,
+                                      timeStampNs: Int64(image.timeStamp) * 1_000_000 / 90)
+            frame.timeStamp = Int32(bitPattern: image.timeStamp)
+            #if DECODER_PROBE
+            if makeFallback != nil { ReceiverVideoDecoderFactory.recordNativeH264() }
+            #endif
+            callback(frame)
+            return 0
+        } catch NativeVideoDecoder.DecodeError.videoToolbox(let status) {
+            // 丢包和坏帧仅请求关键帧。系统解码器不可用时才切换，后备从关键帧开始。
+            guard image.frameType == .videoFrameKey,
+                  [kVTCouldNotFindVideoDecoderErr, kVTVideoDecoderNotAvailableNowErr,
+                   kVTVideoDecoderMalfunctionErr, kVTVideoDecoderUnsupportedDataFormatErr].contains(status),
+                  let replacement = makeFallback?() else { return -1 }
+            guard replacement.startDecode(withNumberOfCores: cores) == 0 else {
+                _ = replacement.release()
                 return -1
             }
-        }
-
-        guard let session, let formatDescription, !vclUnits.isEmpty else { return 0 }
-
-        var hvcc = Data()
-        for nal in vclUnits {
-            var lenBE = UInt32(nal.count).bigEndian
-            withUnsafeBytes(of: &lenBE) { hvcc.append(contentsOf: $0) }
-            hvcc.append(nal)
-        }
-
-        var blockBuffer: CMBlockBuffer?
-        let totalLen = hvcc.count
-        guard CMBlockBufferCreateWithMemoryBlock(
-            allocator: kCFAllocatorDefault,
-            memoryBlock: nil,
-            blockLength: totalLen,
-            blockAllocator: kCFAllocatorDefault,
-            customBlockSource: nil,
-            offsetToData: 0,
-            dataLength: totalLen,
-            flags: 0,
-            blockBufferOut: &blockBuffer
-        ) == kCMBlockBufferNoErr, let blockBuffer else { return -1 }
-
-        let copyStatus = hvcc.withUnsafeBytes { raw in
-            CMBlockBufferReplaceDataBytes(with: raw.baseAddress!, blockBuffer: blockBuffer, offsetIntoDestination: 0, dataLength: totalLen)
-        }
-        guard copyStatus == kCMBlockBufferNoErr else { return -1 }
-
-        var sampleBuffer: CMSampleBuffer?
-        var sampleSize = totalLen
-        var timing = CMSampleTimingInfo(
-            duration: .invalid,
-            presentationTimeStamp: CMTime(value: Int64(encodedImage.timeStamp), timescale: 90_000),
-            decodeTimeStamp: .invalid
-        )
-        guard CMSampleBufferCreateReady(
-            allocator: kCFAllocatorDefault,
-            dataBuffer: blockBuffer,
-            formatDescription: formatDescription,
-            sampleCount: 1,
-            sampleTimingEntryCount: 1,
-            sampleTimingArray: &timing,
-            sampleSizeEntryCount: 1,
-            sampleSizeArray: &sampleSize,
-            sampleBufferOut: &sampleBuffer
-        ) == noErr, let sampleBuffer else { return -1 }
-
-        let rtpTimestamp = Int32(bitPattern: encodedImage.timeStamp)
-        let timestampNs = Int64(encodedImage.timeStamp) * 1_000_000 / 90
-        let cb = callback
-        var flagsOut = VTDecodeInfoFlags()
-        let status = VTDecompressionSessionDecodeFrame(
-            session,
-            sampleBuffer: sampleBuffer,
-            flags: [],
-            infoFlagsOut: &flagsOut
-        ) { status, _, imageBuffer, _, _ in
-            guard status == noErr, let imageBuffer, let cb else {
-                if status != noErr {
-                    NSLog("VideoToolboxHEVCDecoder callback error: %d", status)
-                }
-                return
-            }
-            let frame = RTCVideoFrame(
-                buffer: RTCCVPixelBuffer(pixelBuffer: imageBuffer),
-                rotation: ._0,
-                timeStampNs: timestampNs
-            )
-            frame.timeStamp = rtpTimestamp
-            cb(frame)
-        }
-        if status != noErr {
-            NSLog("VideoToolboxHEVCDecoder decode error: %d", status)
-        }
-        return status == noErr ? 0 : -1
-    }
-
-    private func configureSession(vps: Data, sps: Data, pps: Data) -> Bool {
-        if let old = session {
-            VTDecompressionSessionInvalidate(old)
-            session = nil
-        }
-        var formatDesc: CMVideoFormatDescription?
-        let status: OSStatus = vps.withUnsafeBytes { vPtr in
-            sps.withUnsafeBytes { sPtr in
-                pps.withUnsafeBytes { pPtr in
-                    let pointers: [UnsafePointer<UInt8>] = [
-                        vPtr.baseAddress!.assumingMemoryBound(to: UInt8.self),
-                        sPtr.baseAddress!.assumingMemoryBound(to: UInt8.self),
-                        pPtr.baseAddress!.assumingMemoryBound(to: UInt8.self)
-                    ]
-                    let sizes: [Int] = [vps.count, sps.count, pps.count]
-                    return CMVideoFormatDescriptionCreateFromHEVCParameterSets(
-                        allocator: kCFAllocatorDefault,
-                        parameterSetCount: 3,
-                        parameterSetPointers: pointers,
-                        parameterSetSizes: sizes,
-                        nalUnitHeaderLength: 4,
-                        extensions: nil,
-                        formatDescriptionOut: &formatDesc
-                    )
-                }
-            }
-        }
-        guard status == noErr, let formatDesc else { return false }
-        let destAttrs: [CFString: Any] = [
-            kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
-        ]
-        var newSession: VTDecompressionSession?
-        let createStatus = VTDecompressionSessionCreate(
-            allocator: kCFAllocatorDefault,
-            formatDescription: formatDesc,
-            decoderSpecification: nil,
-            imageBufferAttributes: destAttrs as CFDictionary,
-            outputCallback: nil,
-            decompressionSessionOut: &newSession
-        )
-        guard createStatus == noErr, let newSession else { return false }
-        _ = VTSessionSetProperty(newSession, key: kVTDecompressionPropertyKey_RealTime, value: kCFBooleanTrue)
-        self.formatDescription = formatDesc
-        self.session = newSession
-        return true
-    }
-
-    private static func splitAnnexB(_ data: Data) -> [Data] {
-        let bytes = [UInt8](data)
-        let n = bytes.count
-        var starts: [(offset: Int, prefixLen: Int)] = []
-        var i = 0
-        while i + 2 < n {
-            if bytes[i] == 0 && bytes[i + 1] == 0 {
-                if bytes[i + 2] == 1 {
-                    starts.append((i, 3))
-                    i += 3
-                    continue
-                } else if i + 3 < n && bytes[i + 2] == 0 && bytes[i + 3] == 1 {
-                    starts.append((i, 4))
-                    i += 4
-                    continue
-                }
-            }
-            i += 1
-        }
-        guard !starts.isEmpty else { return [] }
-        var units: [Data] = []
-        for idx in 0..<starts.count {
-            let start = starts[idx].offset + starts[idx].prefixLen
-            let end = idx + 1 < starts.count ? starts[idx + 1].offset : n
-            if end > start {
-                units.append(Data(bytes[start..<end]))
-            }
-        }
-        return units
+            replacement.setCallback(callback)
+            decoder.reset()
+            fallback = replacement
+            return decodeFallback(replacement, lost: false)
+        } catch { return -1 }
     }
 }
 
 final class ReceiverVideoDecoderFactory: NSObject, RTCVideoDecoderFactory {
+    #if DECODER_PROBE
+    // 仅测试进程计数，区分成功解码和协商后回退。
+    private static let lock = NSLock()
+    private static var count = 0
+    fileprivate static func recordNativeH264() { lock.withLock { count += 1 } }
+    static var nativeH264Frames: Int { lock.withLock { count } }
+    #endif
     private let base = RTCDefaultVideoDecoderFactory()
+    private let nativeH264: Bool
+
+    init(nativeH264: Bool = false) {
+        self.nativeH264 = nativeH264
+    }
 
     func createDecoder(_ info: RTCVideoCodecInfo) -> RTCVideoDecoder? {
-        if info.name.uppercased() == "H265" {
-            return VideoToolboxHEVCDecoder()
+        switch info.name.uppercased() {
+        case "H265": return ReceiverVideoDecoder(.h265)
+        case "H264" where nativeH264:
+            return ReceiverVideoDecoder(.h264) { [base] in base.createDecoder(info) }
+        default: return base.createDecoder(info)
         }
-        return base.createDecoder(info)
     }
 
     func supportedCodecs() -> [RTCVideoCodecInfo] {

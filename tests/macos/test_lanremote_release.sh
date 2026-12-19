@@ -17,7 +17,7 @@ case "$*" in
     '--no-optional-locks status --porcelain --untracked-files=normal') if [[ $scenario == dirty ]]; then printf ' M file\n'; fi ;;
     'rev-parse --verify HEAD') printf '%s\n' "$commit" ;;
     'rev-parse --verify refs/remotes/origin/main') if [[ $scenario == behind ]]; then printf 'old\n'; else printf '%s\n' "$commit"; fi ;;
-    'remote get-url origin') printf 'https://github.com/ifccod/tailremote.git\n' ;;
+    'remote get-url origin') printf 'https://github.com/ifccod/cc-remote.git\n' ;;
     'ls-remote --refs origin refs/heads/main refs/tags/lanremote-v9.8.7')
         printf '%s\trefs/heads/main\n' "$commit"
         if [[ $scenario == tagged ]]; then printf 'other\trefs/tags/lanremote-v9.8.7\n'; fi ;;
@@ -27,7 +27,7 @@ SH
 cat > bin/gh <<'SH'
 #!/bin/bash
 set -eu
-[[ $1 == release && $3 == lanremote-v9.8.7 && $5 == github.com/ifccod/tailremote ]]
+[[ $1 == release && $3 == lanremote-v9.8.7 && $5 == github.com/ifccod/cc-remote ]]
 printf '%s\n' "$2" >> "$HOME/calls"
 case "$2" in
     create)
@@ -82,7 +82,8 @@ m = json.loads(p('latest.json').read_text())
 assert m['version'] == '9.8.7' and m['notes'] == p('../../notes file.md').read_text().strip()
 for key, stem, app in [('macos-arm64', 'CCRemote', 'CC远程'), ('viewer-macos-arm64', 'LanRemote-Viewer', 'LanRemote Viewer')]:
     name = f'{stem}-9.8.7-arm64.zip'
-    assert m['platforms'][key] == dict(url='https://github.com/ifccod/tailremote/releases/download/lanremote-v9.8.7/' + name,
+    assert m['platforms'][key] == dict(url='https://github.com/ifccod/cc-remote/releases/download/lanremote-v9.8.7/' + name,
+                                       urls=['https://github.com/ifccod/tailremote/releases/download/lanremote-v9.8.7/' + name],
                                        sha256=hashlib.sha256(p(name).read_bytes()).hexdigest())
     with zipfile.ZipFile(name) as z:
         assert {f.split('/')[0] for f in z.namelist()} == {app + '.app'}

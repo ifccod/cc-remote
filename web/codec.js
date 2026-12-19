@@ -1,3 +1,15 @@
+// 浏览器仍负责本地网络接口；在交换媒体描述前移除 IPv6 地址及相关候选。
+export function ipv4SDP(sdp) {
+  return sdp.split(/\r?\n/).filter(line => {
+    if (/^a=remote-candidates:/i.test(line)) return false;
+    if (!/^a=candidate:/i.test(line)) return true;
+    const fields = line.split(/\s+/);
+    return fields.length >= 8 && /^\d{1,3}(?:\.\d{1,3}){3}$/.test(fields[4]) &&
+      !fields.slice(1).some(field => field.includes(':'));
+  }).map(line => /^(?:o=|c=|a=rtcp:)/i.test(line)
+    ? line.replace(/IN\s+IP6\s+\S+/i, 'IN IP4 0.0.0.0') : line).join('\r\n');
+}
+
 // H.264 level limits, in macroblocks per frame and macroblocks per second.
 const levels = [
   [0x1f, 3600, 108000], [0x20, 5120, 216000], [0x28, 8192, 245760],

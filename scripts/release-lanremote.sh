@@ -19,7 +19,7 @@ done
 [[ "$notes" == /* ]] || notes="$PWD/$notes"
 cd "$(dirname "$0")/.."
 
-repo=ifccod/tailremote
+repo=ifccod/cc-remote
 host=macos/.build/LanRemote.app
 viewer='viewer-macos/.build/LanRemote Viewer.app'
 pinfile="$HOME/Library/Application Support/LanRemote/signing-identity"
@@ -74,7 +74,10 @@ if not notes:
 platforms = {}
 for key, line in zip(('macos-arm64', 'viewer-macos-arm64'), Path('SHA256SUMS').read_text().splitlines()):
     digest, name = line.split()
-    platforms[key] = {'url': f'{base}/{name}', 'sha256': digest}
+    url = f'{base}/{name}'
+    # 2.4.0 会优先读取 urls 并严格匹配改名前的地址，GitHub 将其重定向到新仓库。
+    legacy = url.replace('/ifccod/cc-remote/', '/ifccod/tailremote/')
+    platforms[key] = {'url': url, 'urls': [legacy], 'sha256': digest}
 manifest = {'version': version, 'notes': notes, 'platforms': platforms}
 Path('latest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
 PY

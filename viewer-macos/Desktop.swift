@@ -5,7 +5,23 @@ final class Desktop: NSView {
     let input = RemoteInput()
     var captureChanged: ((String) -> Void)?
     var toolbar: NSView?
-    var systemKeys = false
+    var systemKeys = false {
+        didSet {
+            guard oldValue != systemKeys, controlling else { return }
+            releaseControl()
+            enter()
+        }
+    }
+    var forwardGestures = true {
+        didSet { if !forwardGestures { input.cancelGestures() } }
+    }
+    var autoCapture = true {
+        didSet {
+            guard oldValue != autoCapture, active else { return }
+            releaseControl()
+            enter()
+        }
+    }
     var fill = false { didSet { needsLayout = true } }
     private let video = AVSampleBufferDisplayLayer()
     private var size = CGSize.zero
@@ -74,13 +90,20 @@ final class Desktop: NSView {
     }
 
     func start() {
+        guard !active else { return }
         active = true
         window?.makeFirstResponder(self)
-        monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyUp, .keyDown, .flagsChanged]) { [weak self] event in
-            guard let self, event.window === self.window, self.tap == nil else { return event }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyUp, .keyDown, .flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
+            guard let self, event.window === self.window else { return event }
+            if [.leftMouseDown, .rightMouseDown, .otherMouseDown].contains(event.type) {
+                // 浮条子控件会直接接收点击，先松开远端按键。
+                if self.controlling && !self.inside { self.releaseControl() }
+                return event
+            }
+            guard self.tap == nil else { return event }
             return self.handleKey(event) ? nil : event
         }
-        enter()
+        if requiresClick { releaseControl() } else { enter() }
     }
 
     func stop(keepPause: Bool = false) {
@@ -95,15 +118,29 @@ final class Desktop: NSView {
         needsLayout = true
     }
 
+    private var focused: Bool {
+        guard active, let window else { return false }
+        return window.isKeyWindow && window.attachedSheet == nil && NSApp.isActive && !isHiddenOrHasHiddenAncestor
+    }
+
+    func performRemoteAction(_ action: RemoteAction) {
+        guard focused else { return }
+        releaseControl()
+        input.perform(action)
+    }
+
     private var inside: Bool {
-        guard active, let window, window.isKeyWindow, NSApp.isActive, !isHidden else { return false }
+        guard focused, let window else { return false }
         let p = convert(window.mouseLocationOutsideOfEventStream, from: nil)
         if let toolbar, !toolbar.isHidden, toolbar.frame.contains(p) { return false }
         return bounds.contains(p) && video.frame.contains(p)
     }
 
-    private func enter() {
-        guard !paused, !controlling, inside else { return }
+    var requiresClick: Bool { !controlling && (paused || !autoCapture) }
+
+    private func enter(clicked: Bool = false) {
+        guard !controlling, clicked || !requiresClick, inside else { return }
+        paused = false
         controlling = true
         if systemKeys && AXIsProcessTrusted() { installTap() }
         captureChanged?(tap != nil ? "远程控制 · 系统快捷键" : "远程控制 · 窗口快捷键")
@@ -114,7 +151,7 @@ final class Desktop: NSView {
         controlling = false
         if let tap { CFMachPortInvalidate(tap); self.tap = nil }
         input.release()
-        captureChanged?(paused ? "本机控制 · 点击画面恢复" : "本机控制")
+        captureChanged?(paused ? "本机控制 · 点击画面恢复" : active && !autoCapture ? "本机控制 · 点击画面接管" : "本机控制")
     }
 
     private func handleKey(_ event: NSEvent) -> Bool {
@@ -151,7 +188,7 @@ final class Desktop: NSView {
 
     // 间接触点的位置属于触控板，远端缩放中心取画面中的鼠标位置。
     private var gesturePoint: CGPoint? {
-        guard let window else { return nil }
+        guard forwardGestures, let window else { return nil }
         return normalizedPoint(window.mouseLocationOutsideOfEventStream)
     }
 
@@ -173,7 +210,10 @@ final class Desktop: NSView {
     override func rightMouseDragged(with event: NSEvent) { mouseMoved(with: event) }
     override func otherMouseDragged(with event: NSEvent) { mouseMoved(with: event) }
     private func click(_ event: NSEvent, down: Bool) {
-        if down && paused && inside { paused = false; enter(); return }
+        if down && requiresClick {
+            if event.buttonNumber == 0 { enter(clicked: true) }
+            return
+        }
         guard (0...4).contains(event.buttonNumber), let p = point(event) else { return }
         let button = [UInt8(0), 2, 1, 3, 4][event.buttonNumber]
         input.pointer(p, mods: RemoteInput.modifiers(event.modifierFlags), button: button, down: down)
@@ -187,6 +227,10 @@ final class Desktop: NSView {
     override func magnify(with event: NSEvent) {
         guard let p = gesturePoint else { return }
         input.magnify(at: p, amount: event.magnification, phase: event.phase)
+    }
+    override func smartMagnify(with event: NSEvent) {
+        guard let p = gesturePoint else { return }
+        input.smartZoom(at: p)
     }
     override func endGesture(with event: NSEvent) { input.endMagnify() }
 

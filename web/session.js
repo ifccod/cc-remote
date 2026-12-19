@@ -1,4 +1,4 @@
-import { codecName, createHevcFallbackTracker, createJitterBufferController, hasMain10HEVC, isHevcDecodeFailure, setViewerOffer, sortVideoCodecs, supportsEfficientHEVC } from './codec.js';
+import { codecName, createHevcFallbackTracker, createJitterBufferController, hasMain10HEVC, isHevcDecodeFailure, ipv4SDP, setViewerOffer, sortVideoCodecs, supportsEfficientHEVC } from './codec.js';
 export { codecName, createHevcFallbackTracker, isHevcDecodeFailure };
 import { api, getClientId } from './api.js';
 import { resolveOfferMaxSize } from './display-mode.js';
@@ -594,7 +594,7 @@ export function initSession({
       // The browser connects to the private UDP candidate in the host answer.
       if (generation !== version) return;
       const request = {
-        sdp: pc.localDescription.sdp,
+        sdp: ipv4SDP(pc.localDescription.sdp),
         displayID: display.id,
         fps: prefs.fps,
         audio: prefs.audio,
@@ -621,7 +621,7 @@ export function initSession({
         retire(session);
         return;
       }
-      await pc.setRemoteDescription({ type: 'answer', sdp: answer.sdp });
+      await pc.setRemoteDescription({ type: 'answer', sdp: ipv4SDP(answer.sdp) });
       if (generation !== version) return;
       $('sound').disabled = false;
       ensureVideoPlaying();

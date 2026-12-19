@@ -6,6 +6,24 @@ private extension Data {
     }
 }
 
+enum RemoteAction: String, CaseIterable {
+    case previousSpace = "上一个桌面"
+    case nextSpace = "下一个桌面"
+    case missionControl = "调度中心"
+    case appWindows = "应用窗口"
+    case showDesktop = "显示桌面"
+
+    var keyCode: UInt16 {
+        switch self {
+        case .previousSpace: return 123
+        case .nextSpace: return 124
+        case .missionControl: return 126
+        case .appWindows: return 125
+        case .showDesktop: return 103 // F11，使用远端 macOS 的默认快捷键。
+        }
+    }
+}
+
 final class RemoteInput {
     var send: (Data, Bool) -> Void = { _, _ in }
     private var keys = Set<UInt16>()
@@ -16,6 +34,7 @@ final class RemoteInput {
     private var swipeStart = [AnyHashable: CGPoint]()
     private var swiped = false
     private var lastSwipe = -TimeInterval.infinity
+    private var lastSmartZoom: CGPoint?
 
     static func modifiers(_ flags: NSEvent.ModifierFlags) -> UInt8 {
         var bits: UInt8 = 0
@@ -78,6 +97,7 @@ final class RemoteInput {
     }
 
     func magnify(at point: CGPoint, amount: CGFloat, phase: NSEvent.Phase) {
+        lastSmartZoom = nil
         if phase.contains(.cancelled) { endMagnify(); return }
         guard point.x.isFinite, point.y.isFinite, amount.isFinite else { endMagnify(); return }
         if phase.contains(.began) || (phase.isEmpty && pinch == nil) {
@@ -95,57 +115,94 @@ final class RemoteInput {
         sendMagnify("end", at: point)
     }
 
-    // 有些触控板只交付间接触点。要求每根手指沿同一主轴移动，排除捏合和两指滚动。
+    // AppKit 双指轻点两下。通过已有缩放协议模拟放大与还原，兼容旧 Mac 主机。
+    func smartZoom(at point: CGPoint) {
+        guard pinch == nil, buttons.isEmpty, point.x.isFinite, point.y.isFinite else { return }
+        let restore = lastSmartZoom.map { hypot($0.x - point.x, $0.y - point.y) < 0.04 } ?? false
+        sendMagnify("begin", at: point)
+        sendMagnify("change", at: point, amount: restore ? -0.5 : 1)
+        sendMagnify("end", at: point)
+        lastSmartZoom = restore ? nil : point
+    }
+
     func beginTouches(_ points: [AnyHashable: CGPoint]) {
+        guard !swiped else { return }
         swipeStart = points
     }
 
     func moveTouches(_ points: [AnyHashable: CGPoint], at time: TimeInterval) {
-        guard !swiped, (3...4).contains(points.count), points.count == swipeStart.count else { return }
-        var arrow: UInt16?
+        guard !swiped, (3...4).contains(points.count), points.keys.allSatisfy({ swipeStart[$0] != nil }),
+              points.count == swipeStart.count else { return }
+        // 四指从中心向外张开。要求每指都远离中心，避免把普通平移或旋转判为显示桌面。
+        if points.count == 4 {
+            let center = swipeStart.values.reduce(CGPoint.zero) { CGPoint(x: $0.x + $1.x / 4, y: $0.y + $1.y / 4) }
+            if points.allSatisfy({ id, p in
+                guard let start = swipeStart[id] else { return false }
+                let x = start.x - center.x, y = start.y - center.y
+                let r = hypot(x, y)
+                return r > 0.02 && (p.x - start.x) * x + (p.y - start.y) * y > 0.075 * r
+            }) {
+                sendGesture(.showDesktop, at: time)
+                return
+            }
+        }
+        var action: RemoteAction?
         for (id, point) in points {
             guard let start = swipeStart[id] else { return }
             let dx = point.x - start.x, dy = point.y - start.y
-            guard max(abs(dx), abs(dy)) >= 0.06, let direction = Self.arrow(dx, dy),
-                  arrow == nil || arrow == direction else { return }
-            arrow = direction
+            guard max(abs(dx), abs(dy)) >= 0.06, let direction = Self.direction(dx, dy),
+                  action == nil || action == direction else { return }
+            action = direction
         }
-        if let arrow { sendSwipe(arrow, at: time) }
+        if let action { sendGesture(action, at: time) }
     }
 
     func endTouches(at time: TimeInterval? = nil) {
-        // 长轻扫抬手后，AppKit 仍可能补发同一次 swipe。
         if swiped, let time { lastSwipe = time }
         swipeStart.removeAll()
         swiped = false
     }
 
-    private static func arrow(_ dx: CGFloat, _ dy: CGFloat) -> UInt16? {
-        if abs(dx) > abs(dy) * 1.5 { return dx < 0 ? 123 : 124 }
-        if abs(dy) > abs(dx) * 1.5 { return dy < 0 ? 125 : 126 }
+    private static func direction(_ dx: CGFloat, _ dy: CGFloat) -> RemoteAction? {
+        // 手指向左推走当前桌面，露出右侧的下一个桌面。
+        if abs(dx) > abs(dy) * 1.5 { return dx < 0 ? .nextSpace : .previousSpace }
+        if abs(dy) > abs(dx) * 1.5 { return dy < 0 ? .appWindows : .missionControl }
         return nil
     }
 
     func swipe(deltaX: CGFloat, deltaY: CGFloat, at time: TimeInterval) {
         // AppKit 的 swipe 向左为正，NSTouch 的横坐标向右为正。
-        guard !swiped, time - lastSwipe > 0.35, let arrow = Self.arrow(-deltaX, deltaY) else { return }
-        sendSwipe(arrow, at: time)
+        guard !swiped, time - lastSwipe > 0.35, let action = Self.direction(-deltaX, deltaY) else { return }
+        sendGesture(action, at: time)
     }
 
-    private func sendSwipe(_ arrow: UInt16, at time: TimeInterval) {
-        guard pinch == nil, !keys.contains(arrow) else { return }
+    private func sendGesture(_ action: RemoteAction, at time: TimeInterval) {
+        guard pinch == nil, buttons.isEmpty, keys.isSubset(of: [59, 62]) else { return }
         swiped = !swipeStart.isEmpty
         lastSwipe = time
+        perform(action)
+    }
+
+    func perform(_ action: RemoteAction) {
+        let code = action.keyCode
         let held = keys.contains(59) || keys.contains(62)
-        if !held { key(59, down: true, mods: 2) }
-        key(arrow, down: true, mods: 2)
-        key(arrow, down: false, mods: 2)
-        if !held { key(59, down: false, mods: 0) }
+        let control = action != .showDesktop
+        guard !keys.contains(code), control || !held else { return }
+        let mods: UInt8 = control ? 2 : 0
+        if control && !held { key(59, down: true, mods: 2) }
+        key(code, down: true, mods: mods)
+        key(code, down: false, mods: mods)
+        if control && !held { key(59, down: false, mods: 0) }
+    }
+
+    func cancelGestures() {
+        endMagnify()
+        endTouches()
+        lastSmartZoom = nil
     }
 
     func release() {
-        endMagnify()
-        endTouches()
+        cancelGestures()
         for code in keys { key(code, down: false, mods: 0) }
         let point = CGPoint(x: CGFloat(x) / 65535, y: CGFloat(y) / 65535)
         for button in buttons { pointer(point, mods: 0, button: button) }

@@ -9,7 +9,7 @@ final class AppUpdater {
     let updatesEnabled: Bool
     static let didChangeNotification = Notification.Name("TailRemoteAppUpdaterDidChange")
 
-    static let manifestURL = URL(string: "https://github.com/ifccod/tailremote/releases/latest/download/latest.json")!
+    static let manifestURL = URL(string: "https://github.com/ifccod/cc-remote/releases/latest/download/latest.json")!
 
     enum State: Equatable {
         case idle
@@ -295,7 +295,7 @@ final class AppUpdater {
               SemVer.isNewer(version, than: installed.version) else {
             return nil
         }
-        let expected = "https://github.com/ifccod/tailremote/releases/download/lanremote-v\(version)/\(InstalledAppBundle.releaseName)-\(version)-arm64.zip"
+        let expected = "https://github.com/ifccod/cc-remote/releases/download/lanremote-v\(version)/\(InstalledAppBundle.releaseName)-\(version)-arm64.zip"
         guard version.range(of: #"^[0-9]+\.[0-9]+\.[0-9]+$"#, options: .regularExpression) != nil,
               asset.resolvedURLs.map(\.absoluteString) == [expected],
               asset.sha256.range(of: "^[a-fA-F0-9]{64}$", options: .regularExpression) != nil else { return nil }

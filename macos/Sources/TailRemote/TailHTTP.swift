@@ -177,6 +177,13 @@ actor TailHTTPServer {
     func run(handler: @escaping Handler) async throws {
         do {
             let parameters = NWParameters.tcp
+            // Network.framework 默认会把 0.0.0.0 当作双栈通配地址。
+            if host == "0.0.0.0" {
+                guard let ip = parameters.defaultProtocolStack.internetProtocol as? NWProtocolIP.Options else {
+                    throw POSIXError(.EAFNOSUPPORT)
+                }
+                ip.version = .v4
+            }
             parameters.requiredLocalEndpoint = .hostPort(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port)!)
             parameters.allowLocalEndpointReuse = reuse
             let listener = try NWListener(using: parameters)

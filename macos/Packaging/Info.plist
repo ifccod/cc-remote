@@ -26,8 +26,12 @@
     <string>13.0</string>
     <key>LSUIElement</key>
     <true/>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_ccremote._tcp</string>
+    </array>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>CC 远程通过局域网或 Tailscale 连接其他设备。</string>
+    <string>CC 远程在局域网发现附近电脑。启用直连后，其他设备也能发现这台 Mac，连接时仍需验证口令。</string>
     <key>NSAudioCaptureUsageDescription</key>
     <string>控制端开启声音时，CC 远程会传输这台 Mac 的系统音频。</string>
 </dict>

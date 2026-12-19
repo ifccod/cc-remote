@@ -2,9 +2,9 @@
 
 <br />
 
-<img src="docs/assets/logo.png" width="88" height="88" alt="TailRemote" />
+<img src="docs/assets/logo.png" width="88" height="88" alt="CC 远程" />
 
-# CC 远程
+# CC 远程 · cc-remote
 
 在局域网或 Tailscale 中，使用浏览器或原生 Mac 客户端远程操作电脑。主机、网页和 Mac 客户端默认使用简体中文。
 
@@ -12,7 +12,7 @@
 
 </div>
 
-**[下载 CC 远程最新版](https://github.com/ifccod/tailremote/releases/latest)** · Apple Silicon，macOS 13 或以上。两台 Mac 都可以安装 `CCRemote-版本号-arm64.zip`。同一个应用可主控也可被控。另提供只控制其他电脑的独立 Viewer。
+**[下载 CC 远程最新版](https://github.com/ifccod/cc-remote/releases/latest)** · Apple Silicon，macOS 13 或以上。两台 Mac 都可以安装 `CCRemote-版本号-arm64.zip`。同一个应用可主控也可被控。另提供只控制其他电脑的独立 Viewer。
 
 本项目基于 Lewis Orton 的 TailRemote v2.3.1 开发。下方折叠的上游说明和性能基准不是本版实测。GitHub 发布包采用项目自签名证书，未通过 Apple 公证。首次安装请检查下载来源和 SHA256SUMS。建议把应用放在 `~/Applications`，不要和旧版 LanRemote 或上游主机同时运行。
 
@@ -20,8 +20,9 @@
 
 - **局域网**：在被控端选择「直连网络 → 复制链接」，到另一台 Mac 的「控制其他电脑」粘贴链接。也能用浏览器打开。含口令的链接不要公开或发到 Issue。
 - **异地**：两端都开启 Tailscale，确保设备可以互访。复制 `https://设备域名.ts.net:7443` 链接，口令留空。用 IP 访问直连端口 7444 时仍需要直连口令。使用代理时请将 `+.ts.net` 排除出 Fake IP，并让 Tailscale 网段走直连。原生端会优先根据本机的 Tailscale 设备列表连接，并保留原域名证书验证。
-- **多设备**：在「连接」菜单选「新建窗口」或「新建标签页」。远程控制中先按 `⌃⌥Esc` 释放输入，再用 `⌘N`、`⌘T` 或 `⌘W`。顶部「设置」可调整显示器、画质、码率上限、帧率、编码、声音及按键接管；「应用并刷新」只会重新连接当前桌面。主机虚拟屏是共享资源，调整时也会影响正在观看同一虚拟屏的设备。
-- **手势**：双指缩放会转发给远端 Mac，三指或四指轻扫映射到 Control + 方向键。若 macOS 优先截取对应手势，可改用远端快捷键；本应用不改写系统手势设置。
+- **多设备** 在「连接」菜单选「新建窗口」或「新建标签页」。远程控制中先按 `⌃⌥Esc` 释放输入，再用 `⌘N`、`⌘T` 或 `⌘W`。顶部「连接设置」更改显示器、画质、码率上限、帧率、编码或声音后，只重连当前桌面。主机虚拟屏是共享资源，调整时也会影响正在观看同一虚拟屏的设备。
+- **键鼠接管** 可分别设置系统快捷键、触控板手势和鼠标移入自动接管。仅修改这些开关会即时生效，视频保持连接。关闭自动接管后，首次左键单击只接管画面，移出或切换窗口后需再次点击。
+- **触控板** 双指滚动始终保留。开启手势转发后，双指捏合会缩放远端内容，双指轻点两下会模拟一次放大，在原位置再做一次会模拟缩小。三指或四指轻扫发送 Control 加方向键，四指张开发送 F11。如果本机 macOS 拦截手势，用顶部浮条的「桌面操作」切换桌面、打开调度中心或显示桌面。效果取决于远端 Mac 的快捷键和当前应用，本机系统手势设置保持不变。
 - **更新**：旧测试版要手动安装一次。新版启动后和之后每 24 小时检查本仓库的 `latest.json`。用户确认后下载、校验 SHA-256、版本、应用标识和签名证书，替换并重新启动。可从应用菜单手动检查。不要在唯一的远程连接上尝试首次更换签名。
 
 ## 连接与语言设置
@@ -71,7 +72,9 @@ bash viewer-macos/build.sh --test
 
 本地构建可把钥匙串中代码签名证书的 40 位十六进制 SHA-1 指纹单独写入 `~/Library/Application Support/LanRemote/signing-identity`。主机和 Viewer 会分别以各自的 Bundle ID 和同一张证书签名。配置存在时，找不到对应私钥会停止构建。显式传入 `SIGN_IDENTITY` 会覆盖该设置，其中 `-` 表示临时签名。首次换用固定证书时，建议在被控 Mac 旁操作并重新检查两项权限。本地自签名适用于自用，未经过 Apple 公证。请保留签名机钥匙串中的原始身份，重新生成同名证书会改变身份。
 
-原生控制端生成在 `viewer-macos/.build/LanRemote Viewer.app`，同目录提供 ZIP。首次构建会下载并校验 WebRTC M158。`--test` 依次运行模拟信令、离屏布局、虚拟屏配置和双编码回环检查，不连接正在运行的主机。请等主机构建结束后再运行测试，两者使用相同的 SwiftPM 构建目录。
+原生控制端生成在 `viewer-macos/.build/LanRemote Viewer.app`，同目录提供 ZIP。首次构建会下载并校验 WebRTC M158。`--test` 依次运行 Bonjour 模拟、IPv4 地址和信令、手势、离屏布局、虚拟屏配置和双编码回环检查，不连接正在运行的主机。请等主机构建结束后再运行测试，两者使用相同的 SwiftPM 构建目录。
+
+`bash viewer-macos/build.sh --test-native` 不下载或链接 Google WebRTC。它用合成画面验证 VideoToolbox 编码、TailRTC RTP 分包、独立重组和 H.264 / H.265 解码，并比对像素图案。此测试不包含网络、音频或输入通道。目前应用仍用 WebRTC 建连和接收网络数据，HEVC 解码与独立测试共用同一个 VideoToolbox 模块。开发时在进程启动前设置 `CC_NATIVE_H264=1` 可让 H.264 也走该模块，默认保留 WebRTC 内置的 H.264 解码器。`--test` 分两次启动回环测试，按实际解码帧数检查这两条路径。
 
 统一应用的构建路径仍为 `macos/.build/LanRemote.app`，打包时改名为 `CC远程.app`。沿用 LanRemote 的 Bundle ID 和配置路径，方便迁移。单独运行 `bash macos/build.sh --release` 只构建主机，不含原生控制端。
 

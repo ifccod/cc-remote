@@ -250,6 +250,7 @@ jobs:
         run: |
           npm install --prefix "$RUNNER_TEMP/cc-esbuild" --no-save --ignore-scripts "esbuild@$ESBUILD_VERSION"
           export ESBUILD_PATH="$RUNNER_TEMP/cc-esbuild/node_modules/.bin/esbuild"
+          bash viewer-macos/build.sh --test-native
           bash viewer-macos/build.sh --unified
           bash viewer-macos/build.sh
           'viewer-macos/.build/LanRemote Viewer.app/Contents/MacOS/LanRemoteViewer' --check

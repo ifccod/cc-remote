@@ -121,6 +121,8 @@ final class PlatformDisplays {
     }
 
     func restoreVirtual() async throws {
+        // 唤醒通知可能晚于手动创建，不能覆盖已经生效的显示模式。
+        guard activeVirtualDisplayID == nil else { return }
         if let saved = try loadSavedVirtualSpec() {
             let normalized = Self.normalizedVirtualLogicalSize(width: saved.width, height: saved.height, hiDPI: saved.hiDPI)
             let spec = normalized.map { VirtualSpec(width: $0.width, height: $0.height, hiDPI: saved.hiDPI, refreshRate: saved.refreshRate) } ?? saved

@@ -18,7 +18,26 @@ enum TailRemoteApp {
             hub.view.frame = NSRect(x: 0, y: 0, width: HubTheme.windowWidth, height: HubTheme.initialHeight)
             hub.view.layoutSubtreeIfNeeded()
             precondition(hub.naturalContentHeight() > 100)
-            print("CC 远程主界面与多窗口检查通过")
+            // 真实窗口的约束可能缩小内容区。仅检查 fittingSize 无法发现操作按钮落在屏幕外。
+            model.peers = [DesktopPeer(id: "demo", name: "示例设备", available: true, latencyMs: nil,
+                                      networkPath: nil, viewing: false, deviceType: "desktop")]
+            hub.render(model.makeState(), force: true)
+            let window = NSWindow(contentRect: hub.view.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
+            window.contentView = hub.view
+            window.setContentSize(NSSize(width: HubTheme.windowWidth, height: HubTheme.initialHeight))
+            hub.view.layoutSubtreeIfNeeded()
+            var buttons = 0
+            func checkVisible(_ view: NSView) {
+                guard !view.isHidden else { return }
+                if view is HubActionTile {
+                    precondition(hub.view.bounds.contains(view.convert(view.bounds, to: hub.view)))
+                    buttons += 1
+                }
+                for child in view.subviews { checkVisible(child) }
+            }
+            checkVisible(hub.view)
+            precondition(buttons == 4)
+            print("CC 远程双栏、四个快捷操作与多窗口检查通过")
             return
         }
         #endif
@@ -131,6 +150,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let resources = Bundle.main.resourceURL!.appendingPathComponent("Web")
         let transfer = host.transfer
+        var directPortChanged: (@MainActor @Sendable (UInt16?) -> Void)?
+        #if CC_UNIFIED
+        if !uiTestMode {
+            directPortChanged = { BonjourDiscovery.shared.setListeningPort($0) }
+        }
+        #endif
         server = HostHTTPServer(
             webRoot: resources,
             port: uiTestMode ? 0 : TSAccess.localPort,
@@ -155,7 +180,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     return (entry.url, entry.name)
                 }
             },
-            localKeyURL: uiTestMode ? nil : LocalKeyStore.defaultURL
+            localKeyURL: uiTestMode ? nil : LocalKeyStore.defaultURL,
+            onDirectPortChanged: directPortChanged
         )
         host.onDirectConfigChanged = { [server] config, done in
             guard let server else { done(nil); return }
@@ -207,18 +233,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         }
                     }
                 }
-                Task { [weak self] in
-                    guard let self else { return }
-                    do { try await self.host.displays.restoreVirtual() }
-                    catch { self.host.displayError = error.localizedDescription }
-                    self.mainWindow?.model.refreshLocal()
-                }
+                NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(screensAwake),
+                    name: NSWorkspace.screensDidWakeNotification, object: nil)
+                restoreVirtualDisplay()
                 self.updater.startAutomaticChecks()
                 self.startTailnetObservers()
                 await self.connectTailnet()
             } catch {
                 self.startupError = error.localizedDescription
             }
+        }
+    }
+
+    // 屏幕休眠时 WindowServer 可能暂时拒绝创建虚拟屏。仅在启动恢复失败后重试。
+    @objc private func screensAwake(_ notification: Notification) {
+        guard host.displayError != nil else { return }
+        restoreVirtualDisplay()
+    }
+
+    private func restoreVirtualDisplay() {
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.host.displays.restoreVirtual()
+                self.host.displayError = nil
+            } catch { self.host.displayError = error.localizedDescription }
+            self.mainWindow?.model.refreshLocal()
         }
     }
 
@@ -266,6 +306,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         #if CC_UNIFIED
+        BonjourDiscovery.shared.shutdown()
         viewer.disconnectAll()
         #endif
         #if !TAILREMOTE_RELEASE_APP || TAILREMOTE_UI_TEST
@@ -276,6 +317,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !uiTestMode, let server {
             LocalKeyStore.remove(at: LocalKeyStore.defaultURL, matching: server.localKey)
         }
+        NSWorkspace.shared.notificationCenter.removeObserver(self, name: NSWorkspace.screensDidWakeNotification, object: nil)
         tailnetRecovery.stop()
         menuDiscoveryGen &+= 1
         pathMonitor?.cancel()

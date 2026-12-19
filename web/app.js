@@ -1,5 +1,5 @@
 import { api } from './api.js';
-import { setAudioOffer } from './codec.js';
+import { ipv4SDP, setAudioOffer } from './codec.js';
 import { createSmartFit, getDisplayModeVersion, viewerMatchTarget } from './display-mode.js';
 import { installDisplaySwitcher } from './display-switcher.js';
 import { initViewerLanguage, onLanguageChange, t } from './i18n.js';
@@ -228,10 +228,10 @@ function startViewer() {
         activeSession.pc.addTransceiver('audio', { direction: 'recvonly' });
         await setAudioOffer(activeSession.pc);
         const answer = await api('/api/sessions/' + encodeURIComponent(activeSession.id) + '/audio', 'POST', {
-          sdp: activeSession.pc.localDescription.sdp,
+          sdp: ipv4SDP(activeSession.pc.localDescription.sdp),
         });
         if (getCurrent() !== activeSession) return;
-        await activeSession.pc.setRemoteDescription({ type: 'answer', sdp: answer.sdp });
+        await activeSession.pc.setRemoteDescription({ type: 'answer', sdp: ipv4SDP(answer.sdp) });
         activeSession.audio = true;
       }
       const playbackError = await playing;
