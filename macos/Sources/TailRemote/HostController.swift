@@ -18,8 +18,9 @@ final class HostController {
     let dropProbe = DropTargetProbe()
     var nativeFileDrag = NativeFileDrag()
 
-    init(displays: PlatformDisplays? = nil) {
+    init(displays: PlatformDisplays? = nil, pairing: PairingStore? = nil) {
         self.displays = displays ?? PlatformDisplays()
+        self.pairing = pairing ?? PairingStore()
     }
     lazy var pasteAtAction: @MainActor (_ normX: Double, _ normY: Double, _ displayID: CGDirectDisplayID) async -> Bool = { [weak self] normX, normY, displayID in
         guard let self else { return false }
@@ -29,8 +30,7 @@ final class HostController {
     var access: TSAccess?
     // 一体版由控制端注入：本机是否正在控制指定配对指纹的主机。
     var isViewingHost: (String) -> Bool = { _ in false }
-    // 布局自检也会创建 HostController，不应读写真实配对钥匙串。
-    private(set) lazy var pairing = PairingStore()
+    let pairing: PairingStore
     var networkError: String?
     var displayError: String?
     var directConfig: DirectNetworkConfig = SettingsStore.loadDirectNetwork()
@@ -83,7 +83,7 @@ final class HostController {
         if let code, code != pending.code { throw PlatformError("Pairing confirmation code does not match.", status: 403) }
         let device = PairingDevice(id: pending.deviceID, name: pending.name, publicKey: pending.publicKey,
                                    fingerprint: pending.fingerprint, pairedAt: Date())
-        pairing.add(device)
+        guard pairing.add(device) else { throw PlatformError("无法保存可信设备，请检查主机钥匙串授权。", status: 503) }
         pendingPairings.removeValue(forKey: requestID)
         NotificationCenter.default.post(name: .tailRemotePairingChanged, object: self,
                                         userInfo: ["action": "confirmed", "requestID": requestID, "deviceID": device.id])
@@ -320,6 +320,7 @@ final class HostController {
 
     private func verifyPairingIfPresent(_ req: HostRequest) throws {
         guard let deviceID = req.headers["x-tailremote-device-id"] else { return }
+        guard pairing.ready else { throw PlatformError("主机配对身份暂不可用。", status: 503) }
         guard let timestamp = req.headers["x-tailremote-device-timestamp"],
               let nonce = req.headers["x-tailremote-device-nonce"],
               let signature = req.headers["x-tailremote-device-signature"],
@@ -337,6 +338,7 @@ final class HostController {
     }
 
     private func handlePairing(_ req: HostRequest) throws -> Any {
+        guard pairing.ready else { throw PlatformError("主机配对身份暂不可用。", status: 503) }
         if req.method == "GET" && req.path == "/api/pairing" {
             prunePendingPairings()
             var result: [String: Any] = [
@@ -446,9 +448,8 @@ final class HostController {
         }
         if req.method == "DELETE" && parts[3] == "revoke" {
             guard req.local else { throw PlatformError("Device revocation must be done on the host.", status: 403) }
-            guard revokePairing(deviceID: requestID) else {
-                throw PlatformError("Trusted device not found.", status: 404)
-            }
+            guard pairing.device(id: requestID) != nil else { throw PlatformError("Trusted device not found.", status: 404) }
+            guard revokePairing(deviceID: requestID) else { throw PlatformError("撤销失败，请检查钥匙串授权。", status: 503) }
             return ["ok": true, "revoked": requestID]
         }
         throw PlatformError("Unknown pairing endpoint.", status: 404)
@@ -507,12 +508,13 @@ final class HostController {
             "displays": displays.list(),
             "codecs": media.supportedCodecs, "localSettings": req.local,
             "inputFeatures": ["wheel-phase", "rotate", "smart-zoom", "gesture-binary"],
-            "pairingSupported": true,
-            "pairingHostFingerprint": pairing.fingerprint,
+            "pairingSupported": pairing.ready,
+            "pairingState": pairing.status,
             "update": AppUpdater.shared.remoteStatusPayload(),
             "direct": directStatusPayload(includeToken: req.local),
             "lan": localLANs.map(\.dictionary)
         ]
+        if pairing.ready { status["pairingHostFingerprint"] = pairing.fingerprint }
         if !req.direct {
             let wakeable = wakeablePeersPayload(localLANs: localLANs)
             if !wakeable.isEmpty { status["wakeablePeers"] = wakeable }
@@ -961,7 +963,9 @@ final class HostController {
         } catch is ReverseControlActive {
             return .error("Another device is already controlling this host.", status: 409, code: "reverse-control")
         } catch let error as PlatformError {
-            return .error(error.localizedDescription, status: error.status)
+            let blocked = error.status == 503 && !pairing.ready &&
+                (req.path.hasPrefix("/api/pairing") || req.headers["x-tailremote-device-id"] != nil)
+            return .error(error.localizedDescription, status: error.status, code: blocked ? "pairing_unavailable" : nil)
         } catch {
             return .error(error.localizedDescription, status: 500)
         }

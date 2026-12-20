@@ -15,7 +15,7 @@ struct PairingDevice: Codable, Sendable {
     let pairedAt: Date
 }
 
-private struct PairingState: Codable {
+private struct PairingState: Codable, Sendable {
     var privateKey: String
     var devices: [PairingDevice]
 }
@@ -24,9 +24,18 @@ private struct PairingState: Codable {
 /// trusted public keys are kept in Keychain, never in the JSON settings file.
 @MainActor
 final class PairingStore {
-    private static let service = "com.ifccod.lanremote.pairing"
-    private static let account = "host"
-    private var state: PairingState
+    private nonisolated static let service = "com.ifccod.lanremote.pairing"
+    private nonisolated static let account = "host"
+    struct Storage: Sendable {
+        let read: @Sendable () -> (OSStatus, Data?)
+        let add: @Sendable (Data) -> OSStatus
+        let update: @Sendable (Data) -> OSStatus
+    }
+    private let storage: Storage
+    private var state: PairingState?
+    private(set) var loading = false
+    var ready: Bool { state != nil }
+    var status: String { ready ? "ready" : (loading ? "loading" : "unavailable") }
     private static let maxClockSkew: TimeInterval = 60
     private static let nonceTTL: TimeInterval = maxClockSkew * 2 + 5
     private var recentNonces: [String: UInt64] = [:]
@@ -34,15 +43,42 @@ final class PairingStore {
         (Date(), UInt64(ProcessInfo.processInfo.systemUptime * 1_000_000_000))
     }
 
-    init() {
-        if let data = Self.readKeychain(), let decoded = try? JSONDecoder().decode(PairingState.self, from: data),
-           let _ = try? Curve25519.Signing.PrivateKey(rawRepresentation: Data(base64Encoded: decoded.privateKey) ?? Data()) {
-            state = decoded
-        } else {
-            let key = Curve25519.Signing.PrivateKey()
-            state = PairingState(privateKey: key.rawRepresentation.base64EncodedString(), devices: [])
-            save()
+    init(storage: Storage? = nil) {
+        if let storage { self.storage = storage; return }
+        #if !TAILREMOTE_RELEASE_APP
+        if ProcessInfo.processInfo.environment["TAILREMOTE_SETTINGS_PATH"]?.isEmpty == false {
+            self.storage = Storage(read: { (errSecItemNotFound, nil) }, add: { _ in errSecSuccess }, update: { _ in errSecSuccess })
+            state = Self.newIdentity()
+            return
         }
+        #endif
+        self.storage = Self.keychain
+    }
+
+    private nonisolated static func newIdentity() -> PairingState {
+        let key = Curve25519.Signing.PrivateKey()
+        return PairingState(privateKey: key.rawRepresentation.base64EncodedString(), devices: [])
+    }
+
+    // 仅正式启动或用户重试时读取；构建自检不启动读取，授权弹窗不阻塞主线程。
+    func load() async {
+        guard !ready, !loading else { return }
+        loading = true
+        defer { loading = false }
+        let storage = self.storage
+        state = await Task.detached(priority: .userInitiated) { () -> PairingState? in
+            let (status, data) = storage.read()
+            if status == errSecItemNotFound {
+                let fresh = Self.newIdentity()
+                guard let bytes = try? JSONEncoder().encode(fresh), storage.add(bytes) == errSecSuccess else { return nil }
+                return fresh
+            }
+            guard status == errSecSuccess, let data,
+                  let saved = try? JSONDecoder().decode(PairingState.self, from: data),
+                  let raw = Data(base64Encoded: saved.privateKey),
+                  (try? Curve25519.Signing.PrivateKey(rawRepresentation: raw)) != nil else { return nil }
+            return saved
+        }.value
     }
 
     var publicKey: String {
@@ -50,29 +86,30 @@ final class PairingStore {
         return key.publicKey.rawRepresentation.base64EncodedString()
     }
 
-    var fingerprint: String { Self.fingerprint(Data(base64Encoded: publicKey) ?? Data()) }
-    var devices: [PairingDevice] { state.devices }
+    var fingerprint: String { privateKey.map { Self.fingerprint($0.publicKey.rawRepresentation) } ?? "" }
+    var devices: [PairingDevice] { state?.devices ?? [] }
 
     func signHostIdentity(_ message: Data) -> String? {
         guard let key = privateKey, let signature = try? key.signature(for: message) else { return nil }
         return signature.base64EncodedString()
     }
 
-    func add(_ device: PairingDevice) {
-        state.devices.removeAll { $0.id == device.id }
-        state.devices.append(device)
-        save()
+    @discardableResult
+    func add(_ device: PairingDevice) -> Bool {
+        guard var next = state else { return false }
+        next.devices.removeAll { $0.id == device.id }
+        next.devices.append(device)
+        return save(next)
     }
 
     @discardableResult
     func revoke(id: String) -> Bool {
-        let before = state.devices.count
-        state.devices.removeAll { $0.id == id }
-        if state.devices.count != before { save(); return true }
-        return false
+        guard var next = state, next.devices.contains(where: { $0.id == id }) else { return false }
+        next.devices.removeAll { $0.id == id }
+        return save(next)
     }
 
-    func device(id: String) -> PairingDevice? { state.devices.first { $0.id == id } }
+    func device(id: String) -> PairingDevice? { devices.first { $0.id == id } }
 
     func verify(deviceID: String, timestamp: String, nonce: String, method: String, path: String, body: Data, signature: String) -> Bool {
         let bodyHash = SHA256.hash(data: body).map { String(format: "%02x", $0) }.joined()
@@ -117,51 +154,37 @@ final class PairingStore {
     }
 
     private var privateKey: Curve25519.Signing.PrivateKey? {
-        guard let data = Data(base64Encoded: state.privateKey) else { return nil }
+        guard let state, let data = Data(base64Encoded: state.privateKey) else { return nil }
         return try? Curve25519.Signing.PrivateKey(rawRepresentation: data)
     }
 
-    // 测试和隔离冒烟设置了 TAILREMOTE_SETTINGS_PATH 时不碰登录钥匙串：否则会读写正式 app 的条目并弹授权框卡住测试。
-    #if !TAILREMOTE_RELEASE_APP
-    private static var memory: Data?
-    private static var isolated: Bool { ProcessInfo.processInfo.environment["TAILREMOTE_SETTINGS_PATH"]?.isEmpty == false }
-    #endif
-
-    private func save() {
-        guard let data = try? JSONEncoder().encode(state) else { return }
-        #if !TAILREMOTE_RELEASE_APP
-        if Self.isolated { Self.memory = data; return }
-        #endif
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: Self.service,
-            kSecAttrAccount as String: Self.account,
-            kSecAttrSynchronizable as String: kCFBooleanFalse as Any
-        ]
-        let update = [kSecValueData as String: data]
-        if SecItemUpdate(query as CFDictionary, update as CFDictionary) == errSecItemNotFound {
-            var item = query
-            item[kSecValueData as String] = data
-            item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-            _ = SecItemAdd(item as CFDictionary, nil)
-        }
+    private func save(_ next: PairingState) -> Bool {
+        guard let state, next.privateKey == state.privateKey,
+              let data = try? JSONEncoder().encode(next), storage.update(data) == errSecSuccess else { return false }
+        self.state = next
+        return true
     }
 
-    private static func readKeychain() -> Data? {
-        #if !TAILREMOTE_RELEASE_APP
-        if isolated { return memory }
-        #endif
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecAttrSynchronizable as String: kCFBooleanFalse as Any,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne
-        ]
+    private nonisolated static var query: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: service,
+         kSecAttrAccount as String: account,
+         kSecAttrSynchronizable as String: false]
+    }
+
+    private static let keychain = Storage(read: {
+        var q = query
+        q[kSecReturnData as String] = true
+        q[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess else { return nil }
-        return result as? Data
-    }
+        let status = SecItemCopyMatching(q as CFDictionary, &result)
+        return (status, result as? Data)
+    }, add: { data in
+        var item = query
+        item[kSecValueData as String] = data
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        return SecItemAdd(item as CFDictionary, nil)
+    }, update: { data in
+        SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+    })
 }
-

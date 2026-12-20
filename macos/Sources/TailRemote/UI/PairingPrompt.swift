@@ -62,7 +62,7 @@ final class PairingPrompt: NSObject {
                 catch {
                     let failed = NSAlert()
                     failed.messageText = "配对未完成"
-                    failed.informativeText = "请求可能已过期，请在控制端重新发起。"
+                    failed.informativeText = (error as? PlatformError)?.status == 503 ? error.localizedDescription : "请求可能已过期，请在控制端重新发起。"
                     NonModalAlert.present(failed)
                 }
             } else {
@@ -76,7 +76,11 @@ final class PairingPrompt: NSObject {
         let item = NSMenuItem(title: "可信设备", action: nil, keyEquivalent: "")
         let submenu = NSMenu()
         let devices = host.pairedDevices
-        if devices.isEmpty {
+        if host.pairing.loading {
+            submenu.addItem(withTitle: "正在读取钥匙串，请查看系统授权提示。", action: nil, keyEquivalent: "")
+        } else if !host.pairing.ready {
+            submenu.addItem(withTitle: "配对身份不可用，重新读取钥匙串…", action: #selector(reloadPairing), keyEquivalent: "").target = self
+        } else if devices.isEmpty {
             submenu.addItem(withTitle: "暂无。控制端连接后可发起配对。", action: nil, keyEquivalent: "")
         }
         let formatter = DateFormatter()
@@ -92,6 +96,10 @@ final class PairingPrompt: NSObject {
         return item
     }
 
+    @objc private func reloadPairing() {
+        Task { [host] in await host.pairing.load() }
+    }
+
     @objc private func revoke(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? String,
               let device = host.pairedDevices.first(where: { $0.id == id }) else { return }
@@ -102,7 +110,13 @@ final class PairingPrompt: NSObject {
         alert.addButton(withTitle: "撤销").hasDestructiveAction = true
         NonModalAlert.present(alert, tag: "pairing-revoke-" + id, onResponse: { [weak self] response in
             guard response == .alertSecondButtonReturn else { return }
-            _ = self?.host.revokePairing(deviceID: id)
+            guard let self else { return }
+            if !self.host.revokePairing(deviceID: id) {
+                let failed = NSAlert()
+                failed.messageText = "撤销未完成"
+                failed.informativeText = "请检查钥匙串授权并重新确认可信设备列表。"
+                NonModalAlert.present(failed)
+            }
         })
     }
 }

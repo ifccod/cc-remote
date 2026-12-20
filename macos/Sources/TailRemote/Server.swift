@@ -92,7 +92,7 @@ actor HostHTTPServer {
     typealias UploadCreator = @Sendable (String, String, String?, String?, Bool, String?) async throws -> (url: URL, handle: FileHandle?, relativePath: String, releaseLease: (@Sendable () -> Void)?)
     typealias DownloadLookup = @Sendable (String) async -> (url: URL, name: String)?
     typealias TailscaleProxyVerifier = @Sendable (_ clientIP: String, _ clientPort: UInt16, _ serverPort: UInt16) -> Bool
-    enum PairingVerification: Sendable, Equatable { case valid, revoked, invalid }
+    enum PairingVerification: Sendable, Equatable { case valid, revoked, invalid, unavailable }
     typealias PairingVerifier = @Sendable (_ headers: [String: String], _ method: String, _ path: String, _ bodyHash: String) async -> PairingVerification
 
     private static let directCookieName = "tr_direct"
@@ -449,6 +449,9 @@ actor HostHTTPServer {
             pairingResult = await pairingVerifier(headers, request.method,
                                                   request.path + (request.rawQuery.isEmpty ? "" : "?" + request.rawQuery),
                                                   bodyHash)
+        }
+        if pairingResult == .unavailable {
+            return .error("主机配对身份暂不可用，请在主机的「可信设备」中重试。", status: 503, code: "pairing_unavailable")
         }
         let pairingValid = pairingResult == .valid
         let pairingRevoked = pairingResult == .revoked

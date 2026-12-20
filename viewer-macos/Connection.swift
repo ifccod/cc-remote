@@ -271,6 +271,11 @@ final class HostAPI {
             let code = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["code"] as? String
             if code == "reverse-control" { throw ViewerError("这台主机正在控制本机，不能再反过来控制它，否则画面会无限嵌套。请先在对方断开。", code: code) }
             throw ViewerError("主机当前无法建立此会话，请检查已有连接。")
+        case 503:
+            if (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["code"] as? String == "pairing_unavailable" {
+                throw ViewerError("主机配对身份暂不可用，请在主机菜单栏「可信设备」中重新读取钥匙串。", code: "pairing_unavailable")
+            }
+            throw ViewerError("主机暂时不可用，请稍后重试。")
         case 429: throw ViewerError("尝试次数过多，请稍后再试。")
         default: throw ViewerError("主机请求失败（HTTP \(status)）。")
         }

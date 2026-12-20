@@ -120,7 +120,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         _ = pairingPrompt
         #if CC_UNIFIED
         updater.hasActiveSessions = { [weak self] in (self?.host.media.sessionCount ?? 0) > 0 || self?.viewer.isConnected == true }
-        viewer.localHostID = { [weak self] in self?.host.pairing.fingerprint }
+        viewer.localHostID = { [weak self] in
+            guard let pairing = self?.host.pairing, pairing.ready else { return nil }
+            return pairing.fingerprint
+        }
         viewer.isControlledBy = { [weak self] id in self?.host.media.isControlled(byHost: id) == true }
         host.isViewingHost = { [weak self] id in self?.viewer.isViewing(hostID: id) == true }
         NotificationCenter.default.addObserver(self, selector: #selector(openConnection(_:)), name: Notification.Name("CCRemoteConnect"), object: nil)
@@ -130,6 +133,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         #else
         let uiTestMode = false
         #endif
+        if !uiTestMode { Task { [host] in await host.pairing.load() } }
         let headlessLaunch = CommandLine.arguments.contains("--headless")
         let loginLaunch = headlessLaunch || NSAppleEventManager.shared().currentAppleEvent?
             .paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue == AEKeyword(keyAELaunchedAsLogInItem)
@@ -191,6 +195,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                       let nonce = headers["x-tailremote-device-nonce"],
                       let signature = headers["x-tailremote-device-signature"] else { return .invalid }
                 return await MainActor.run {
+                    guard host.pairing.ready else { return .unavailable }
                     guard host.pairing.device(id: deviceID) != nil else { return .revoked }
                     return host.pairing.verifyDigest(deviceID: deviceID, timestamp: timestamp, nonce: nonce,
                                                     method: method, path: path, bodyHash: bodyHash, signature: signature,
