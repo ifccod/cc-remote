@@ -21,6 +21,11 @@ extension AppLanguage {
 
     private static let chineseErrors = [
         "direct.noInterface": "没有可用的网络连接",
+        "direct.code": "访问口令",
+        "direct.codeLegacy": "口令较长，点右侧 ↻ 可换成 6 位口令",
+        "direct.codeHelp": "在另一台电脑上选中这台 Mac 时，输入这个口令即可连接",
+        "footer.autoUpdate": "自动检查更新",
+        "footer.checkUpdates": "检查更新",
         "devices.errorTitle": "无法加载设备列表",
         "update.checkFailedTitle": "检查更新失败",
         "alert.openFailed": "无法打开 {name}",
@@ -38,6 +43,11 @@ extension AppLanguage {
 
     private static let englishErrors = [
         "direct.noInterface": "No active network connection",
+        "direct.code": "Access code",
+        "direct.codeLegacy": "Long code. Press ↻ to switch to a 6-character code",
+        "direct.codeHelp": "Enter this code when connecting to this Mac from another computer",
+        "footer.autoUpdate": "Check for updates automatically",
+        "footer.checkUpdates": "Check for Updates",
         "devices.errorTitle": "Could not load devices",
         "update.checkFailedTitle": "Update check failed",
         "alert.openFailed": "Could not open {name}",

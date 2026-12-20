@@ -22,6 +22,10 @@ import VideoToolbox
     #endif
     private var sessions = [SessionWindow]()
     public override init() { super.init() }
+    // 一体版由主机侧注入，用于防止两台 Mac 互相控制形成画面无限嵌套。
+    public var localHostID: () -> String? = { nil }
+    public var isControlledBy: (String) -> Bool = { _ in false }
+    public func isViewing(hostID: String) -> Bool { sessions.contains { $0.connectedToHost && $0.hostID == hostID } }
 
     public func open(_ text: String) {
         let raw = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -176,10 +180,10 @@ extension Viewer: NSApplicationDelegate {}
     private static let inputHint = "如果 macOS 拦截了三指或四指手势，请用顶部浮条的“桌面操作”菜单。关闭自动接管后，首次单击仅接管画面。按 ⌃⌥Esc 可释放键鼠。"
     private static let gesturesHelp = "双指捏合或轻点两下缩放，三指或四指轻扫切换桌面或查看窗口，四指张开显示桌面。关闭后仍可滚动。"
     private static let autoCaptureHelp = "关闭后需单击画面才会接管键鼠。按 ⌃⌥Esc 可释放。"
-    private let status = NSTextField(wrappingLabelWithString: "输入地址后，点击“读取显示器”选择远程屏幕。")
+    private let status = NSTextField(wrappingLabelWithString: "输入地址后点“连接”，显示器和画质进入后可在浮条里调整。")
     private let state = NSTextField(labelWithString: "本机控制")
     private let stats = NSTextField(labelWithString: "等待首帧…")
-    private lazy var connect = NSButton(title: "读取显示器", target: self, action: #selector(begin))
+    private lazy var connect = NSButton(title: "连接", target: self, action: #selector(begin))
     private weak var fitButton: NSButton?, muteButton: NSButton?
 
     private static let toolbarItems: [(String, String, Selector)] = [
@@ -229,6 +233,7 @@ extension Viewer: NSApplicationDelegate {}
 
     private var signalingOrigin: URL?
     var connectedToHost: Bool { receiver != nil }
+    var hostID: String? { host?.pairingHostFingerprint }
     func matches(_ origin: URL) -> Bool { connectedToHost && origin == signalingOrigin }
 
     func controlTextDidChange(_ notification: Notification) {
@@ -375,7 +380,7 @@ extension Viewer: NSApplicationDelegate {}
         display.isEnabled = false
         form.addArrangedSubview(NSStackView(views: [caption("远程显示器"), display]))
         quality.addItems(withTitles: ["原始", "均衡", "极速"])
-        quality.selectItem(at: 1)
+        quality.selectItem(at: 0)
         fps.addItems(withTitles: ["自动帧率", "30 fps", "60 fps", "90 fps", "120 fps"])
         codec.addItems(withTitles: ["自动编码", "H.265", "H.264"])
         form.addArrangedSubview(NSStackView(views: [caption("串流画质"), quality, fps, codec]))
@@ -811,7 +816,7 @@ extension Viewer: NSApplicationDelegate {}
         display.removeAllItems()
         display.addItem(withTitle: "连接后选择显示器")
         display.isEnabled = false
-        connect.title = "读取显示器"
+        connect.title = "连接"
         cancel.isHidden = true
         cancel.title = "取消"
         cancel.action = #selector(disconnect)
@@ -828,7 +833,7 @@ extension Viewer: NSApplicationDelegate {}
         cancel.isHidden = false
         cancel.action = #selector(disconnect)
         cancel.title = "取消"
-        status.stringValue = host == nil ? "正在读取显示器…" : "正在连接，等待主机发送画面…"
+        status.stringValue = host == nil ? "正在连接…" : "正在连接，等待主机发送画面…"
         task = Task {
             do {
                 try Task.checkCancellation()
@@ -864,6 +869,11 @@ extension Viewer: NSApplicationDelegate {}
                     cancel.action = #selector(changeHost)
                     status.stringValue = remote.accessibility == false ? "主机未授权辅助功能，可能只能观看。" : "请选择显示器。智能适配会调整主机的虚拟屏，断开后保留。"
                     updateTrust()
+                    // 首次读取后直接用主显示器和默认参数连接，不再停在参数表单；显示器等可在浮条里切换。失败时表单保留供调整。
+                    connect.isEnabled = false
+                    cancel.title = "取消"
+                    cancel.action = #selector(disconnect)
+                    try await stream(host: remote, api: service)
                 }
             } catch {
                 guard !Task.isCancelled else { return }
@@ -874,6 +884,9 @@ extension Viewer: NSApplicationDelegate {}
     }
 
     private func stream(host: Host, api: HostAPI) async throws {
+        if let id = host.pairingHostFingerprint, owner?.isControlledBy(id) == true {
+            throw ViewerError(Self.reverseControl(host.name))
+        }
         let target: Display
         let codecChoice = codec.indexOfSelectedItem
         let qualityChoice = quality.indexOfSelectedItem
@@ -913,6 +926,7 @@ extension Viewer: NSApplicationDelegate {}
         var request: [String: Any] = ["displayID": target.id, "sdp": sdp, "fps": rate, "showCursor": false,
             "audio": audio, "clientId": api.clientID, "preferredCodec": preferred]
         if bitrateCap > 0 { request["maxBitrateMbps"] = bitrateCap }
+        if let id = owner?.localHostID() { request["controllerHost"] = id }
         if codecChoice > 0 { request["codec"] = preferred }
         for (key, value) in target.limit(qualityChoice) { request[key] = value }
         let offerResponse = try await api.requestWithResponse("api/offer", request)
@@ -936,6 +950,9 @@ extension Viewer: NSApplicationDelegate {}
     }
 
     private func failed(_ message: String) { disconnect(); status.stringValue = message }
+    static func reverseControl(_ name: String?) -> String {
+        "「\(name?.isEmpty == false ? name! : "对方")」正在控制这台 Mac，不能再反过来控制它，否则画面会无限嵌套。请先在对方断开。"
+    }
     private func connected(_ actual: String) {
         watchdog?.invalidate()
         form.isHidden = true

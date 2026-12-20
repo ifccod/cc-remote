@@ -436,6 +436,9 @@ final class DirectShareCard: NSObject {
     private let interfaceChevron = HubTheme.makeSymbolView("chevron.up.down", size: 10, weight: .semibold, tint: .secondaryLabelColor)
     private let copyButton = ModernButton(variant: .primary, compact: false)
     private let rotateButton = ModernButton(variant: .icon, compact: false, leadingSymbol: "arrow.clockwise")
+    private let codeTitleLabel = HubTheme.makeLabel("", size: 12, color: .secondaryLabelColor)
+    let codeLabel = HubTheme.makeLabel("", size: 15, weight: .semibold, monospaced: true)
+    private let codeRow = HubTheme.makeStack(orientation: .horizontal, alignment: .firstBaseline, spacing: 8)
     private let aiCopyButton = ModernButton(variant: .secondary, compact: true, title: AppLanguage.shared.t("ai.copy"))
     private let aiRow = HubTheme.makeStack(orientation: .horizontal, alignment: .centerY, spacing: 8)
     private var qrBadge = QRCodeBadge()
@@ -519,7 +522,10 @@ final class DirectShareCard: NSObject {
         rotateButton.onClick = { [weak self] in self?.onRotateToken?() }
 
         let buttonRow = HubTheme.makeStack([copyButton, rotateButton], orientation: .horizontal, alignment: .centerY, spacing: 8)
-        let leftControls = HubTheme.makeStack([noInterfaceLabel, interfacePicker, buttonRow], orientation: .vertical, alignment: .width, spacing: 12)
+        codeLabel.isSelectable = true
+        codeRow.addArrangedSubview(codeTitleLabel)
+        codeRow.addArrangedSubview(codeLabel)
+        let leftControls = HubTheme.makeStack([noInterfaceLabel, interfacePicker, codeRow, buttonRow], orientation: .vertical, alignment: .width, spacing: 12)
         leftControls.setContentHuggingPriority(.defaultHigh, for: .horizontal)
         let bodyRow = HubTheme.makeStack([leftControls, HubTheme.makeSpacer(minWidth: 8, priority: .init(1)), qrBadge.view], orientation: .horizontal, alignment: .centerY, spacing: 14)
 
@@ -582,6 +588,14 @@ final class DirectShareCard: NSObject {
             interfacePicker.customAccessibilityLabel = selected.label
             interfaceChevron.isHidden = state.directInterfaces.count <= 1
         }
+
+        // 附近设备只拿到地址，首次连接要手动输入口令，所以口令必须在这里可见。
+        codeTitleLabel.stringValue = lang.t("direct.code")
+        codeLabel.stringValue = DirectNetworkConfig.isShortToken(state.directToken)
+            ? state.directToken.prefix(3) + "-" + state.directToken.suffix(3)
+            : lang.t("direct.codeLegacy")
+        codeLabel.toolTip = lang.t("direct.codeHelp")
+        codeRow.isHidden = state.directToken.isEmpty
 
         let shareURL = state.directShareURL
         configureShareCopyButton(copyButton, copied: state.directCopied, lang: lang)

@@ -45,10 +45,8 @@ struct NearbyMac: Equatable {
     let name: String
     let ip: UInt32
     let port: UInt16
-    var address: String {
-        let octets = [24, 16, 8, 0].map { String((ip >> $0) & 255) }
-        return octets.joined(separator: ".") + ":\(port)"
-    }
+    var host: String { [24, 16, 8, 0].map { String((ip >> $0) & 255) }.joined(separator: ".") }
+    var address: String { host + ":\(port)" }
 
     func reachable(on interfaces: [BonjourInterface]) -> Bool {
         !interfaces.contains { $0.ip == ip } && interfaces.contains { $0.contains(ip) }
@@ -104,7 +102,7 @@ final class BonjourDiscovery: NSObject, NetServiceDelegate, NetServiceBrowserDel
         if !interfaces.contains(where: \.usable) {
             return "未接入可用的局域网。可手动输入地址。"
         }
-        let hint = devices.isEmpty ? "暂未发现设备，请在对方 Mac 上启用直连。" : "首次连接需输入对方口令。"
+        let hint = devices.isEmpty ? "暂未发现设备，请在对方 Mac 上启用直连。" : "首次连接需输入对方「直连网络」卡片上的访问口令。"
         if let publication { return "本机显示为 \(publication.name)。\(hint)" }
         return hint
     }
