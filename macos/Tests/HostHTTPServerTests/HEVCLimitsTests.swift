@@ -3,6 +3,24 @@ import XCTest
 @testable import TailRemote
 
 final class HEVCLimitsTests: XCTestCase {
+    func testInitialMaxFrameQPOnlyRelaxesDirect4KHEVC30() {
+        func qp(_ pixels: Int = 3840 * 2160, direct: Bool = true, hevc: Bool = true,
+                fps: Int = 30, fixed: Bool = false) -> Int {
+            TailRTCSession.initialMaxFrameQP(direct: direct, hevc: hevc, pixels: pixels, fps: fps, fixedBenchmark: fixed)
+        }
+        XCTAssertEqual(qp(), 44)
+        XCTAssertEqual(qp(3600 * 2338), 44)
+        XCTAssertEqual(qp(4096 * 2160), 44)
+        XCTAssertEqual(qp(2940 * 1912), 38)
+        XCTAssertEqual(qp(3840 * 2160 - 1), 38)
+        XCTAssertEqual(qp(4096 * 2160 + 1), 38)
+        XCTAssertEqual(qp(hevc: false), 38)
+        XCTAssertEqual(qp(fps: 24), 38)
+        XCTAssertEqual(qp(fps: 60), 38)
+        XCTAssertEqual(qp(fixed: true), 38)
+        XCTAssertEqual(qp(direct: false), 51)
+    }
+
     func testVerifiedClientLevelOverridesConservativeSDPLevel93() {
         let fmtp = "level-id=93;profile-id=1;tier-flag=0;tx-mode=SRST"
         let clamped = TailRTCSession.resolveHEVCLimits(fmtp: fmtp)

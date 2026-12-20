@@ -181,6 +181,12 @@ extension TailRTCSession {
         kVTEncodeFrameOptionKey_ForceKeyFrame: kCFBooleanTrue!
     ] as CFDictionary
 
+    // 创建编码器时设置上限，不固定每帧的 QP。仅 4K 级 HEVC 30 fps 在带宽骤降时需要额外压缩余量。
+    static func initialMaxFrameQP(direct: Bool, hevc: Bool, pixels: Int, fps: Int, fixedBenchmark: Bool) -> Int {
+        guard direct else { return 51 }
+        return hevc && !fixedBenchmark && fps == 30 && (3840 * 2160...4096 * 2160).contains(pixels) ? 44 : 38
+    }
+
     private func ensureEncoderLocked(
         width: Int32,
         height: Int32,
@@ -296,10 +302,9 @@ extension TailRTCSession {
         ]
         if #available(macOS 12.0, *) {
             let directPath = stateLock.withLock { $0.directPath }
-            // Keep relay sessions permissive under congestion. Direct paths
-            // have measured headroom for a tighter quality floor.
-            optionalProps.append((kVTCompressionPropertyKey_MaxAllowedFrameQP,
-                                  NSNumber(value: directPath ? 38 : 51)))
+            let maxQP = Self.initialMaxFrameQP(direct: directPath, hevc: isHEVC, pixels: Int(width) * Int(height),
+                                               fps: initExpectedFps, fixedBenchmark: initFixed)
+            optionalProps.append((kVTCompressionPropertyKey_MaxAllowedFrameQP, NSNumber(value: maxQP)))
         }
         for (key, value) in optionalProps {
             _ = VTSessionSetProperty(created, key: key, value: value)
