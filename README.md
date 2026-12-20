@@ -20,7 +20,7 @@
 
 已经使用 3.0.0 开发版的用户需手动换装一次[正式包](https://github.com/ifccod/cc-remote/releases/latest)，因为同版本号不会触发升级。之后可在应用内更新。更换签名后请复查系统权限。启用「同步剪贴板文本」后，接管与释放画面时会同步两端的文本，包括连接前复制的内容。不需要此功能时，请在连接前取消勾选。
 
-正式源码以 `main` 和对应版本标签为准。[发布说明](docs/cc-remote-3.1.5.md) · [开发环境与构建](docs/cc-remote-handoff.md) · [开发计划](docs/cc-remote-3.0-plan.md) · [双机验收清单](docs/cc-remote-3.0-acceptance.md)
+正式源码以 `main` 和对应版本标签为准。[发布说明](docs/cc-remote-3.1.6.md) · [开发环境与构建](docs/cc-remote-handoff.md) · [开发计划](docs/cc-remote-3.0-plan.md) · [双机验收清单](docs/cc-remote-3.0-acceptance.md)
 
 ## 快速连接
 
