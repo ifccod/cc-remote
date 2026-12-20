@@ -1020,8 +1020,9 @@ import VideoToolbox
         updateMuteButton()
         clipboard = api.map { ClipboardSync(api: $0) }
         desktop.controlChanged = { [weak self] on in
-            guard let self, self.clipboardBox.state == .on, let clipboard = self.clipboard else { return }
-            if on { clipboard.push() } else { clipboard.pull() }
+            guard let self, let clipboard = self.clipboard else { return }
+            let enabled = self.clipboardBox.state == .on
+            if on { clipboard.push(enabled: enabled) } else if enabled { clipboard.pull() }
         }
         applyInputPreferences()
         desktop.layoutSubtreeIfNeeded()
