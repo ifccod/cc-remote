@@ -262,9 +262,9 @@ final class MediaTransportTests: XCTestCase {
         XCTAssertTrue(inbound.videoCodecMime.lowercased().contains("h264"), "Expected H264 codec, got \(inbound.videoCodecMime)")
 
         recordScore(String(
-            format: "[1] H.264 Clean LAN      | %dx%d | decoded=%d (%.1f distinct fps) | lat=%.1f/%.1fms (n=%d) | encoded=%d | encoder=%@ | codec=%@",
+            format: "[1] H.264 Clean LAN      | %dx%d | decoded=%d (%.1f distinct fps) | lat p50/p95/p99=%.1f/%.1f/%.1fms (n=%d) | gap p95=%.1fms | encoded=%d | encoder=%@ | codec=%@",
             collector.width, collector.height, collector.count, collector.sustainedDistinctFps,
-            collector.latencyP50Ms, collector.latencyP95Ms, collector.latencySampleCount,
+            collector.latencyP50Ms, collector.latencyP95Ms, collector.latencyP99Ms, collector.latencySampleCount, collector.frameGapP95Ms,
             framesEncoded, encoderName, inbound.videoCodecMime
         ))
     }
@@ -321,9 +321,9 @@ final class MediaTransportTests: XCTestCase {
         )
 
         recordScore(String(
-            format: "[2] HEVC Clean LAN       | %dx%d | decoded=%d (%.1f distinct fps) | lat=%.1f/%.1fms (n=%d) | encoded=%d | encoder=%@ | codec=%@",
+            format: "[2] HEVC Clean LAN       | %dx%d | decoded=%d (%.1f distinct fps) | lat p50/p95/p99=%.1f/%.1f/%.1fms (n=%d) | gap p95=%.1fms | encoded=%d | encoder=%@ | codec=%@",
             collector.width, collector.height, collector.count, collector.sustainedDistinctFps,
-            collector.latencyP50Ms, collector.latencyP95Ms, collector.latencySampleCount,
+            collector.latencyP50Ms, collector.latencyP95Ms, collector.latencyP99Ms, collector.latencySampleCount, collector.frameGapP95Ms,
             framesEncoded, encoderName, inbound.videoCodecMime
         ))
     }

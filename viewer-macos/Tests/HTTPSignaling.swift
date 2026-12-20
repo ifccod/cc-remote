@@ -104,6 +104,20 @@ private final class MockHost {
         precondition(!filtered.contains("IP6") && !filtered.contains("2001:db8") && !filtered.contains("::1"))
         precondition(filtered.contains("192.0.2.10 5000 typ host") && filtered.hasSuffix("AA:BB:CC\r\n"))
         precondition(Receiver.ipv4SDP(filtered) == filtered)
+        precondition(Receiver.hasIPv4HostCandidate("a=candidate:1 1 UDP 1 192.0.2.1 5000 typ host"))
+        for candidate in ["udp 1 2001:db8::1 5000 typ host", "tcp 1 192.0.2.1 5000 typ host", "udp 1 192.0.2.1 5000 typ srflx", "udp 1 mac.local 5000 typ host"] {
+            precondition(!Receiver.hasIPv4HostCandidate("a=candidate:1 1 " + candidate))
+        }
+        for raw in ["ABC-234", "abc234", "ABC 234", "123456"] {
+            do {
+                _ = try Endpoint(raw, code: "")
+                fatalError("不能将访问口令作为主机地址")
+            } catch let error as ViewerError { precondition(error.message == Endpoint.missingAddress) }
+        }
+        let direct = try Endpoint("studio.local:7444", code: "ABC-234")
+        precondition(direct.origin.host == "studio.local" && direct.token == "ABC-234")
+        let shortName = try Endpoint("macpro:7444", code: "ABC-234")
+        precondition(shortName.origin.host == "macpro")
         precondition((try? Endpoint("http://[2001:db8::1]:7444", code: "")) == nil)
         print("IPv4 媒体描述及地址检查通过")
         let dns = "studio.example.ts.net"

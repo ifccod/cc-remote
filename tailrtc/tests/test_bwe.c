@@ -926,6 +926,17 @@ static void test_initial_rtt_bwe_start(void)
     CHECK(bwe.target_bps == 12000000u);
     CHECK(tailrtc_bwe_on_initial_rtt(&bwe, 1.0, &bps) == 0);
 
+    /* Direct high-cap LAN (>= 30 Mbps cap, < 15 ms RTT): jump to 18 Mbps; WAN stays at 4 Mbps */
+    tailrtc_bwe_init(&bwe, 300000u, 40000000u);
+    CHECK(tailrtc_bwe_on_initial_rtt(&bwe, 45.0, &bps) == 0);
+    CHECK(bwe.target_bps == 4000000u);
+    CHECK(bwe.min_rtt_ms == 45.0);
+    tailrtc_bwe_init(&bwe, 300000u, 40000000u);
+    CHECK(tailrtc_bwe_on_initial_rtt(&bwe, 2.5, &bps) == 1);
+    CHECK(bps == 18000000u);
+    CHECK(bwe.target_bps == 18000000u);
+    CHECK(tailrtc_bwe_on_initial_rtt(&bwe, 1.0, &bps) == 0);
+
     /* Respects max_bps cap below 12 Mbps */
     tailrtc_bwe_init(&bwe, 300000u, 8000000u);
     CHECK(tailrtc_bwe_on_initial_rtt(&bwe, 1.2, &bps) == 1);

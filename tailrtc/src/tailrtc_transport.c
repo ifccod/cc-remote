@@ -329,6 +329,9 @@ static void on_dtls_completed(tailrtc_t *rtc, tailrtc_srtp_keys_t *keys)
     atomic_store_explicit(&rtc->connected, 1, memory_order_release);
 
     if (rtc->sctp) {
+        if (rtc->io_rtt_ms > 0.0) {
+            tailrtc_sctp_set_rtt(rtc->sctp, rtc->io_rtt_ms);
+        }
         tailrtc_sctp_start(rtc->sctp, tailrtc_now_ms());
     }
 
@@ -384,6 +387,41 @@ static void send_stun_check_to(tailrtc_t *rtc, const struct sockaddr_storage *de
                  dest_len);
 }
 
+static int has_recent_stun_tx(const tailrtc_t *rtc,
+                              const struct sockaddr_storage *dest,
+                              uint64_t now_us,
+                              uint64_t window_us)
+{
+    for (size_t i = 0; i < rtc->stun_tx_count; i++) {
+        const tailrtc_stun_tx_t *tx = &rtc->stun_txs[i];
+        if (tx->sent_us == 0 || now_us < tx->sent_us) {
+            continue;
+        }
+        if ((now_us - tx->sent_us) <= window_us &&
+            sockaddr_eq_storage(&tx->dest, dest)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void probe_initial_rtt_if_needed(tailrtc_t *rtc,
+                                        const struct sockaddr_storage *peer,
+                                        socklen_t peer_len,
+                                        uint64_t *last_stun_ms,
+                                        int *rtt_probe_attempts)
+{
+    if (rtc->io_rtt_ms > 0.0 || *rtt_probe_attempts >= 4) {
+        return;
+    }
+    if (has_recent_stun_tx(rtc, peer, tailrtc_now_us(), 50000ULL)) {
+        return;
+    }
+    send_stun_check_to(rtc, peer, peer_len);
+    *last_stun_ms = tailrtc_now_ms();
+    (*rtt_probe_attempts)++;
+}
+
 static void send_outbound_stun_checks(tailrtc_t *rtc)
 {
     if (atomic_load_explicit(&rtc->ice_connected, memory_order_relaxed) && rtc->has_remote_addr) {
@@ -416,6 +454,7 @@ static void *io_thread_main(void *arg)
     uint64_t last_stun_ms = 0;
     uint64_t last_dtls_tick_ms = 0;
     uint64_t last_sr_ms = 0;
+    int rtt_probe_attempts = 0;
     int tx_backpressure = 0;
 
     while (!atomic_load_explicit(&rtc->stop_flag, memory_order_acquire)) {
@@ -563,10 +602,13 @@ static void *io_thread_main(void *arg)
                                 if (set_active_peer(rtc, &from, from_len) == 0) {
                                     rtc->remote_nominated = use_cand ? 1 : 0;
                                     rtc->pending_peer_count = 0;
+                                    rtt_probe_attempts = 0;
                                     if (!atomic_load_explicit(&rtc->ice_connected, memory_order_relaxed)) {
                                         rtc->last_consent_ms = tailrtc_now_ms();
                                         atomic_store_explicit(&rtc->ice_connected, 1, memory_order_release);
+                                        last_dtls_tick_ms = 0;
                                     }
+                                    probe_initial_rtt_if_needed(rtc, &from, from_len, &last_stun_ms, &rtt_probe_attempts);
                                 }
                             } else if (use_cand) {
                                 if (sockaddr_eq_storage(&from, &rtc->remote_addr)) {
@@ -575,7 +617,9 @@ static void *io_thread_main(void *arg)
                                     if (!atomic_load_explicit(&rtc->ice_connected, memory_order_relaxed)) {
                                         rtc->last_consent_ms = tailrtc_now_ms();
                                         atomic_store_explicit(&rtc->ice_connected, 1, memory_order_release);
+                                        last_dtls_tick_ms = 0;
                                     }
+                                    probe_initial_rtt_if_needed(rtc, &from, from_len, &last_stun_ms, &rtt_probe_attempts);
                                 } else if (!atomic_load_explicit(&rtc->ice_connected, memory_order_relaxed) ||
                                            (!rtc->remote_nominated && !rtc->dtls_rx_seen &&
                                             !atomic_load_explicit(&rtc->dtls_connected, memory_order_acquire))) {
@@ -584,6 +628,9 @@ static void *io_thread_main(void *arg)
                                         rtc->pending_peer_count = 0;
                                         rtc->last_consent_ms = tailrtc_now_ms();
                                         atomic_store_explicit(&rtc->ice_connected, 1, memory_order_release);
+                                        last_dtls_tick_ms = 0;
+                                        rtt_probe_attempts = 0;
+                                        probe_initial_rtt_if_needed(rtc, &from, from_len, &last_stun_ms, &rtt_probe_attempts);
                                     }
                                 } else {
                                     int pidx = add_pending_peer(rtc, &from, from_len);
@@ -599,6 +646,7 @@ static void *io_thread_main(void *arg)
                                     rtc->pending_peer_count = 0;
                                     rtc->last_consent_ms = tailrtc_now_ms();
                                     atomic_store_explicit(&rtc->ice_connected, 1, memory_order_release);
+                                    last_dtls_tick_ms = 0;
                                 }
                             } else if ((pidx = find_pending_peer(rtc, &from)) >= 0) {
                                 if (atomic_load_explicit(&rtc->dtls_connected, memory_order_acquire)) {
@@ -614,6 +662,7 @@ static void *io_thread_main(void *arg)
                                 rtc->last_consent_ms = tailrtc_now_ms();
                                 if (!atomic_load_explicit(&rtc->ice_connected, memory_order_relaxed)) {
                                     atomic_store_explicit(&rtc->ice_connected, 1, memory_order_release);
+                                    last_dtls_tick_ms = 0;
                                 }
                             }
                             if (matched_sent_us > 0 && rtc->has_remote_addr &&
@@ -628,6 +677,10 @@ static void *io_thread_main(void *arg)
                                         rtc->io_rtt_ms = stun_rtt_ms;
                                     }
                                     tailrtc_mutex_unlock(&rtc->stats_lock);
+                                    tailrtc_bwe_on_rtt(&rtc->bwe, stun_rtt_ms, (int64_t)now_us);
+                                    if (rtc->sctp) {
+                                        tailrtc_sctp_set_rtt(rtc->sctp, stun_rtt_ms);
+                                    }
                                     tailrtc_update_playout_delay(rtc, stun_rtt_ms);
                                     if (atomic_load_explicit(&rtc->connected, memory_order_acquire)) {
                                         maybe_apply_initial_rtt_bwe(rtc, stun_rtt_ms);
@@ -704,18 +757,22 @@ static void *io_thread_main(void *arg)
         tx_backpressure = tailrtc_drain_tx_slab(rtc);
 
         int ice_up = atomic_load_explicit(&rtc->ice_connected, memory_order_relaxed);
+        int need_rtt_probe = (ice_up && rtc->has_remote_addr && rtc->io_rtt_ms <= 0.0 && rtt_probe_attempts < 4);
         uint64_t stun_interval = !ice_up ? 50ULL :
-            (has_unverified_pending_peer(rtc) ? 250ULL : 5000ULL);
+            (need_rtt_probe ? 150ULL : (has_unverified_pending_peer(rtc) ? 250ULL : 5000ULL));
         if (now - last_stun_ms >= stun_interval) {
             send_outbound_stun_checks(rtc);
             last_stun_ms = now;
+            if (need_rtt_probe) {
+                rtt_probe_attempts++;
+            }
         }
 
         if (atomic_load_explicit(&rtc->ice_connected, memory_order_relaxed) &&
             rtc->has_remote_addr &&
             !atomic_load_explicit(&rtc->dtls_connected, memory_order_relaxed) &&
             !atomic_load_explicit(&rtc->dtls_failed, memory_order_relaxed)) {
-            if (now - last_dtls_tick_ms >= 25ULL) {
+            if (last_dtls_tick_ms == 0 || now - last_dtls_tick_ms >= 25ULL) {
                 tailrtc_srtp_keys_t keys;
                 int drc = tailrtc_dtls_tick(rtc->dtls, &keys);
                 if (drc == 1) {

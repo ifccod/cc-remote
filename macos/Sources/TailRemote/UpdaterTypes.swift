@@ -34,6 +34,21 @@ struct UpdateManifest: Sendable {
             let raw = (xzUrls?.isEmpty == false ? xzUrls! : (xzUrl.flatMap { $0.isEmpty ? nil : [$0] } ?? []))
             return raw.compactMap { URL(string: $0) }
         }
+
+        // 只有同一发布标签下的标准附件可以作为更新源。旧清单仍可只提供 ZIP。
+        func release(version: String, notes: String, preferXZ: Bool) -> UpdateRelease? {
+            guard version.range(of: #"^[0-9]+\.[0-9]+\.[0-9]+$"#, options: .regularExpression) != nil else { return nil }
+            let base = "https://github.com/ifccod/cc-remote/releases/download/lanremote-v\(version)/\(InstalledAppBundle.releaseName)-\(version)-arm64"
+            let hex = "^[a-fA-F0-9]{64}$"
+            guard resolvedURLs.map(\.absoluteString) == [base + ".zip"],
+                  sha256.range(of: hex, options: .regularExpression) != nil else { return nil }
+            if preferXZ, let xzSha256, xzSha256.range(of: hex, options: .regularExpression) != nil,
+               resolvedXzURLs.map(\.absoluteString) == [base + ".tar.xz"] {
+                return UpdateRelease(version: version, notes: notes, urls: resolvedXzURLs + resolvedURLs,
+                                     sha256: sha256.lowercased(), xzSha256: xzSha256.lowercased())
+            }
+            return UpdateRelease(version: version, notes: notes, urls: resolvedURLs, sha256: sha256.lowercased())
+        }
     }
 
     let version: String?
@@ -75,9 +90,7 @@ struct UpdateManifest: Sendable {
     }
 
     func assetForCurrentMac() -> PlatformAsset? {
-        #if LANREMOTE_VIEWER
-        return platforms["viewer-macos-arm64"]
-        #elseif arch(arm64)
+        #if arch(arm64)
         return platforms["macos-arm64"] ?? platforms["macos"]
         #else
         return platforms["macos-x86_64"] ?? platforms["macos"]
@@ -90,6 +103,11 @@ struct UpdateRelease: Equatable, Sendable {
     let notes: String
     let urls: [URL]
     let sha256: String
+    var xzSha256: String? = nil
+
+    func digest(for file: URL) -> String {
+        file.lastPathComponent.hasSuffix(".tar.xz") ? (xzSha256 ?? "") : sha256
+    }
 }
 
 enum SemVer {
@@ -130,13 +148,8 @@ enum SemVer {
 }
 
 struct InstalledAppBundle: Equatable, Sendable {
-    #if LANREMOTE_VIEWER
-    static let expectedBundleIdentifier = "com.ifccod.lanremote.viewer"
-    static let releaseName = "LanRemote-Viewer"
-    #else
     static let expectedBundleIdentifier = "com.ifccod.lanremote"
     static let releaseName = "CCRemote"
-    #endif
     static let expectedPackageType = "APPL"
 
     let bundleURL: URL

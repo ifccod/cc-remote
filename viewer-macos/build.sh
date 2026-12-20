@@ -1,12 +1,17 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+mode=${1:---unified}
+case "$mode" in
+    --unified|--test|--test-native) ;;
+    *) printf '用法：%s [--unified|--test|--test-native]\n' "$0" >&2; exit 2 ;;
+esac
 out="$PWD/viewer-macos/.build"
 mkdir -p "$out"
 work=$(mktemp -d "$out/build.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 # 轻量视频路径测试不下载、不链接 WebRTC，也不需要 SwiftPM。
-if [[ ${1:-} == --test-native ]]; then
+if [[ $mode == --test-native ]]; then
     for unit in rtp_rtcp video_depacketizer; do
         clang -std=c11 -Wall -Wextra -Werror -O2 -Itailrtc/include -Itailrtc/src -c "tailrtc/src/$unit.c" -o "$work/$unit.o"
     done
@@ -31,15 +36,23 @@ sdk="$work/sdk/WebRTC.xcframework/macos-x86_64_arm64"
 common=(-target arm64-apple-macosx13.0 -F "$sdk" macos/Tests/MediaTransportTests/ReceiverDecoder.swift
     macos/Sources/TailRemote/Media/NativeVideoDecoder.swift
     macos/Sources/TailRemote/Platform/MacKeyCodes.swift viewer-macos/{Input,Tailnet,Connection,Desktop,Clipboard}.swift)
-if [[ ${1:-} == --unified ]]; then
-    swiftc -O -whole-module-optimization -parse-as-library -D CC_UNIFIED -module-name CCViewer \
+if [[ $mode == --unified ]]; then
+    # 与 macos/build.sh 主机 release 的 Swift 体积参数保持一致；隐藏参数按编译器支持探测。
+    size_flags=(-Osize -Xfrontend -disable-reflection-metadata)
+    frontend_help="$(swiftc -frontend -help-hidden 2>/dev/null || true)"
+    for flag in -disable-async-frame-push-pop-metadata -disable-concrete-type-metadata-mangled-name-accessors \
+        -disable-generic-metadata-prespecialization -disable-preallocated-instantiation-caches \
+        -disable-cond-fail-message-annotation -mergeable-traps; do
+        if grep -Eq -- "(^|[[:space:]])${flag}([[:space:]]|$)" <<< "$frontend_help"; then size_flags+=(-Xfrontend "$flag"); fi
+    done
+    swiftc "${size_flags[@]}" -whole-module-optimization -parse-as-library -module-name CCViewer \
         -emit-module -emit-module-path "$work/CCViewer.swiftmodule" -emit-object -o "$work/CCViewer.o" \
         "${common[@]}" viewer-macos/App.swift
     CC_VIEWER_DIR="$work" CC_WEBRTC_SDK="$sdk" bash macos/build.sh --release
     TAILREMOTE_SETTINGS_PATH="$work/check.json" macos/.build/LanRemote.app/Contents/MacOS/LanRemote --check
     exit 0
 fi
-if [[ ${1:-} == --test ]]; then
+if [[ $mode == --test ]]; then
     swiftc -DCC_UNIFIED macos/Sources/TailRemote/Bonjour.swift tests/macos/BonjourTests.swift -o "$work/bonjour"
     "$work/bonjour"
     swiftc "${common[@]}" -Xlinker -rpath -Xlinker "$sdk" viewer-macos/Tests/HTTPSignaling.swift -o "$work/signaling"
@@ -60,6 +73,8 @@ if [[ ${1:-} == --test ]]; then
     TAILREMOTE_SKIP_WEBRTC=1 swift build --build-system native --package-path macos --product TailRemote
     b=$(TAILREMOTE_SKIP_WEBRTC=1 swift build --build-system native --package-path macos --show-bin-path)
     restore_lock
+    # 测延迟时按发布模式优化控制端，避免调试版逐字节扫描开销影响 WebRTC 的渲染时序。
+    if [[ ${CC_BENCHMARK:-0} == 1 ]]; then common+=(-Osize); fi
     swiftc "${common[@]}" -D LOOPBACK_TEST -D DECODER_PROBE -Xlinker -rpath -Xlinker "$sdk" -I "$b" -I "$b/CTailRTC.build" \
         -I "$b/VirtualDisplay.build" -I "$b/Modules" viewer-macos/App.swift viewer-macos/Tests/Loopback.swift \
         macos/Tests/MediaTransportTests/SyntheticMediaGenerator.swift @"$b/TailRemote.product/Objects.LinkFileList" \
@@ -68,32 +83,3 @@ if [[ ${1:-} == --test ]]; then
     CC_NATIVE_H264=1 "$work/loopback"
     exit 0
 fi
-app="$work/LanRemote Viewer.app"
-contents="$app/Contents"
-mkdir -p "$contents"/{MacOS,Frameworks,Resources}
-cp viewer-macos/Info.plist "$contents/Info.plist"
-cp macos/Packaging/TailRemote.icns "$contents/Resources/Viewer.icns"
-cp LICENSE "$contents/Resources/AGPL-3.0.txt"
-cp THIRD_PARTY_LICENSES.md "$contents/Resources/"
-cp "$sdk/../LICENSE" "$contents/Resources/WebRTC-LICENSE.txt"
-swiftc -O -D LANREMOTE_VIEWER "${common[@]}" macos/Sources/TailRemote/{Updater,UpdaterTypes,NonModalAlert,UI/AppLanguage,UI/AppLanguageStrings}.swift viewer-macos/App.swift -Xlinker -rpath -Xlinker '@executable_path/../Frameworks' -o "$contents/MacOS/LanRemoteViewer"
-framework="$contents/Frameworks/WebRTC.framework"
-ditto "$sdk/WebRTC.framework" "$framework"
-# ditto --arch arm64 keeps x86_64 on macOS 27, so thin the fat SDK binary explicitly.
-lipo -thin arm64 "$sdk/WebRTC.framework/Versions/A/WebRTC" -output "$framework/Versions/A/WebRTC"
-# Headers and Clang modules are build-time inputs and are not needed at runtime.
-rm -rf "$framework/Versions/A/Headers" "$framework/Versions/A/Modules"
-rm -f "$framework/Headers" "$framework/Modules"
-strip -x "$framework/Versions/A/WebRTC"
-strip -x "$contents/MacOS/LanRemoteViewer"
-source macos/signing.sh
-identity=${SIGN_IDENTITY:--}
-codesign --force --timestamp=none --sign "$identity" "$framework"
-codesign --force --timestamp=none --sign "$identity" "$app"
-codesign --verify --deep --strict "$app"
-version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$contents/Info.plist")
-ditto -c -k --keepParent --norsrc "$app" "$work/Viewer.zip"
-if [[ -e "$out/LanRemote Viewer.app" ]]; then mv "$out/LanRemote Viewer.app" "$work/previous.app"; fi
-mv "$app" "$out/"
-mv "$work/Viewer.zip" "$out/LanRemote-Viewer-$version-arm64.zip"
-printf '构建完成 %s\n' "$out/LanRemote Viewer.app"

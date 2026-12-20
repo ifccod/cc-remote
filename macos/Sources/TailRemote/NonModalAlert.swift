@@ -36,12 +36,7 @@ final class NonModalAlert: NSObject {
         let makeOnButton: (NSAlert) -> (NSApplication.ModalResponse, NSButton) -> Bool = { alert in
             { response, button in
                 guard response == .alertSecondButtonReturn else { return false }
-                #if LANREMOTE_VIEWER
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(rawError, forType: .string)
-                #else
                 AITroubleshoot.copyPrompt(context: context, error: rawError, status: status)
-                #endif
                 alert.informativeText = AppLanguage.t("ai.copied")
                 button.title = AppLanguage.t("share.copied")
                 button.isEnabled = false

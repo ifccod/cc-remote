@@ -87,6 +87,8 @@ typedef struct session_cb_state_s {
     _Atomic int connected_count;
     _Atomic int disconnected_count;
     _Atomic int keyframe_req_count;
+    _Atomic int target_bitrate_cb_count;
+    _Atomic uint32_t last_target_bitrate_bps;
     _Atomic int destroy_cb_done;
     int destroy_on_disconnect;
     _Atomic(tailrtc_t *) rtc_handle;
@@ -121,6 +123,13 @@ static void on_keyframe_cb(void *ud)
 {
     session_cb_state_t *st = (session_cb_state_t *)ud;
     atomic_fetch_add(&st->keyframe_req_count, 1);
+}
+
+static void on_target_bitrate_cb(void *ud, uint32_t bitrate_bps)
+{
+    session_cb_state_t *st = (session_cb_state_t *)ud;
+    atomic_store(&st->last_target_bitrate_bps, bitrate_bps);
+    atomic_fetch_add(&st->target_bitrate_cb_count, 1);
 }
 
 static void on_dc_open_session_cb(void *ud, const char *label)
@@ -1353,6 +1362,172 @@ static void run_tailscale_only_rejection_scenario(void)
 #endif
 }
 
+static void run_candidate_less_offer_stun_rtt_and_bwe_start_scenario(void)
+{
+    session_cb_state_t cb_state;
+    memset(&cb_state, 0, sizeof(cb_state));
+    atomic_init(&cb_state.connected_count, 0);
+    atomic_init(&cb_state.disconnected_count, 0);
+    atomic_init(&cb_state.target_bitrate_cb_count, 0);
+    atomic_init(&cb_state.last_target_bitrate_bps, 0u);
+
+    tailrtc_config_t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.user_data = &cb_state;
+    cfg.on_connected = on_connected_cb;
+    cfg.on_disconnected = on_disconnected_cb;
+    cfg.on_target_bitrate = on_target_bitrate_cb;
+    cfg.max_bitrate_bps = 40000000u;
+    cfg.min_bitrate_bps = 300000u;
+    cfg.mtu = 1200u;
+
+    tailrtc_t *rtc = tailrtc_create(&cfg);
+    CHECK(rtc != NULL);
+
+    uint16_t server_port = tailrtc_local_port(rtc);
+    CHECK(server_port > 0);
+
+    uint16_t peer_port = 0;
+    tailrtc_sock_t peer_sock = make_loopback_udp_sock(&peer_port);
+    (void)peer_port;
+
+    tailrtc_dtls_t *peer_dtls = tailrtc_dtls_create();
+    CHECK(peer_dtls != NULL);
+
+    const char *peer_ufrag = "fastufrg";
+    const char *peer_pwd = "fastpassword123456789012";
+    char offer_sdp[2048];
+    int olen = snprintf(
+        offer_sdp, sizeof(offer_sdp),
+        "v=0\r\n"
+        "o=- 5001 2 IN IP4 127.0.0.1\r\n"
+        "s=-\r\n"
+        "t=0 0\r\n"
+        "a=group:BUNDLE 0\r\n"
+        "m=video 9 UDP/TLS/RTP/SAVPF 104\r\n"
+        "c=IN IP4 127.0.0.1\r\n"
+        "a=ice-ufrag:%s\r\n"
+        "a=ice-pwd:%s\r\n"
+        "a=fingerprint:sha-256 %s\r\n"
+        "a=setup:active\r\n"
+        "a=mid:0\r\n"
+        "a=recvonly\r\n"
+        "a=rtcp-mux\r\n"
+        "a=extmap:3 http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01\r\n"
+        "a=extmap:5 http://www.webrtc.org/experiments/rtp-hdrext/playout-delay\r\n"
+        "a=rtpmap:104 H264/90000\r\n"
+        "a=rtcp-fb:104 transport-cc\r\n"
+        "a=fmtp:104 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=640032\r\n",
+        peer_ufrag, peer_pwd, tailrtc_dtls_fingerprint(peer_dtls));
+    CHECK(olen > 0 && (size_t)olen < sizeof(offer_sdp));
+
+    const char *host_ips[] = {"127.0.0.1"};
+    char answer_sdp[4096];
+    CHECK(tailrtc_handle_offer(rtc, offer_sdp, host_ips, 1, answer_sdp, sizeof(answer_sdp)) == 0);
+    CHECK(rtc->remote_candidate_count == 0);
+
+    char srv_ufrag[64], srv_pwd[128], srv_fp[128];
+    CHECK(parse_answer_field(answer_sdp, "a=ice-ufrag:", srv_ufrag, sizeof(srv_ufrag)) == 0);
+    CHECK(parse_answer_field(answer_sdp, "a=ice-pwd:", srv_pwd, sizeof(srv_pwd)) == 0);
+    CHECK(parse_answer_field(answer_sdp, "a=fingerprint:sha-256 ", srv_fp, sizeof(srv_fp)) == 0);
+
+    peer_udp_ctx_t pctx;
+    memset(&pctx, 0, sizeof(pctx));
+    pctx.sock = peer_sock;
+    pctx.server_addr.sin_family = AF_INET;
+    pctx.server_addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    pctx.server_addr.sin_port = htons(server_port);
+
+    CHECK(tailrtc_dtls_start(peer_dtls, 0, srv_fp, peer_dtls_send, &pctx) == 0);
+
+    /* Peer initiates ICE without prior offer candidates; host must immediately probe RTT. */
+    const uint8_t tx_id[12] = {0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5A, 0x5B, 0x5C};
+    uint8_t stun_req[256];
+    int slen = tailrtc_stun_build_binding_request(
+        srv_ufrag, peer_ufrag, srv_pwd, 0x5566778899AABBCCULL, tx_id, stun_req, sizeof(stun_req));
+    CHECK(slen > 20);
+    uint64_t stun_sent_ms = tailrtc_now_ms();
+    CHECK(tailrtc_sendto(peer_sock, stun_req, (size_t)slen, 0,
+                 (const struct sockaddr *)&pctx.server_addr, sizeof(pctx.server_addr)) == slen);
+
+    tailrtc_srtp_keys_t peer_keys;
+    memset(&peer_keys, 0, sizeof(peer_keys));
+    int peer_dtls_done = 0;
+    int dtls_kicked = 0;
+    int saw_host_stun_req = 0;
+    uint64_t host_stun_req_ms = 0;
+    tailrtc_stats_t st;
+    memset(&st, 0, sizeof(st));
+    uint64_t deadline = tailrtc_now_ms() + 3000ULL;
+
+    while (tailrtc_now_ms() < deadline) {
+        tailrtc_get_stats(rtc, &st);
+        if (st.ice_connected && !dtls_kicked) {
+            CHECK(tailrtc_dtls_tick(peer_dtls, &peer_keys) >= 0);
+            dtls_kicked = 1;
+        }
+        if (peer_dtls_done &&
+            atomic_load(&cb_state.connected_count) == 1 &&
+            saw_host_stun_req &&
+            st.rtt_ms > 0.0 &&
+            (st.rtt_ms >= 20.0 || atomic_load(&cb_state.target_bitrate_cb_count) >= 1)) {
+            break;
+        }
+        if (test_poll_read(peer_sock, 10)) {
+            uint8_t rx[2048];
+            for (;;) {
+                ssize_t n = tailrtc_recvfrom(peer_sock, rx, sizeof(rx), 0, NULL, NULL);
+                if (n <= 0) break;
+                tailrtc_pkt_kind_t k = tailrtc_demux_packet(rx, (size_t)n);
+                if (k == TAILRTC_PKT_STUN) {
+                    int is_req = 0, use_cand = 0, is_resp = 0, matched_idx = -1, stun_err = 0;
+                    uint8_t sresp[128];
+                    int rlen = tailrtc_stun_handle_packet(
+                        rx, (size_t)n, (const struct sockaddr *)&pctx.server_addr,
+                        peer_ufrag, peer_pwd, srv_ufrag, srv_pwd,
+                        NULL, 0, sresp, sizeof(sresp),
+                        &is_req, &use_cand, &is_resp, &matched_idx, &stun_err);
+                    if (rlen > 0 && is_req) {
+                        if (!saw_host_stun_req) {
+                            saw_host_stun_req = 1;
+                            host_stun_req_ms = tailrtc_now_ms();
+                        }
+                        CHECK(tailrtc_sendto(peer_sock, sresp, (size_t)rlen, 0,
+                            (const struct sockaddr *)&pctx.server_addr, sizeof(pctx.server_addr)) == rlen);
+                    }
+                } else if (k == TAILRTC_PKT_DTLS && !peer_dtls_done) {
+                    int r = tailrtc_dtls_feed_packet(peer_dtls, rx, (size_t)n, &peer_keys);
+                    CHECK(r >= 0);
+                    if (r == 1) peer_dtls_done = 1;
+                }
+            }
+        }
+        if (dtls_kicked && !peer_dtls_done) {
+            int r = tailrtc_dtls_tick(peer_dtls, &peer_keys);
+            CHECK(r >= 0);
+            if (r == 1) peer_dtls_done = 1;
+        }
+    }
+
+    tailrtc_get_stats(rtc, &st);
+    CHECK(peer_dtls_done == 1);
+    CHECK(st.connected == 1);
+    CHECK(saw_host_stun_req == 1);
+    CHECK(host_stun_req_ms >= stun_sent_ms && (host_stun_req_ms - stun_sent_ms) < 500ULL);
+    CHECK(st.rtt_ms > 0.0);
+    if (st.rtt_ms < 15.0) {
+        CHECK(st.target_bitrate_bps == 18000000u);
+        CHECK(atomic_load(&cb_state.target_bitrate_cb_count) >= 1);
+        CHECK(atomic_load(&cb_state.last_target_bitrate_bps) == 18000000u);
+    } else if (st.rtt_ms < 20.0) {
+        CHECK(st.target_bitrate_bps == 10000000u);
+    }
+
+    tailrtc_destroy(rtc);
+    tailrtc_dtls_destroy(peer_dtls);
+    tailrtc_sock_close(peer_sock);
+}
+
 int main(void)
 {
 #if defined(_WIN32)
@@ -1380,6 +1555,9 @@ int main(void)
 
     /* Scenario 5: Tailscale-only enforcement rejects non-Tailscale candidates & packets */
     run_tailscale_only_rejection_scenario();
+
+    /* Scenario 6: Candidate-less offer triggers immediate STUN RTT probe and LAN BWE start */
+    run_candidate_less_offer_stun_rtt_and_bwe_start_scenario();
 
     printf("test_session: PASS\n");
     return 0;

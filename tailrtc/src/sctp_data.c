@@ -501,7 +501,7 @@ void sctp_handle_data(tailrtc_sctp_t *sctp,
             sctp_send_sack(sctp);
         } else if (!sctp->sack_pending) {
             sctp->sack_pending = 1;
-            sctp->sack_expire_ms = now_ms + 20ULL;
+            sctp->sack_expire_ms = now_ms + 10ULL;
         }
     } else if (diff < SCTP_RX_OOO_SLOTS) {
         sctp_rx_ooo_t *slot = &sctp->rx_ooo[tsn & SCTP_RX_OOO_MASK];
@@ -739,9 +739,9 @@ void sctp_handle_sack(tailrtc_sctp_t *sctp,
 
     if (sctp->tx_tail == sctp->tx_next_send) {
         sctp->t3_active = 0;
-        sctp->rto_ms = 200ULL;
+        sctp->rto_ms = sctp->rto_base_ms;
     } else if (cum_advanced) {
-        sctp->rto_ms = 200ULL;
+        sctp->rto_ms = sctp->rto_base_ms;
         sctp->t3_active = 1;
         sctp->t3_expire_ms = now_ms + sctp->rto_ms;
     }

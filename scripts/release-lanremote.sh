@@ -21,7 +21,6 @@ cd "$(dirname "$0")/.."
 
 repo=ifccod/cc-remote
 host=macos/.build/LanRemote.app
-viewer='viewer-macos/.build/LanRemote Viewer.app'
 pinfile="$HOME/Library/Application Support/LanRemote/signing-identity"
 [[ -f "$pinfile" ]] || fail "缺少固定签名指纹 $pinfile"
 pin=$(<"$pinfile")
@@ -31,15 +30,17 @@ version=$(plist "$host" CFBundleShortVersionString)
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "版本格式错误 $version"
 tag="lanremote-v$version"
 out=".build/lanremote-$version"
-assets=("CCRemote-$version-arm64.zip" "LanRemote-Viewer-$version-arm64.zip" SHA256SUMS latest.json)
+zip="CCRemote-$version-arm64.zip"
+xz_name="CCRemote-$version-arm64.tar.xz"
+assets=("$zip" "$xz_name" SHA256SUMS latest.json)
 
 verify_app() {
-    local app=$1 id=$2 actual exe
+    local app=$1 id=com.ifccod.lanremote actual exe
     actual=$(plist "$app" CFBundleShortVersionString)
     [[ "$actual" == "$version" ]] || fail "$app 版本为 ${actual}，应为 $version"
     [[ $(plist "$app" CFBundleIdentifier) == "$id" ]] || fail "$app 的 bundle ID 应为 $id"
     exe=$(plist "$app" CFBundleExecutable)
-    [[ "$exe" == "$3" ]] || fail "$app 可执行文件名应为 $3"
+    [[ "$exe" == LanRemote ]] || fail "$app 可执行文件名应为 LanRemote"
     lipo "$app/Contents/MacOS/$exe" -verify_arch arm64 || fail "$app 不支持 arm64"
     codesign --verify --deep --strict -R="identifier \"$id\" and certificate leaf = H\"$pin\"" "$app" ||
         fail "$app 签名不完整或与固定指纹不匹配"
@@ -47,25 +48,31 @@ verify_app() {
     [[ $(lipo -archs "$app/Contents/Frameworks/WebRTC.framework/WebRTC") == arm64 ]] ||
         fail "$app 内嵌 WebRTC 不是单架构 arm64"
 }
-verify_app "$host" com.ifccod.lanremote LanRemote
-verify_app "$viewer" com.ifccod.lanremote.viewer LanRemoteViewer
+verify_app "$host"
 
 mkdir -p .build
 work=$(mktemp -d "$PWD/.build/.lanremote.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 cp "$notes" "$work/notes.md"
 ditto "$host" "$work/CC远程.app"
-pack() {
-    # 显式标记 ZIP 路径使用 UTF-8，避免非 macOS 解压工具误读中文名称。
-    /usr/bin/tar --format zip --options zip:hdrcharset=UTF-8 --no-mac-metadata -cf "$work/$2" -C "${1%/*}" "${1##*/}"
-    ditto -x -k "$work/$2" "$work/check"
-    verify_app "$work/check/${1##*/}" "$3" "$4"
-}
-pack "$work/CC远程.app" "${assets[0]}" com.ifccod.lanremote LanRemote
-pack "$viewer" "${assets[1]}" com.ifccod.lanremote.viewer LanRemoteViewer
+# 显式标记 ZIP 路径使用 UTF-8，避免非 macOS 解压工具误读中文名称。
+/usr/bin/tar --format zip --options zip:hdrcharset=UTF-8,zip:compression-level=9 --no-mac-metadata -cf "$work/$zip" -C "$work" 'CC远程.app'
+# 旧客户端仍只识别标准 ZIP。重压后再解包核验签名和中文目录名。
+if command -v advzip >/dev/null; then advzip -z -4 -i 5 "$work/$zip"; fi
+ditto -x -k "$work/$zip" "$work/check"
+verify_app "$work/check/CC远程.app"
 (
     cd "$work"
-    shasum -a 256 "${assets[0]}" "${assets[1]}" > SHA256SUMS
+    # ARM64 指令过滤需要 XZ 5.4 以上，缺少时用系统 tar 的标准 XZ 编码。
+    if command -v xz >/dev/null && xz --arm64 --lzma2 -c </dev/null >/dev/null 2>&1; then
+        /usr/bin/tar --no-mac-metadata -cf - 'CC远程.app' | xz -T1 --arm64 --lzma2=preset=9e,dict=16MiB -c > "$xz_name"
+    else
+        /usr/bin/tar --no-mac-metadata -cJf "$xz_name" 'CC远程.app'
+    fi
+    mkdir check-xz
+    /usr/bin/tar -xJf "$xz_name" -C check-xz
+    verify_app 'check-xz/CC远程.app'
+    shasum -a 256 "$zip" "$xz_name" > SHA256SUMS
     python3 -I - "$version" "https://github.com/$repo/releases/download/$tag" <<'PY'
 import json, sys
 from pathlib import Path
@@ -73,13 +80,12 @@ version, base = sys.argv[1:]
 notes = Path('notes.md').read_text(encoding='utf-8').strip()
 if not notes:
     sys.exit('发布说明不能为空')
-platforms = {}
-for key, line in zip(('macos-arm64', 'viewer-macos-arm64'), Path('SHA256SUMS').read_text().splitlines()):
-    digest, name = line.split()
-    url = f'{base}/{name}'
-    # 2.4.0 会优先读取 urls 并严格匹配改名前的地址，GitHub 将其重定向到新仓库。
-    legacy = url.replace('/ifccod/cc-remote/', '/ifccod/tailremote/')
-    platforms[key] = {'url': url, 'urls': [legacy], 'sha256': digest}
+(digest, name), (xz_digest, xz_name) = [line.split() for line in Path('SHA256SUMS').read_text().splitlines()]
+url = f'{base}/{name}'
+# 2.4.0 优先读取改名前的地址，GitHub 会重定向到新仓库。
+legacy = url.replace('/ifccod/cc-remote/', '/ifccod/tailremote/')
+platforms = {'macos-arm64': {'url': url, 'urls': [legacy], 'sha256': digest,
+                            'xzUrl': f'{base}/{xz_name}', 'xzSha256': xz_digest}}
 manifest = {'version': version, 'notes': notes, 'platforms': platforms}
 Path('latest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
 PY

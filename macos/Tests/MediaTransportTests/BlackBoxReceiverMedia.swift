@@ -222,6 +222,8 @@ final class VideoFrameCollector: NSObject, RTCVideoRenderer {
         let sustainedDistinctFps: Double
         let latencyP50Ms: Double
         let latencyP95Ms: Double
+        let latencyP99Ms: Double
+        let frameGapP95Ms: Double
         let latencySampleCount: Int
     }
 
@@ -277,6 +279,7 @@ final class VideoFrameCollector: NSObject, RTCVideoRenderer {
                 }
             }
             let sortedLat = _latenciesMs.sorted()
+            let gaps = zip(slice, slice.dropFirst()).compactMap { $1 >= $0 ? Double($1 - $0) / 1e6 : nil }.sorted()
             return Snapshot(
                 count: _count,
                 distinctMatchedCount: _matchedFrameTimestampsNs.count,
@@ -285,6 +288,8 @@ final class VideoFrameCollector: NSObject, RTCVideoRenderer {
                 sustainedDistinctFps: sustainedDistinctFps,
                 latencyP50Ms: Self.percentile(sortedLat, 0.50),
                 latencyP95Ms: Self.percentile(sortedLat, 0.95),
+                latencyP99Ms: Self.percentile(sortedLat, 0.99),
+                frameGapP95Ms: Self.percentile(gaps, 0.95),
                 latencySampleCount: sortedLat.count
             )
         }
@@ -301,35 +306,9 @@ final class VideoFrameCollector: NSObject, RTCVideoRenderer {
     private static func extractOpticalFrameID(from frame: RTCVideoFrame) -> UInt16? {
         guard frame.width >= 512, frame.height >= 16 else { return nil }
         if let cvBuf = frame.buffer as? RTCCVPixelBuffer {
-            let pb = cvBuf.pixelBuffer
-            CVPixelBufferLockBaseAddress(pb, .readOnly)
-            defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
-            guard let yBase = CVPixelBufferGetBaseAddressOfPlane(pb, 0)?.assumingMemoryBound(to: UInt8.self) else {
-                return nil
-            }
-            let stride = CVPixelBufferGetBytesPerRowOfPlane(pb, 0)
-            return decodeTag(yBase: yBase, stride: stride)
+            return SyntheticVideoGenerator.frameID(in: cvBuf.pixelBuffer)
         }
         let i420 = frame.buffer.toI420()
-        return decodeTag(yBase: i420.dataY, stride: Int(i420.strideY))
-    }
-
-    private static func decodeTag(yBase: UnsafePointer<UInt8>, stride: Int) -> UInt16? {
-        var tag: UInt32 = 0
-        for bit in 0..<32 {
-            // Average a 4x4 patch at the center of each 16x16 block for codec-noise immunity.
-            let x0 = bit * 16 + 6
-            var sum = 0
-            for r in 6..<10 {
-                let row = yBase + r * stride + x0
-                sum += Int(row[0]) + Int(row[1]) + Int(row[2]) + Int(row[3])
-            }
-            let avg = sum >> 4
-            tag = (tag << 1) | (avg >= 128 ? 1 : 0)
-        }
-        let hi = UInt16(truncatingIfNeeded: tag >> 16)
-        let lo = UInt16(truncatingIfNeeded: tag & 0xFFFF)
-        guard hi == ~lo else { return nil }
-        return hi
+        return SyntheticVideoGenerator.decodeTag(yBase: i420.dataY, stride: Int(i420.strideY))
     }
 }

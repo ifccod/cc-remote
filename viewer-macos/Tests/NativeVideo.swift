@@ -214,26 +214,35 @@ import WebRTC
             for i in 0..<3 {
                 verify(try decoder.decode(frames[i].picture, timestamp90k: UInt32(i * 3000)), frames[i])
             }
-            // 第 3 帧丢失，第 4 帧不可用，第 5 帧只带关键帧图像，复用缓存参数集。
+            precondition(decoder.sessionCreateCount == 1, "首次解码应只创建 1 次硬件会话")
+            // 第 3 帧丢失，第 4 帧不可用，第 5 帧只带关键帧图像，复用缓存参数集和已有解码会话。
             try skip(frames[4].picture, lost: true)
             for i in 5..<8 { verify(try decoder.decode(frames[i].picture), frames[i]) }
+            precondition(decoder.sessionCreateCount == 1, "同参数集丢帧恢复不应重建解码会话")
             try skip(resized[0].sets)
             try skip(resized[1].picture)
             for frame in resized {
                 let packet = (frame.key ? frame.sets : Data()) + frame.picture
                 verify(try decoder.decode(packet, timestamp90k: UInt32(frame.index * 3000)), frame)
             }
+            precondition(decoder.sessionCreateCount == 2, "参数集变化后应重建解码会话")
             do {
                 _ = try decoder.decode(Data([0, 0, 1]))
                 preconditionFailure("空 NAL 未被拒绝")
             } catch NativeVideoDecoder.DecodeError.malformedFrame {}
             try skip(resized[6].picture)
             verify(try decoder.decode(resized[5].picture, missingFrames: true), resized[5])
+            precondition(decoder.sessionCreateCount == 2, "坏帧与同参数集关键帧恢复不应重建解码会话")
             decoder.reset()
             decoder.reset()
             try skip(resized[5].picture)
             verify(try decoder.decode(frames[0].sets + frames[0].picture), frames[0])
-            print("\(codec) 回环通过，640×360 和 960×540，关键帧、帧间预测、图案、参数集切换、丢帧恢复和重置均已验证")
+            precondition(decoder.sessionCreateCount == 3, "reset 后应重新创建解码会话")
+            let epbInput = Data([0, 0, 1, 0x65, 0x00, 0x00, 0x03, 0xAA, 0, 0, 1, 0x41, 0xBB, 0x00, 0x00])
+            let epbOut = try NativeVideoDecoder.fourByteAnnexB(epbInput)
+            precondition(epbOut == Data([0, 0, 0, 1, 0x65, 0x00, 0x00, 0x03, 0xAA, 0, 0, 0, 1, 0x41, 0xBB]),
+                         "Annex B 扫描未正确保留防竞争字节或剥离尾零")
+            print("\(codec) 回环通过，640×360 和 960×540，关键帧、帧间预测、图案、参数集切换、免重建丢帧恢复和重置均已验证")
         }
     }
 }

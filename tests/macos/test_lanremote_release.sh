@@ -4,10 +4,10 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 work=$(mktemp -d "${TMPDIR:-/tmp}/lanremote-test.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
-mkdir -p "$work"/{scripts,macos/.build,viewer-macos/.build,bin} "$work/Library/Application Support/LanRemote"
+mkdir -p "$work"/{scripts,macos/.build,bin} "$work/Library/Application Support/LanRemote"
 cp scripts/release-lanremote.sh "$work/scripts/"
 cp "$HOME/Library/Application Support/LanRemote/signing-identity" "$work/Library/Application Support/LanRemote/"
-for app in macos/.build/LanRemote.app 'viewer-macos/.build/LanRemote Viewer.app'; do ditto "$app" "$work/$app"; done
+ditto macos/.build/LanRemote.app "$work/macos/.build/LanRemote.app"
 cd "$work"
 export HOME="$work" PATH="$work/bin:/usr/bin:/bin"
 printf '离线测试 "版本"\n\n第二行。\n' > 'notes file.md'
@@ -32,7 +32,7 @@ printf '%s\n' "$2" >> "$HOME/calls"
 case "$2" in
     create)
         [[ $6 == --target && $7 == "$commit" && $8 == --draft && $9 == --title && ${10} == 'CC 远程 9.8.7' ]]
-        [[ ${11} == --notes-file && ${13} == CCRemote-9.8.7-arm64.zip && $# == 16 ]]
+        [[ ${11} == --notes-file && ${13} == CCRemote-9.8.7-arm64.zip && ${14} == CCRemote-9.8.7-arm64.tar.xz && ${15} == SHA256SUMS && ${16} == latest.json && $# == 16 ]]
         cmp "${12}" "$HOME/notes file.md"
         shift 12
         shasum -a 256 "$@" > "$HOME/assets" ;;
@@ -56,7 +56,7 @@ SH
 cat > bin/plutil <<'SH'
 #!/bin/bash
 if [[ $2 == CFBundleShortVersionString ]]; then
-    if [[ $scenario == mismatch && $6 == *Viewer* ]]; then printf '9.8.6\n'; else printf '9.8.7\n'; fi
+    if [[ $scenario == mismatch && $6 == */check/* ]]; then printf '9.8.6\n'; else printf '9.8.7\n'; fi
 else
     exec /usr/bin/plutil "$@"
 fi
@@ -80,15 +80,25 @@ import hashlib, json, pathlib, zipfile
 p = pathlib.Path
 m = json.loads(p('latest.json').read_text())
 assert m['version'] == '9.8.7' and m['notes'] == p('../../notes file.md').read_text().strip()
-for key, stem, app in [('macos-arm64', 'CCRemote', 'CC远程'), ('viewer-macos-arm64', 'LanRemote-Viewer', 'LanRemote Viewer')]:
-    name = f'{stem}-9.8.7-arm64.zip'
-    assert m['platforms'][key] == dict(url='https://github.com/ifccod/cc-remote/releases/download/lanremote-v9.8.7/' + name,
-                                       urls=['https://github.com/ifccod/tailremote/releases/download/lanremote-v9.8.7/' + name],
-                                       sha256=hashlib.sha256(p(name).read_bytes()).hexdigest())
-    with zipfile.ZipFile(name) as z:
-        assert {f.split('/')[0] for f in z.namelist()} == {app + '.app'}
-        assert f'{app}.app/Contents/Frameworks/WebRTC.framework/WebRTC' in z.namelist()
+name = 'CCRemote-9.8.7-arm64.zip'
+xz = 'CCRemote-9.8.7-arm64.tar.xz'
+assert {f.name for f in p('.').iterdir()} == {name, xz, 'SHA256SUMS', 'latest.json'}
+digest = hashlib.sha256(p(name).read_bytes()).hexdigest()
+xz_digest = hashlib.sha256(p(xz).read_bytes()).hexdigest()
+assert p('SHA256SUMS').read_text().split() == [digest, name, xz_digest, xz]
+assert m['platforms'] == {'macos-arm64': dict(
+    url='https://github.com/ifccod/cc-remote/releases/download/lanremote-v9.8.7/' + name,
+    urls=['https://github.com/ifccod/tailremote/releases/download/lanremote-v9.8.7/' + name],
+    sha256=digest, xzSha256=xz_digest,
+    xzUrl='https://github.com/ifccod/cc-remote/releases/download/lanremote-v9.8.7/' + xz)}
+with zipfile.ZipFile(name) as z:
+    assert {f.split('/')[0] for f in z.namelist()} == {'CC远程.app'}
+    assert 'CC远程.app/Contents/Frameworks/WebRTC.framework/WebRTC' in z.namelist()
 PY
+    mkdir zip-contents xz-contents
+    ditto -x -k CCRemote-9.8.7-arm64.zip zip-contents
+    /usr/bin/tar -xJf CCRemote-9.8.7-arm64.tar.xz -C xz-contents
+    diff -qr zip-contents xz-contents
 )
 scenario=mismatch; reject '版本为 9.8.6' --publish
 scenario=dirty; reject '工作树不干净' --publish

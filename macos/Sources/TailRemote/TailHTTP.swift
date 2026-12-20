@@ -177,7 +177,9 @@ actor TailHTTPServer {
     }
     func run(handler: @escaping Handler) async throws {
         do {
-            let parameters = NWParameters.tcp
+            let tcp = NWProtocolTCP.Options()
+            tcp.noDelay = true
+            let parameters = NWParameters(tls: nil, tcp: tcp)
             // Network.framework 默认会把 0.0.0.0 当作双栈通配地址。
             if host == "0.0.0.0" {
                 guard let ip = parameters.defaultProtocolStack.internetProtocol as? NWProtocolIP.Options else {
@@ -573,7 +575,14 @@ final class TailHTTPConnection: @unchecked Sendable {
         return false
     }
     private func send(_ response: HostResponse, head: Bool, close: Bool) async throws {
-        try await send(Self.formatHeader(response, close: close))
+        var header = Self.formatHeader(response, close: close)
+        // 将状态、协商等小响应一次发出，文件仍按原有速率分块发送。
+        if !head, response.file == nil, response.body.count <= 16 * 1024 {
+            header.append(response.body)
+            try await send(header)
+            return
+        }
+        try await send(header)
         guard !head else { return }
         if let file = response.file {
             var remaining = file.count

@@ -84,7 +84,7 @@ static int is_path_impaired(const tailrtc_t *rtc, uint64_t now_us)
 
 static int is_clean_lan_path(const tailrtc_t *rtc, uint64_t now_us)
 {
-    return (rtc->io_rtt_ms < 15.0 && !is_path_impaired(rtc, now_us));
+    return (rtc->io_rtt_ms > 0.0 && rtc->io_rtt_ms < 15.0 && !is_path_impaired(rtc, now_us));
 }
 
 void tailrtc_update_playout_delay(tailrtc_t *rtc, double rtt_ms)
@@ -351,6 +351,9 @@ void tailrtc_handle_rtcp_packet(tailrtc_t *rtc, uint8_t *rx_buf, size_t len)
             }
             if (ev.got_rr && ev.rtt_ms > 0.0) {
                 tailrtc_bwe_on_rtt(&rtc->bwe, ev.rtt_ms, (int64_t)now_us);
+                if (rtc->sctp) {
+                    tailrtc_sctp_set_rtt(rtc->sctp, ev.rtt_ms);
+                }
                 update_pd = 1;
             }
         }

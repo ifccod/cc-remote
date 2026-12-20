@@ -140,7 +140,12 @@ import CryptoKit
         print("离屏窗口布局、缩放、临时虚拟屏配置与恢复重试通过")
         let backend = TailRTCBackend(useSystemAudioCapture: false)
         let native = ProcessInfo.processInfo.environment["CC_NATIVE_H264"] == "1"
+        let benchmark = ProcessInfo.processInfo.environment["CC_BENCHMARK"] == "1"
+        let targetFrames = benchmark ? 180 : 30
         for codec in (native ? ["H264"] : ["H265", "H264"]) {
+            let start = DispatchTime.now().uptimeNanoseconds
+            var captures = [UInt16: (UInt64, [UInt8])](), latencies = [Double](), arrivals = [UInt64]()
+            var squaredError = 0.0, sampleCount = 0, pushed = 0
             let sender = try backend.makeSession()
             let receiver = Receiver()
             defer { receiver.close(); sender.close() }
@@ -150,14 +155,28 @@ import CryptoKit
             var frames = 0, sent = false, cursor = ""
             let collector = Messages()
             sender.onDataChannelMessage = { data in collector.add(data) }
-            receiver.onFrame = { image in
+            receiver.display(on: view) { image in
                 precondition(CVPixelBufferGetWidth(image) == 1280 && CVPixelBufferGetHeight(image) == 720)
-                view.show(image)
+                if benchmark {
+                    let now = DispatchTime.now().uptimeNanoseconds
+                    arrivals.append(now)
+                    if let id = SyntheticVideoGenerator.frameID(in: image), let (sentAt, source) = captures.removeValue(forKey: id) {
+                        latencies.append(Double(now - sentAt) / 1e6)
+                        let decoded = Self.sampleLuma(image)
+                        precondition(decoded.count == source.count)
+                        for (a, b) in zip(source, decoded) {
+                            let delta = Double(a) - Double(b)
+                            squaredError += delta * delta
+                        }
+                        sampleCount += decoded.count
+                    }
+                }
                 frames += 1
             }
             receiver.onFailure = { print($0) }
             receiver.onCursor = { cursor = $0 }
             let offer = try await receiver.offer(codec: codec, audio: false)
+            let offerDone = DispatchTime.now().uptimeNanoseconds
             precondition(!offer.contains("IN IP6") && offer == Receiver.ipv4SDP(offer))
             do {
                 try await receiver.apply("v=0\r\na=candidate:1 1 udp 1 2001:db8::1 54321 typ host\r\n")
@@ -168,9 +187,15 @@ import CryptoKit
             guard answer.sdp.contains(" \(codec)/90000") else { throw ViewerError("协商失败 \(codec)") }
             try await receiver.apply(answer.sdp)
             let generator = SyntheticVideoGenerator(width: 1280, height: 720)
+            var nextFrame = DispatchTime.now().uptimeNanoseconds
             for n in 0..<360 {
-                if let frame = generator.nextTaggedFrame() {
+                if let frame = generator.nextTaggedFrame(highEntropy: benchmark) {
                     let now = CMTimeConvertScale(CMClockGetTime(CMClockGetHostTimeClock()), timescale: 1_000_000_000, method: .default).value
+                    if benchmark {
+                        pushed += 1
+                        let luma = Self.sampleLuma(frame.pixelBuffer)
+                        captures[frame.frameID] = (DispatchTime.now().uptimeNanoseconds, luma)
+                    }
                     sender.pushVideoFrame(frame.pixelBuffer, timestampNs: now, forceKeyFrame: n % 30 == 0)
                 }
                 if receiver.ready && !sent {
@@ -185,8 +210,13 @@ import CryptoKit
                     _ = sender.sendDataChannelText(#"{"type":"cursor-shape","cursor":"text"}"#)
                     sent = true
                 }
-                if frames >= 30 && collector.valid && cursor == "text" { break }
-                try await Task.sleep(nanoseconds: 16_666_667)
+                if frames >= targetFrames && collector.valid && cursor == "text" { break }
+                // 固定 60 Hz 输入；生成图案、抽样和编码提交不额外占用下一帧的周期。
+                if benchmark {
+                    let now = DispatchTime.now().uptimeNanoseconds
+                    nextFrame = max(now, nextFrame + 16_666_667)
+                    if nextFrame > now { try await Task.sleep(nanoseconds: nextFrame - now) }
+                } else { try await Task.sleep(nanoseconds: 16_666_667) }
             }
             #if DECODER_PROBE
             let decoded = ReceiverVideoDecoderFactory.nativeH264Frames
@@ -198,10 +228,40 @@ import CryptoKit
             let later = await receiver.linkStats(previous: sample)
             print("\(codec) 媒体路径 \(later?.path ?? "无")，RTT \(later?.rttMs.map(String.init) ?? "无") ms")
             precondition(later?.path == "本机回环" && later?.mbps != nil, "回环链路统计不可用")
+            receiver.stopRendering()
             view.stop()
             print("\(codec) 1280×720，收到 \(frames) 帧，输入及释放校验 \(collector.valid)")
-            guard frames >= 30, collector.valid, cursor == "text" else { throw ViewerError("回环检查未通过，光标 \(cursor)") }
+            if benchmark, let first = arrivals.first {
+                print("送入编码 \(pushed) 帧，解码 \(receiver.takeFrameCount()) 帧，显示回调 \(arrivals.count) 帧")
+                precondition(latencies.count >= targetFrames / 2, "有效帧编号样本不足")
+                precondition(sampleCount > 0)
+                let psnr = 10 * log10(255.0 * 255.0 * Double(sampleCount) / max(1, squaredError))
+                latencies.sort()
+                let gaps = zip(arrivals, arrivals.dropFirst()).map { Double($1 - $0) / 1e6 }.sorted()
+                func percentile(_ sorted: [Double], _ p: Double) -> Double { sorted[Int((Double(sorted.count - 1) * p).rounded())] }
+                print(String(format: "回环测量 %@ offer=%.1f 首帧=%.1f 送帧到显示队列 p50/p95/p99=%.1f/%.1f/%.1f 帧间隔 p95=%.1f ms Y-PSNR=%.2f dB 样本=%d",
+                             codec, Double(offerDone - start) / 1e6, Double(first - start) / 1e6,
+                             percentile(latencies, 0.50), percentile(latencies, 0.95), percentile(latencies, 0.99), percentile(gaps, 0.95), psnr, latencies.count))
+            }
+            guard frames >= targetFrames, collector.valid, cursor == "text" else { throw ViewerError("回环检查未通过，光标 \(cursor)") }
         }
+    }
+
+    // 使用固定的非整块步长采样亮度，避开顶端帧号区域，不持有编码器的缓冲区。
+    private static func sampleLuma(_ image: CVPixelBuffer) -> [UInt8] {
+        precondition(CVPixelBufferLockBaseAddress(image, .readOnly) == kCVReturnSuccess)
+        defer { CVPixelBufferUnlockBaseAddress(image, .readOnly) }
+        let base = CVPixelBufferGetBaseAddressOfPlane(image, 0)!.assumingMemoryBound(to: UInt8.self)
+        let pitch = CVPixelBufferGetBytesPerRowOfPlane(image, 0)
+        let full = CVPixelBufferGetPixelFormatType(image) == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+        var samples = [UInt8]()
+        for y in stride(from: 16, to: CVPixelBufferGetHeightOfPlane(image, 0), by: 17) {
+            for x in stride(from: 0, to: CVPixelBufferGetWidthOfPlane(image, 0), by: 17) {
+                let v = base[y * pitch + x]
+                samples.append(full ? UInt8(16 + (Int(v) * 219 + 127) / 255) : v)
+            }
+        }
+        return samples
     }
 }
 

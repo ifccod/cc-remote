@@ -209,11 +209,7 @@ final class AppUpdater {
                     return
                 }
 
-                #if LANREMOTE_VIEWER
-                let skipped = UserDefaults.standard.string(forKey: "skippedUpdateVersion")
-                #else
                 let skipped = SettingsStore.loadSkippedUpdateVersion()
-                #endif
                 if !manual && skipped == release.version {
                     self.state = .idle
                     completion?(nil)
@@ -252,11 +248,7 @@ final class AppUpdater {
     }
 
     func skipVersion(_ version: String) {
-        #if LANREMOTE_VIEWER
-        UserDefaults.standard.set(version, forKey: "skippedUpdateVersion")
-        #else
         SettingsStore.saveSkippedUpdateVersion(version)
-        #endif
         state = .idle
     }
 
@@ -310,16 +302,10 @@ final class AppUpdater {
               SemVer.isNewer(version, than: installed.version) else {
             return nil
         }
-        let expected = "https://github.com/ifccod/cc-remote/releases/download/lanremote-v\(version)/\(InstalledAppBundle.releaseName)-\(version)-arm64.zip"
-        guard version.range(of: #"^[0-9]+\.[0-9]+\.[0-9]+$"#, options: .regularExpression) != nil,
-              asset.resolvedURLs.map(\.absoluteString) == [expected],
-              asset.sha256.range(of: "^[a-fA-F0-9]{64}$", options: .regularExpression) != nil else { return nil }
-        return UpdateRelease(
-            version: version,
-            notes: manifest.localizedNotes(for: AppLanguage.shared.resolvedCode),
-            urls: asset.resolvedURLs,
-            sha256: asset.sha256.lowercased()
-        )
+        // 较早的系统 tar 未必支持 ARM64 过滤器，继续使用 ZIP。
+        let preferXZ: Bool
+        if #available(macOS 14.8, *) { preferXZ = true } else { preferXZ = false }
+        return asset.release(version: version, notes: manifest.localizedNotes(for: AppLanguage.shared.resolvedCode), preferXZ: preferXZ)
     }
 
     func install(release: UpdateRelease) {
@@ -374,7 +360,7 @@ final class AppUpdater {
                     self.state = .verifying
                     DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                         let stagedResult = Result {
-                            try Self.verifyAndStageUpdate(zipURL: zipURL, expectedHex: release.sha256, installedApp: target, expectedVersion: release.version)
+                            try Self.verifyAndStageUpdate(zipURL: zipURL, expectedHex: release.digest(for: zipURL), installedApp: target, expectedVersion: release.version)
                         }
                         try? FileManager.default.removeItem(at: zipURL)
                         DispatchQueue.main.async { [weak self] in

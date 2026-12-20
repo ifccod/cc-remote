@@ -115,6 +115,7 @@ struct tailrtc_sctp_s {
     int t1_active;
     uint64_t t3_expire_ms;
     int t3_active;
+    uint64_t rto_base_ms;
     uint64_t rto_ms;
     uint64_t sack_expire_ms;
     int sack_pending;

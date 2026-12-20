@@ -74,15 +74,12 @@ Mbed TLS 产物位于 `tailrtc/.deps/mbedtls-min/lib/`，包含 `libmbedtls_srv.
 ```sh
 SIGN_IDENTITY=- bash viewer-macos/build.sh --unified
 codesign --verify --deep --strict macos/.build/LanRemote.app
-SIGN_IDENTITY=- bash viewer-macos/build.sh
-'viewer-macos/.build/LanRemote Viewer.app/Contents/MacOS/LanRemoteViewer' --check
 ```
 
 | 目的 | 操作 |
 | --- | --- |
-| 先测试表单、手势或连接另一台主机 | `open 'viewer-macos/.build/LanRemote Viewer.app'`。独立 Viewer 不启动被控服务 |
 | 测试工作台、Bonjour 或被控端 | 确保这台开发机没有正在使用的同类主机后，运行 `open macos/.build/LanRemote.app`。不要中断唯一的远程连接 |
-| 比较两条 H.264 路径 | 退出独立 Viewer，运行 `CC_NATIVE_H264=1 'viewer-macos/.build/LanRemote Viewer.app/Contents/MacOS/LanRemoteViewer'`，连接时手选 H.264。再退出并去掉环境变量启动作为对照 |
+| 比较两条 H.264 路径 | 在无其他主机运行的测试机上执行 `CC_NATIVE_H264=1 macos/.build/LanRemote.app/Contents/MacOS/LanRemote`，连接时手选 H.264。再退出并去掉环境变量启动作为对照 |
 | 仅构建上游风格的小主机 | `SIGN_IDENTITY=- bash macos/build.sh --release`。它与一体版共用输出路径，之后需重建一体版 |
 
 **临时签名只用于开发。** 一体版与已安装应用共享 `com.ifccod.lanremote`、设置目录和监听端口。不要用临时签名包覆盖已授权应用，尤其不要在远程会话中直接运行 `macos/install.sh`。首次在新 Mac 上测试被控端，按系统提示授予该应用屏幕录制和辅助功能权限。仅测试普通控制端不必授予屏幕录制，系统快捷键接管需单独授权。不要拷贝其他机器的 TCC 数据、配置文件、本地管理密钥或签名私钥。
@@ -101,7 +98,7 @@ SIGN_IDENTITY=- bash viewer-macos/build.sh
 | 显示与输入 | `viewer-macos/Desktop.swift` 显示最新画面并判定焦点。`viewer-macos/Input.swift` 编码按键、指针和手势。主机 `Platform/PlatformInput.swift` 应用输入，`Platform/MacKeyCodes.swift` 提供键码表 |
 | 独立视频原型 | `tailrtc/src/video_depacketizer.{c,h}`、`viewer-macos/Tests/NativeRTP.h`、`viewer-macos/Tests/NativeVideo.swift`。当前仅验证独立视频路径，主程序依旧内嵌 WebRTC |
 | 浏览器 | `web/app.js`、`web/session.js`、`web/codec.js` 处理协商，`web/display-mode.js` 与 `web/zoom.js` 负责智能适配与坐标映射。内置简中位于 `web/zh-Hans.js` |
-| 升级 | `Updater.swift`、`UpdaterTypes.swift`、`macos/signing.sh`、`scripts/release-lanremote.sh`。`macos/Packaging/Info.plist` 和 `viewer-macos/Info.plist` 分别控制两款应用的版本 |
+| 升级 | `Updater.swift`、`UpdaterTypes.swift`、`macos/signing.sh`、`scripts/release-lanremote.sh`。一体版的两个版本字段均在 `macos/Packaging/Info.plist`，ZIP 和 TAR.XZ 包含同一个签名应用 |
 
 连接的典型顺序如下。
 

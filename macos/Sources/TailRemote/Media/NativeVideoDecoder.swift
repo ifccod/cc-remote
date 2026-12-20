@@ -1,5 +1,6 @@
 import CoreMedia
 import CoreVideo
+import Darwin
 import Foundation
 import os
 import VideoToolbox
@@ -14,7 +15,10 @@ final class NativeVideoDecoder {
     private var parameters = [UInt8: Data]()
     private var session: VTDecompressionSession?
     private var format: CMVideoFormatDescription?
-    var needsKeyFrame: Bool { session == nil }
+    private var waitingForKeyFrame = true
+    private let outputBox = OSAllocatedUnfairLock(uncheckedState: (OSStatus(noErr), CVPixelBuffer?.none))
+    private(set) var sessionCreateCount = 0
+    var needsKeyFrame: Bool { session == nil || waitingForKeyFrame }
 
     init(codec: Codec) {
         self.codec = codec
@@ -23,16 +27,21 @@ final class NativeVideoDecoder {
 
     deinit { reset() }
 
-    /// 丢帧后保留参数集，允许下一张关键帧不重复携带它们。
-    func markFrameLost() {
+    private func invalidateSession() {
         if let session { VTDecompressionSessionInvalidate(session) }
         session = nil
         format = nil
+        waitingForKeyFrame = true
     }
 
-    /// 断开或切换流时同时清除参数集。
+    /// 丢帧后保留参数集与已有解码会话，仅等待下一张关键帧恢复，避免每次丢包重建硬件解码器。
+    func markFrameLost() {
+        waitingForKeyFrame = true
+    }
+
+    /// 断开或切换流时销毁解码会话并清除参数集。
     func reset() {
-        markFrameLost()
+        invalidateSession()
         parameters.removeAll()
     }
 
@@ -41,8 +50,8 @@ final class NativeVideoDecoder {
         if missingFrames { markFrameLost() }
         do {
             return try annexB.withUnsafeBytes { bytes -> CVPixelBuffer? in
-                var next = parameters
-                var slices: [Range<Int>] = []
+                var next: [UInt8: Data]? = nil
+                var slices = [Range<Int>]()
                 var keyFrame = false
                 for range in try Self.units(bytes) {
                     let header = bytes[range.lowerBound]
@@ -51,23 +60,27 @@ final class NativeVideoDecoder {
                     let type = codec == .h264 ? header & 31 : (header >> 1) & 63
                     if parameterTypes.contains(type) {
                         guard range.count <= 65535 else { throw DecodeError.malformedFrame }
-                        next[type] = Data(bytes[range])
+                        if next == nil { next = parameters }
+                        next![type] = Data(bytes[range])
                     } else if codec == .h264 ? (1...5).contains(type) : type <= 31 {
                         slices.append(range)
                         if codec == .h264 ? type == 5 : (16...21).contains(type) { keyFrame = true }
                     }
                 }
-                if next != parameters {
-                    markFrameLost()
+                if let next, next != parameters {
+                    invalidateSession()
                     parameters = next
                 }
                 guard !slices.isEmpty else { return nil }
                 if needsKeyFrame {
-                    let sets = parameterTypes.compactMap { parameters[$0] }
-                    guard keyFrame, sets.count == parameterTypes.count else { return nil }
-                    try configure(sets)
+                    guard keyFrame else { return nil }
+                    if session == nil {
+                        let sets = parameterTypes.compactMap { parameters[$0] }
+                        guard sets.count == parameterTypes.count else { return nil }
+                        try configure(sets)
+                    }
                 }
-                guard let session, let format else { return nil }
+                guard let activeSession = session, let activeFormat = format else { return nil }
                 let size = slices.reduce(0) { $0 + 4 + $1.count }
                 let block = try CMBlockBuffer(length: size, flags: .assureMemoryNow)
                 try block.withUnsafeMutableBytes { output in
@@ -82,23 +95,52 @@ final class NativeVideoDecoder {
                 }
                 let pts = CMTime(value: Int64(timestamp90k), timescale: 90_000)
                 let timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: pts, decodeTimeStamp: .invalid)
-                let sample = try CMSampleBuffer(dataBuffer: block, formatDescription: format, numSamples: 1,
-                                                sampleTimings: [timing], sampleSizes: [size])
+                let box = self.outputBox
+                func runDecode(_ decoderSession: VTDecompressionSession, formatDescription: CMVideoFormatDescription) throws -> (OSStatus, VTDecodeInfoFlags, OSStatus, CVPixelBuffer?) {
+                    let sample = try CMSampleBuffer(dataBuffer: block, formatDescription: formatDescription, numSamples: 1,
+                                                    sampleTimings: [timing], sampleSizes: [size])
+                    box.withLockUnchecked { $0 = (noErr, nil) }
+                    var flags = VTDecodeInfoFlags()
+                    let status = VTDecompressionSessionDecodeFrame(decoderSession, sampleBuffer: sample, flags: [], infoFlagsOut: &flags) {
+                        code, info, buffer, _, _ in
+                        box.withLockUnchecked { $0 = (code, info.contains(.frameDropped) ? nil : buffer) }
+                    }
+                    let (result, image) = box.withLockUnchecked { state -> (OSStatus, CVPixelBuffer?) in
+                        let value = state
+                        state = (noErr, nil)
+                        return value
+                    }
+                    return (status, flags, result, image)
+                }
                 // 不启用异步解码和时间重排，VideoToolbox 保证返回前已执行输出回调。
-                let output = OSAllocatedUnfairLock(uncheckedState: (OSStatus(noErr), CVPixelBuffer?.none))
-                var flags = VTDecodeInfoFlags()
-                let status = VTDecompressionSessionDecodeFrame(session, sampleBuffer: sample, flags: [], infoFlagsOut: &flags) {
-                    code, info, buffer, _, _ in
-                    output.withLockUnchecked { $0 = (code, info.contains(.frameDropped) ? nil : buffer) }
+                var (status, flags, result, image) = try runDecode(activeSession, formatDescription: activeFormat)
+                let firstErr = status != noErr ? status : result
+                if firstErr != noErr, keyFrame,
+                   [kVTInvalidSessionErr, kVTVideoDecoderMalfunctionErr].contains(firstErr) {
+                    let sets = parameterTypes.compactMap { parameters[$0] }
+                    if sets.count == parameterTypes.count {
+                        invalidateSession()
+                        try configure(sets)
+                        if let recreated = session, let recreatedFormat = format {
+                            (status, flags, result, image) = try runDecode(recreated, formatDescription: recreatedFormat)
+                        }
+                    }
                 }
                 guard status == noErr else { throw DecodeError.videoToolbox(status) }
-                let (result, image) = output.withLockUnchecked { $0 }
                 guard result == noErr else { throw DecodeError.videoToolbox(result) }
                 guard !flags.contains(.frameDropped), let image else { markFrameLost(); return nil }
+                waitingForKeyFrame = false
                 return image
             }
+        } catch let error as DecodeError {
+            if case .videoToolbox = error {
+                invalidateSession()
+            } else {
+                markFrameLost()
+            }
+            throw error
         } catch {
-            markFrameLost()
+            invalidateSession()
             throw error
         }
     }
@@ -106,7 +148,10 @@ final class NativeVideoDecoder {
     private func configure(_ sets: [Data]) throws {
         let description = try codec == .h264 ? CMVideoFormatDescription(h264ParameterSets: sets)
                                               : CMVideoFormatDescription(hevcParameterSets: sets)
-        let attributes = [kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange]
+        let attributes: [CFString: Any] = [
+            kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            kCVPixelBufferIOSurfacePropertiesKey: [:] as [String: Any]
+        ]
         var decoder: VTDecompressionSession?
         let status = VTDecompressionSessionCreate(allocator: nil, formatDescription: description,
             decoderSpecification: nil, imageBufferAttributes: attributes as CFDictionary, outputCallback: nil,
@@ -115,6 +160,7 @@ final class NativeVideoDecoder {
         VTSessionSetProperty(decoder, key: kVTDecompressionPropertyKey_RealTime, value: kCFBooleanTrue)
         format = description
         session = decoder
+        sessionCreateCount += 1
     }
 
     // 部分解码器只接受四字节起始码。已有四字节前缀时无需重写。
@@ -133,22 +179,49 @@ final class NativeVideoDecoder {
 
     // 识别三、四字节起始码和填充零，保留 NAL 内的防竞争字节。只记录范围，不复制整帧。
     private static func units(_ bytes: UnsafeRawBufferPointer) throws -> [Range<Int>] {
-        guard bytes.count <= 8 * 1024 * 1024 else { throw DecodeError.malformedFrame }
-        var ranges = [Range<Int>]()
-        var start = 0, zeros = 0
-        for i in bytes.indices {
-            if bytes[i] == 0 { zeros += 1; continue }
-            if bytes[i] == 1 && zeros >= 2 {
-                if start != 0 {
-                    guard ranges.count < 4095, start < i - zeros else { throw DecodeError.malformedFrame }
-                    ranges.append(start..<(i - zeros))
-                }
-                start = i + 1
-            } else if start == 0 { throw DecodeError.malformedFrame }
-            zeros = 0
+        let count = bytes.count
+        guard count > 0, count <= 8 * 1024 * 1024,
+              let base = bytes.baseAddress?.assumingMemoryBound(to: UInt8.self) else {
+            throw DecodeError.malformedFrame
         }
-        guard start > 0, start < bytes.count - zeros else { throw DecodeError.malformedFrame }
-        ranges.append(start..<(bytes.count - zeros))
+        var ranges = [Range<Int>]()
+        var i = 0
+        var zeros = 0
+        while i < count && base[i] == 0 {
+            zeros += 1
+            i += 1
+        }
+        guard i < count, base[i] == 1, zeros >= 2 else { throw DecodeError.malformedFrame }
+        var start = i + 1
+        i = start
+        zeros = 0
+        let rawBase = UnsafeRawPointer(base)
+        while i < count {
+            guard let zeroPtr = Darwin.memchr(rawBase.advanced(by: i), 0, count - i) else {
+                zeros = 0
+                break
+            }
+            let zeroStart = rawBase.distance(to: UnsafeRawPointer(zeroPtr))
+            var j = zeroStart + 1
+            while j < count && base[j] == 0 { j += 1 }
+            let z = j - zeroStart
+            if j == count {
+                zeros = z
+                break
+            }
+            if base[j] == 1 && z >= 2 {
+                guard ranges.count < 4095, start < zeroStart else { throw DecodeError.malformedFrame }
+                ranges.append(start..<zeroStart)
+                start = j + 1
+                i = start
+                zeros = 0
+            } else {
+                i = j + 1
+                zeros = 0
+            }
+        }
+        guard start < count - zeros else { throw DecodeError.malformedFrame }
+        ranges.append(start..<(count - zeros))
         return ranges
     }
 }

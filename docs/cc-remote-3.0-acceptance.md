@@ -1,5 +1,7 @@
 # CC 远程 3.0.0 双机验收与签名发布清单
 
+> 本文记录历史版本。3.1.0 之后只构建一体版，当前构建与发布步骤见 [README](../README.md#从本机发布)。独立 Viewer 的构建和升级演练命令仅适用于旧标签。
+
 > 来源：统一验收报告第四节（验收提交 `8ac5bc2`，本机自动化全部通过）。当前候选提交在 `feature/stream-scale`，至少为 `3f23666`（已修复 macOS 27 上 WebRTC 未裁剪为 arm64 导致包体超限）。
 > `scripts/release-lanremote.sh --publish` 要求 HEAD 与远端 `main` 一致，公开发布前须先合入 `main`。
 

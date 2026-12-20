@@ -1,25 +1,7 @@
 import AppKit
 import VideoToolbox
 
-#if !LOOPBACK_TEST && !CC_UNIFIED
-@main
-#endif
 @MainActor public final class Viewer: NSObject {
-    #if !CC_UNIFIED
-    public static func main() {
-        let app = NSApplication.shared
-        if CommandLine.arguments.contains("--check") {
-            checkLayout()
-            print("LanRemote Viewer 窗口检查通过")
-            return
-        }
-        let delegate = Viewer()
-        app.setActivationPolicy(.regular)
-        app.delegate = delegate
-        withExtendedLifetime(delegate) { app.run() }
-    }
-
-    #endif
     private var sessions = [SessionWindow]()
     public override init() { super.init() }
     // 一体版由主机侧注入，用于防止两台 Mac 互相控制形成画面无限嵌套。
@@ -40,34 +22,6 @@ import VideoToolbox
         session.prefill(raw)
     }
 
-    #if !CC_UNIFIED
-
-    public func applicationDidFinishLaunching(_ notification: Notification) {
-        let menu = NSMenu()
-        let appMenu = NSMenu()
-        #if !LOOPBACK_TEST && !CC_UNIFIED
-        appMenu.addItem(withTitle: "检查更新…", action: #selector(checkForUpdates), keyEquivalent: "").target = self
-        AppUpdater.shared.hasActiveSessions = { [weak self] in self?.isConnected == true }
-        AppUpdater.shared.startAutomaticChecks()
-        AppUpdater.shared.onStateChanged = { state in
-            if state["state"] as? String == "error", let error = state["error"] as? String {
-                let alert = NSAlert()
-                alert.messageText = "更新失败"
-                alert.informativeText = error
-                alert.addButton(withTitle: "好")
-                NonModalAlert.present(alert, tag: "update-error")
-            }
-        }
-        #endif
-        appMenu.addItem(withTitle: "退出 LanRemote Viewer", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        menu.addItem(withTitle: "LanRemote Viewer", action: nil, keyEquivalent: "").submenu = appMenu
-        installMenus(menu)
-        NSApp.mainMenu = menu
-        newWindow()
-        NSApp.activate(ignoringOtherApps: true)
-    }
-    #endif
-
     public func installMenus(_ menu: NSMenu) {
         let file = NSMenu(title: "连接")
         file.addItem(withTitle: "新建窗口", action: #selector(newWindow), keyEquivalent: "n").target = self
@@ -85,9 +39,6 @@ import VideoToolbox
         NSApp.windowsMenu = windows
     }
 
-    #if !LOOPBACK_TEST && !CC_UNIFIED
-    @objc private func checkForUpdates() { AppUpdater.shared.checkForUpdates(manual: true) }
-    #endif
     @objc func newWindow() { open("") }
     @objc func newTab() {
         let parent = sessions.first { $0.window.isKeyWindow }?.window
@@ -104,12 +55,6 @@ import VideoToolbox
     public func releaseFocus() { sessions.forEach { $0.releaseFocus() } }
     public func disconnectAll() { sessions.forEach { $0.disconnect() } }
     public var isConnected: Bool { sessions.contains { $0.connectedToHost } }
-    #if !CC_UNIFIED
-    public func applicationDidResignActive(_ notification: Notification) { releaseFocus() }
-    public func applicationWillTerminate(_ notification: Notification) { sessions.forEach { $0.disconnect() } }
-    public func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
-
-    #endif
 
     public static func checkLayout() {
         NSApplication.shared.setActivationPolicy(.prohibited)
@@ -125,12 +70,8 @@ import VideoToolbox
     }
 }
 
-#if !CC_UNIFIED
-extension Viewer: NSApplicationDelegate {}
-#endif
-
 @MainActor final class SessionWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
-    private static let networkHint = "局域网直连可粘贴完整链接，或输入 IP、端口和口令。Tailscale HTTPS 免口令。"
+    private static let networkHint = "直连时左侧填地址和端口，右侧填访问口令。也可粘贴完整链接。Tailscale 免口令。"
 
     // Only describe the signaling origin. The media transport is negotiated separately.
     private static func signalingEntry(_ origin: URL) -> String {
@@ -159,13 +100,14 @@ extension Viewer: NSApplicationDelegate {}
     private let desktop = Desktop(frame: .zero)
     private let form = NSStackView()
     private let bar = NSStackView()
+    private lazy var chrome = FloatingBar(content: bar)
     // A pasted link can itself contain a credential. Preview only its parsed origin.
     private let address = NSSecureTextField(), code = NSSecureTextField()
     private let entry = NSTextField(labelWithString: "连接地址 · 等待输入地址")
     private let display = NSPopUpButton(), quality = NSPopUpButton(), fps = NSPopUpButton(), codec = NSPopUpButton()
     private let sound = NSButton(checkboxWithTitle: "播放主机声音", target: nil, action: nil)
     private let systemKeys = NSButton(checkboxWithTitle: "接管系统快捷键（需辅助功能权限）", target: nil, action: nil)
-    private let gestures = NSButton(checkboxWithTitle: "转发触控板手势", target: nil, action: nil)
+    private let gestures = NSButton(checkboxWithTitle: "转发双指手势", target: nil, action: nil)
     private let autoCapture = NSButton(checkboxWithTitle: "鼠标移入画面自动接管", target: nil, action: nil)
     private let clipboardBox = NSButton(checkboxWithTitle: "同步剪贴板文本", target: nil, action: nil)
     private var clipboard: ClipboardSync?
@@ -177,8 +119,8 @@ extension Viewer: NSApplicationDelegate {}
         var fallback: Bool { self != .systemKeys }
         var value: Bool { UserDefaults.standard.object(forKey: rawValue) as? Bool ?? fallback }
     }
-    private static let inputHint = "如果 macOS 拦截了三指或四指手势，请用顶部浮条的“桌面操作”菜单。关闭自动接管后，首次单击仅接管画面。按 ⌃⌥Esc 可释放键鼠。"
-    private static let gesturesHelp = "双指捏合或轻点两下缩放，三指或四指轻扫切换桌面或查看窗口，四指张开显示桌面。关闭后仍可滚动。"
+    private static let inputHint = "切换远程桌面、打开调度中心或显示桌面，请点顶部浮条「桌面操作」。三指和四指手势留给本机。按 ⌃⌥Esc 可释放键鼠。"
+    private static let gesturesHelp = "双指捏合、轻点两下或旋转作用于远程画面。关闭后仍可双指滚动。"
     private static let autoCaptureHelp = "关闭后需单击画面才会接管键鼠。按 ⌃⌥Esc 可释放。"
     private let status = NSTextField(wrappingLabelWithString: "输入地址后点“连接”，显示器和画质进入后可在浮条里调整。")
     private let state = NSTextField(labelWithString: "本机控制")
@@ -186,32 +128,41 @@ extension Viewer: NSApplicationDelegate {}
     private lazy var connect = NSButton(title: "连接", target: self, action: #selector(begin))
     private weak var fitButton: NSButton?, muteButton: NSButton?
 
-    private static let toolbarItems: [(String, String, Selector)] = [
-        ("cursorarrow.rays", "释放键鼠（⌃⌥Esc）", #selector(releaseKeys)),
-        ("rectangle.3.group", "桌面操作：切换空间、调度中心等", #selector(desktopActions(_:))),
-        ("gauge.with.dots.needle.33percent", "性能与网络", #selector(showStats(_:))),
-        ("slider.horizontal.3", "连接设置", #selector(settings)),
-        ("arrow.clockwise", "刷新画面", #selector(refresh)),
-        ("plus.rectangle.on.rectangle", "新建标签页", #selector(addTab)),
-        ("display.2", "切换显示器", #selector(switchDisplay(_:))),
-        ("speaker.wave.2.fill", "静音主机声音", #selector(toggleMute(_:))),
-        ("crop", "裁剪铺满", #selector(toggleFit(_:))),
-        ("arrow.up.left.and.arrow.down.right", "全屏", #selector(fullScreen)),
-        ("xmark.circle.fill", "断开连接", #selector(disconnect)),
+    // 按用途分组，组间用分隔线：桌面操作入口 | 画面与键鼠 | 会话 | 断开。
+    // 低频的刷新、连接设置、新建标签页收进「更多」，减少浮条对远程画面的遮挡。
+    private static let toolbarGroups: [[(String, String, Selector)]] = [
+        [("chevron.down", "桌面操作", #selector(desktopActions(_:)))],
+        [("cursorarrow.rays", "释放键鼠（⌃⌥Esc）", #selector(releaseKeys)),
+         ("display.2", "切换显示器", #selector(switchDisplay(_:))),
+         ("crop", "裁剪铺满", #selector(toggleFit(_:))),
+         ("arrow.up.left.and.arrow.down.right", "全屏", #selector(fullScreen))],
+        [("speaker.wave.2.fill", "静音主机声音", #selector(toggleMute(_:))),
+         ("gauge.with.dots.needle.33percent", "性能与网络", #selector(showStats(_:))),
+         ("ellipsis.circle", "更多", #selector(moreActions(_:)))],
+        [("xmark.circle.fill", "断开连接", #selector(disconnect))],
     ]
+    private static let menuButtons: Set<Selector> = [#selector(desktopActions(_:)), #selector(switchDisplay(_:)), #selector(moreActions(_:))]
 
-    // Borderless accessory-bar button: native hover + pressed highlight, SF Symbol only.
     private static func toolbarButton(_ symbol: String, help: String, target: AnyObject, action: Selector) -> NSButton {
         let image = NSImage(systemSymbolName: symbol, accessibilityDescription: help)?
             .withSymbolConfiguration(.init(pointSize: 13, weight: .medium))
         let button = NSButton(image: image ?? NSImage(), target: target, action: action)
         button.bezelStyle = .accessoryBarAction
         button.showsBorderOnlyWhileMouseInside = true
-        button.imagePosition = .imageOnly
+        if menuButtons.contains(action) { button.setAccessibilityRole(.menuButton) }
+        if action == #selector(desktopActions(_:)) {
+            // 唯一带文字的入口，常驻底板，远程画面上一眼可见。
+            button.title = help
+            button.font = .systemFont(ofSize: 12, weight: .medium)
+            button.imagePosition = .imageTrailing
+            button.showsBorderOnlyWhileMouseInside = false
+        } else {
+            button.imagePosition = .imageOnly
+            button.widthAnchor.constraint(equalToConstant: 30).isActive = true
+        }
         button.contentTintColor = .labelColor
-        button.toolTip = help
+        button.toolTip = action == #selector(desktopActions(_:)) ? "切换远程桌面、打开调度中心、应用窗口或显示桌面" : help
         button.setAccessibilityLabel(help)
-        button.widthAnchor.constraint(equalToConstant: 30).isActive = true
         button.heightAnchor.constraint(equalToConstant: 26).isActive = true
         return button
     }
@@ -242,13 +193,29 @@ extension Viewer: NSApplicationDelegate {}
 
     private func updateEntry() {
         let raw = address.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        // 安全输入框的预览不能在输入途中逐字显示可能的口令。
+        if signalingOrigin == nil && !raw.contains(".") && !raw.contains(":") {
+            entry.stringValue = Endpoint.looksLikeCode(raw) ? "访问口令请填在右侧，左侧需填写主机地址" : "连接地址 · 等待输入地址"
+            return
+        }
         let origin = signalingOrigin ?? (try? Endpoint(raw, code: "").origin)
-        let summary = origin.map { Self.signalingEntry($0) } ?? (raw.isEmpty ? "等待输入地址" : "请检查地址或链接")
+        let summary = origin.map { Self.signalingEntry($0) } ?? "请检查地址或链接"
         entry.stringValue = "连接地址 · \(summary)"
     }
 
+    private func moveMisplacedCode(_ raw: String) -> Bool {
+        guard code.stringValue.isEmpty, Endpoint.looksLikeCode(raw) else { return false }
+        address.abortEditing()
+        address.stringValue = ""
+        code.stringValue = raw
+        updateEntry()
+        status.stringValue = Endpoint.missingAddress
+        window.makeFirstResponder(address)
+        return true
+    }
+
     func prefill(_ raw: String) {
-        guard !raw.isEmpty else { return }
+        guard !raw.isEmpty, !moveMisplacedCode(raw) else { return }
         address.stringValue = raw
         updateEntry()
         if let link = try? Endpoint(raw, code: ""), !link.token.isEmpty || link.origin.scheme == "https" { begin() }
@@ -268,6 +235,14 @@ extension Viewer: NSApplicationDelegate {}
         root.layoutSubtreeIfNeeded()
         precondition(root.bounds.contains(viewer.form.frame) && viewer.form.frame.width > 400 && viewer.form.frame.height > 200)
         viewer.window.setContentSize(viewer.window.contentMinSize)
+        viewer.address.stringValue = "ABC-234"
+        viewer.updateEntry()
+        precondition(!viewer.entry.stringValue.contains("ABC"))
+        viewer.begin()
+        precondition(viewer.address.stringValue.isEmpty && viewer.code.stringValue == "ABC-234")
+        precondition(viewer.status.stringValue == Endpoint.missingAddress && viewer.connect.isEnabled)
+        viewer.code.stringValue = ""
+        viewer.status.stringValue = ""
         for (raw, expected) in [
             ("192.0.2.1:7444/t/example", "直连地址 · 192.0.2.1:7444"),
             ("https://mac.test.ts.net:7443", "Tailscale HTTPS · mac.test.ts.net:7443"),
@@ -294,11 +269,22 @@ extension Viewer: NSApplicationDelegate {}
         viewer.trust.isHidden = true
         viewer.status.stringValue = savedStatus
         let menu = viewer.desktopActionsMenu()
-        precondition(menu.items.map(\.title) == RemoteAction.allCases.map(\.rawValue) && menu.items.allSatisfy { $0.target === viewer }, "桌面操作菜单不完整")
-        precondition(viewer.bar.arrangedSubviews.contains { ($0 as? NSButton)?.action == #selector(desktopActions(_:)) }, "浮条缺少桌面操作")
-        precondition(viewer.bar.arrangedSubviews.contains { ($0 as? NSButton)?.action == #selector(showStats(_:)) }, "浮条缺少性能与网络")
-        precondition(viewer.muteButton?.action == #selector(toggleMute(_:)), "浮条缺少静音按钮")
-        precondition(viewer.bar.arrangedSubviews.contains { ($0 as? NSButton)?.action == #selector(switchDisplay(_:)) }, "浮条缺少切换显示器")
+        let actions = menu.items.filter { !$0.isSeparatorItem }
+        precondition(actions.map(\.title) == RemoteAction.allCases.map(\.rawValue) && actions.allSatisfy { $0.target === viewer && $0.image != nil }
+            && menu.items.filter(\.isSeparatorItem).count == 1, "桌面操作菜单不完整")
+        let more = viewer.moreMenu().items.filter { !$0.isSeparatorItem }
+        precondition(more.map(\.action) == [#selector(refresh), #selector(settings), #selector(addTab)]
+            && more.allSatisfy { $0.target === viewer && $0.image != nil }, "更多菜单不完整")
+        let buttons = viewer.bar.arrangedSubviews.compactMap { $0 as? NSButton }
+        precondition(buttons.first?.action == #selector(desktopActions(_:)) && buttons.first?.title == "桌面操作"
+            && buttons.first?.showsBorderOnlyWhileMouseInside == false, "浮条缺少常驻的桌面操作入口")
+        precondition(buttons.compactMap(\.action) == Self.toolbarGroups.flatMap { $0.map { $0.2 } } && buttons.allSatisfy { $0.target === viewer && $0.image != nil },
+            "浮条按钮或图标缺失")
+        precondition(viewer.muteButton?.action == #selector(toggleMute(_:)) && viewer.fitButton?.action == #selector(toggleFit(_:)), "浮条缺少静音或铺满按钮")
+        precondition(viewer.desktop.toolbar === viewer.chrome && viewer.bar.isDescendant(of: viewer.chrome.surface), "浮条外壳未接入画面")
+        if let effect = viewer.chrome.surface as? NSVisualEffectView {
+            precondition(effect.material == .hudWindow && effect.blendingMode == .withinWindow && effect.state == .active && effect.maskImage != nil, "浮条材质错误")
+        }
         viewer.display.removeAllItems()
         viewer.display.addItems(withTitles: ["1 · 内建", "2 · 外接", "智能适配"])
         viewer.display.selectItem(at: 1)
@@ -312,9 +298,24 @@ extension Viewer: NSApplicationDelegate {}
         viewer.form.isHidden = true
         viewer.desktop.isHidden = false
         viewer.state.stringValue = "远程控制 · 系统快捷键"
-        viewer.stats.stringValue = "H.265 · 2560×1440 · 120 fps"
+        viewer.stats.stringValue = "H.265 · 2560×1440 · 120 fps · 128 ms"
+        // 最小窗口 760 宽：浮条不出界，每个按钮完整可点，只允许状态文字截断。
         root.layoutSubtreeIfNeeded()
-        precondition(viewer.desktop.bounds.contains(viewer.bar.frame) && viewer.bar.frame.width > 300)
+        let chrome = viewer.chrome.frame
+        precondition(viewer.window.contentRect(forFrameRect: viewer.window.frame).width <= 761, "未处于最小窗口")
+        precondition(viewer.desktop.bounds.insetBy(dx: 11, dy: 0).contains(chrome) && chrome.width > 300 && chrome.height >= 34, "浮条在最小窗口溢出")
+        for button in buttons where !button.isHidden {
+            let rect = button.convert(button.bounds, to: viewer.desktop)
+            precondition(chrome.insetBy(dx: -0.5, dy: -0.5).contains(rect) && rect.width + 0.5 >= button.fittingSize.width, "浮条按钮被挤压：\(button.toolTip ?? "")")
+        }
+        precondition(viewer.state.frame.width > 40, "浮条状态文字被挤没")
+        // 放大窗口：浮条保持居中、按内容收紧，不随窗口拉长遮挡更多画面。
+        viewer.window.setContentSize(NSSize(width: 1280, height: 800))
+        root.layoutSubtreeIfNeeded()
+        let wide = viewer.chrome.frame
+        precondition(abs(wide.midX - viewer.desktop.bounds.midX) < 1 && wide.width >= chrome.width && wide.width < 900 && abs(wide.maxY - viewer.desktop.bounds.maxY + 9) < 1,
+            "浮条在大窗口位置或宽度错误")
+        viewer.window.setContentSize(viewer.window.contentMinSize)
     }
 
     func setupWindow(owner: Viewer) {
@@ -420,23 +421,14 @@ extension Viewer: NSApplicationDelegate {}
         status.preferredMaxLayoutWidth = 495
         status.maximumNumberOfLines = 3
         form.addArrangedSubview(status)
-        desktop.addSubview(bar)
-        desktop.toolbar = bar
+        desktop.addSubview(chrome)
+        desktop.toolbar = chrome
         bar.orientation = .horizontal
-        bar.translatesAutoresizingMaskIntoConstraints = false
-        bar.appearance = NSAppearance(named: .darkAqua)
-        bar.wantsLayer = true
-        bar.layer?.backgroundColor = NSColor(white: 0.11, alpha: 0.94).cgColor
-        bar.layer?.cornerRadius = 12
-        bar.layer?.cornerCurve = .continuous
-        bar.layer?.borderWidth = 0.5
-        bar.layer?.borderColor = NSColor(white: 1, alpha: 0.12).cgColor
-        bar.layer?.shadowColor = NSColor.black.cgColor
-        bar.layer?.shadowOpacity = 0.35
-        bar.layer?.shadowRadius = 10
-        bar.layer?.shadowOffset = CGSize(width: 0, height: -3)
         bar.edgeInsets = NSEdgeInsets(top: 5, left: 12, bottom: 5, right: 6)
         bar.spacing = 2
+        bar.setAccessibilityElement(true)
+        bar.setAccessibilityRole(.toolbar)
+        bar.setAccessibilityLabel("远程控制浮条")
         let liveDot = NSImageView(image: NSImage(systemSymbolName: "circle.fill", accessibilityDescription: nil)!
             .withSymbolConfiguration(.init(pointSize: 7, weight: .regular))!)
         liveDot.contentTintColor = .systemGreen
@@ -445,27 +437,38 @@ extension Viewer: NSApplicationDelegate {}
         state.font = .systemFont(ofSize: 12, weight: .semibold)
         stats.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
         stats.textColor = .secondaryLabelColor
-        for label in [state, stats] { bar.addArrangedSubview(label) }
+        // 窄窗口时先截断统计文字、再截断状态文字，按钮始终完整。
+        for (label, priority) in [(state, NSLayoutConstraint.Priority(249)), (stats, .init(248))] {
+            label.lineBreakMode = .byTruncatingTail
+            label.setContentCompressionResistancePriority(priority, for: .horizontal)
+            bar.addArrangedSubview(label)
+        }
         bar.setCustomSpacing(8, after: state)
         bar.setCustomSpacing(10, after: stats)
-        for (symbol, help, action) in Self.toolbarItems {
-            let button = Self.toolbarButton(symbol, help: help, target: self, action: action)
-            if action == #selector(disconnect) { button.contentTintColor = .systemRed }
-            if action == #selector(toggleFit(_:)) { fitButton = button }
-            if action == #selector(toggleMute(_:)) { muteButton = button }
-            if action == #selector(addTab) || action == #selector(disconnect) {
+        for (index, group) in Self.toolbarGroups.enumerated() {
+            if index > 1 {
                 let gap = NSBox()
                 gap.boxType = .separator
                 gap.heightAnchor.constraint(equalToConstant: 16).isActive = true
                 bar.addArrangedSubview(gap)
             }
-            bar.addArrangedSubview(button)
+            for (symbol, help, action) in group {
+                let button = Self.toolbarButton(symbol, help: help, target: self, action: action)
+                if action == #selector(disconnect) { button.contentTintColor = .systemRed }
+                if action == #selector(toggleFit(_:)) { fitButton = button }
+                if action == #selector(toggleMute(_:)) { muteButton = button }
+                bar.addArrangedSubview(button)
+            }
+            if index == 0, let last = bar.arrangedSubviews.last { bar.setCustomSpacing(8, after: last) }
         }
+        let hug = chrome.widthAnchor.constraint(equalToConstant: 0)
+        hug.priority = .init(1)
         NSLayoutConstraint.activate([form.centerXAnchor.constraint(equalTo: root.centerXAnchor), form.centerYAnchor.constraint(equalTo: root.centerYAnchor),
-            bar.centerXAnchor.constraint(equalTo: desktop.centerXAnchor), bar.topAnchor.constraint(equalTo: desktop.topAnchor, constant: 9)])
+            chrome.centerXAnchor.constraint(equalTo: desktop.centerXAnchor), chrome.topAnchor.constraint(equalTo: desktop.topAnchor, constant: 9),
+            chrome.widthAnchor.constraint(lessThanOrEqualTo: desktop.widthAnchor, constant: -24), hug])
         desktop.captureChanged = { [weak self] text in
             self?.state.stringValue = text
-            if text.hasPrefix("本机") { self?.bar.isHidden = false }
+            if text.hasPrefix("本机") { self?.chrome.isHidden = false }
         }
     }
 
@@ -576,10 +579,33 @@ extension Viewer: NSApplicationDelegate {}
         return menu
     }
 
+    private func popUp(_ menu: NSMenu, below sender: NSView) {
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.isFlipped ? sender.bounds.maxY + 6 : -6), in: sender)
+    }
+
     @objc private func switchDisplay(_ sender: NSButton) {
         guard receiver?.ready == true, display.numberOfItems > 1 else { return }
-        displayMenu().popUp(positioning: nil, at: NSPoint(x: 0, y: sender.isFlipped ? sender.bounds.maxY + 6 : -6), in: sender)
+        popUp(displayMenu(), below: sender)
     }
+
+    private static func menuItem(_ title: String, symbol: String, action: Selector, target: AnyObject) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        item.target = target
+        item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        return item
+    }
+
+    // 低频操作：刷新、连接设置、新建标签页。
+    func moreMenu() -> NSMenu {
+        let menu = NSMenu(title: "更多")
+        menu.addItem(Self.menuItem("刷新画面", symbol: "arrow.clockwise", action: #selector(refresh), target: self))
+        menu.addItem(Self.menuItem("连接设置…", symbol: "slider.horizontal.3", action: #selector(settings), target: self))
+        menu.addItem(.separator())
+        menu.addItem(Self.menuItem("新建标签页", symbol: "plus.rectangle.on.rectangle", action: #selector(addTab), target: self))
+        return menu
+    }
+
+    @objc private func moreActions(_ sender: NSButton) { popUp(moreMenu(), below: sender) }
 
     @objc private func pickDisplay(_ item: NSMenuItem) {
         guard item.tag != display.indexOfSelectedItem,
@@ -588,21 +614,32 @@ extension Viewer: NSApplicationDelegate {}
         refresh()
     }
 
+    // 均为 macOS 13 自带的 SF Symbols。
+    private static func symbol(_ action: RemoteAction) -> String {
+        switch action {
+        case .previousSpace: return "arrow.left.square"
+        case .nextSpace: return "arrow.right.square"
+        case .missionControl: return "rectangle.3.group"
+        case .appWindows: return "macwindow.on.rectangle"
+        case .showDesktop: return "menubar.dock.rectangle"
+        }
+    }
+
+    // 两组：切换桌面 | 窗口总览。
     private func desktopActionsMenu() -> NSMenu {
         let menu = NSMenu(title: "桌面操作")
         for action in RemoteAction.allCases {
-            let item = NSMenuItem(title: action.rawValue, action: #selector(sendRemoteAction(_:)), keyEquivalent: "")
-            item.target = self
+            if action == .missionControl { menu.addItem(.separator()) }
+            let item = Self.menuItem(action.rawValue, symbol: Self.symbol(action), action: #selector(sendRemoteAction(_:)), target: self)
             item.representedObject = action.rawValue
             menu.addItem(item)
         }
         return menu
     }
 
-    // Fallback for gestures macOS keeps for itself (Spaces, Mission Control…).
     @objc private func desktopActions(_ sender: NSButton) {
         guard receiver?.ready == true else { return }
-        desktopActionsMenu().popUp(positioning: nil, at: NSPoint(x: 0, y: sender.isFlipped ? sender.bounds.maxY + 6 : -6), in: sender)
+        popUp(desktopActionsMenu(), below: sender)
     }
 
     @objc private func sendRemoteAction(_ item: NSMenuItem) {
@@ -719,6 +756,7 @@ extension Viewer: NSApplicationDelegate {}
         statsPopover.performClose(nil)
         link = nil
         hostStats = nil
+        receiver?.stopRendering()
         desktop.stop(keepPause: keepPause)
         if let sheet = window.attachedSheet { window.endSheet(sheet, returnCode: .abort) }
         receiver?.close()
@@ -828,6 +866,7 @@ extension Viewer: NSApplicationDelegate {}
 
     @objc private func begin() {
         guard connect.isEnabled else { return }
+        if host == nil && moveMisplacedCode(address.stringValue) { return }
         connect.isEnabled = false
         display.isEnabled = false
         cancel.isHidden = false
@@ -853,7 +892,7 @@ extension Viewer: NSApplicationDelegate {}
                     let service = HostAPI(link.origin)
                     let remote = try await service.load(link.token)
                     try Task.checkCancellation()
-                    window.title = remote.name?.isEmpty == false ? remote.name! : (link.origin.host ?? "LanRemote Viewer")
+                    window.title = remote.name?.isEmpty == false ? remote.name! : (link.origin.host ?? "CC 远程")
                     host = remote
                     api = service
                     display.removeAllItems()
@@ -918,7 +957,7 @@ extension Viewer: NSApplicationDelegate {}
         receiver = peer
         desktop.input.inputFeatures = api.inputFeatures
         desktop.input.send = { [weak peer] data, hover in peer?.send(data, hover: hover) }
-        peer.onFrame = { [weak self] image in self?.desktop.show(image) }
+        peer.display(on: desktop)
         peer.onFailure = { [weak self] error in self?.failed(error) }
         peer.onCursor = { [weak self] name in self?.desktop.remoteCursor = name }
         let sdp = try await peer.offer(codec: preferred, audio: audio)
@@ -957,7 +996,7 @@ extension Viewer: NSApplicationDelegate {}
         watchdog?.invalidate()
         form.isHidden = true
         desktop.isHidden = false
-        bar.isHidden = false
+        chrome.isHidden = false
         stats.stringValue = actual
         streamCodec = actual
         link = nil
@@ -1000,6 +1039,91 @@ extension Viewer: NSApplicationDelegate {}
                 guard let self, self.receiver?.ready == true, self.smart, self.desktop.bounds.size != self.smartSize else { return }
                 self.refresh()
             }
+        }
+    }
+}
+
+// 浮条外壳。macOS 26 起用系统液态玻璃；更早版本用 HUD 材质毛玻璃，只在本窗口内取样。
+// 两者都由系统处理「降低透明度」（自动变为不透明底板），无需自行判断。
+// 远程画面明暗不定，固定深色外观让文字和图标在任何底色上保持一致对比度。
+@MainActor final class FloatingBar: NSView {
+    static let radius: CGFloat = 12
+    let surface: NSView
+
+    init(content: NSView) {
+        content.translatesAutoresizingMaskIntoConstraints = false
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *) {
+            let glass = NSGlassEffectView()
+            glass.cornerRadius = Self.radius
+            // 轻微压暗，保证白字在纯白远程画面上依然清晰。
+            glass.tintColor = NSColor(white: 0, alpha: 0.28)
+            glass.contentView = content
+            surface = glass
+        } else {
+            surface = Self.material(content)
+        }
+        #else
+        surface = Self.material(content)
+        #endif
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        appearance = NSAppearance(named: .darkAqua)
+        wantsLayer = true
+        surface.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(surface)
+        NSLayoutConstraint.activate([
+            surface.leadingAnchor.constraint(equalTo: leadingAnchor), surface.trailingAnchor.constraint(equalTo: trailingAnchor),
+            surface.topAnchor.constraint(equalTo: topAnchor), surface.bottomAnchor.constraint(equalTo: bottomAnchor),
+            content.leadingAnchor.constraint(equalTo: surface.leadingAnchor), content.trailingAnchor.constraint(equalTo: surface.trailingAnchor),
+            content.topAnchor.constraint(equalTo: surface.topAnchor), content.bottomAnchor.constraint(equalTo: surface.bottomAnchor),
+        ])
+        guard surface is NSVisualEffectView else { return }
+        // 液态玻璃自带描边和投影；旧材质补一圈细描边和柔和投影，把浮条从远程画面中分离出来。
+        layer?.cornerRadius = Self.radius
+        layer?.cornerCurve = .continuous
+        layer?.shadowColor = NSColor.black.cgColor
+        layer?.shadowOpacity = 0.3
+        layer?.shadowRadius = 8
+        layer?.shadowOffset = CGSize(width: 0, height: -2)
+        updateBorder()
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(updateBorder),
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private static func material(_ content: NSView) -> NSVisualEffectView {
+        let effect = NSVisualEffectView()
+        effect.material = .hudWindow
+        effect.blendingMode = .withinWindow
+        // 窗口失焦时保持同样观感，避免浮条忽明忽暗。
+        effect.state = .active
+        let r = radius
+        let mask = NSImage(size: NSSize(width: r * 2 + 1, height: r * 2 + 1), flipped: false) { rect in
+            NSColor.black.setFill()
+            NSBezierPath(roundedRect: rect, xRadius: r, yRadius: r).fill()
+            return true
+        }
+        mask.capInsets = NSEdgeInsets(top: r, left: r, bottom: r, right: r)
+        mask.resizingMode = .stretch
+        effect.maskImage = mask
+        effect.addSubview(content)
+        return effect
+    }
+
+    // 「增强对比度」打开时加粗描边。
+    @objc private func updateBorder() {
+        let strong = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        layer?.borderWidth = strong ? 1 : 0.5
+        layer?.borderColor = NSColor(white: 1, alpha: strong ? 0.55 : 0.14).cgColor
+    }
+
+    override func layout() {
+        super.layout()
+        // 固定投影路径，免去每帧按透明度计算阴影的离屏渲染。
+        if surface is NSVisualEffectView {
+            layer?.shadowPath = CGPath(roundedRect: bounds, cornerWidth: Self.radius, cornerHeight: Self.radius, transform: nil)
         }
     }
 }

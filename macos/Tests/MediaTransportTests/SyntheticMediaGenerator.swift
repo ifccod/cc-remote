@@ -47,6 +47,34 @@ final class SyntheticVideoGenerator {
         self.pool = createdPool
     }
 
+    // 从解码后的亮度平面还原帧编号，供 XCTest 和独立回环使用。
+    static func frameID(in pb: CVPixelBuffer) -> UInt16? {
+        guard CVPixelBufferGetWidthOfPlane(pb, 0) >= 512, CVPixelBufferGetHeightOfPlane(pb, 0) >= 16,
+              CVPixelBufferLockBaseAddress(pb, .readOnly) == kCVReturnSuccess else { return nil }
+        defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
+        guard let yBase = CVPixelBufferGetBaseAddressOfPlane(pb, 0)?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        return decodeTag(yBase: yBase, stride: CVPixelBufferGetBytesPerRowOfPlane(pb, 0))
+    }
+
+    static func decodeTag(yBase: UnsafePointer<UInt8>, stride: Int) -> UInt16? {
+        var tag: UInt32 = 0
+        for bit in 0..<32 {
+            // Average a 4x4 patch at the center of each 16x16 block for codec-noise immunity.
+            let x0 = bit * 16 + 6
+            var sum = 0
+            for r in 6..<10 {
+                let row = yBase + r * stride + x0
+                sum += Int(row[0]) + Int(row[1]) + Int(row[2]) + Int(row[3])
+            }
+            let avg = sum >> 4
+            tag = (tag << 1) | (avg >= 128 ? 1 : 0)
+        }
+        let hi = UInt16(truncatingIfNeeded: tag >> 16)
+        let lo = UInt16(truncatingIfNeeded: tag & 0xFFFF)
+        guard hi == ~lo else { return nil }
+        return hi
+    }
+
     /// Generates the next synthetic frame and stamps a 32-bit optical frame tag
     /// (16-bit frameID + 16-bit bitwise complement) into the top-left 16x16 luma blocks
     /// so black-box receivers can measure exact capture-to-render latency across any codec/backend.

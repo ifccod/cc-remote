@@ -53,11 +53,6 @@ import AppKit
             try checkPinch([])
         }
 
-        func touches(_ count: Int, _ dx: CGFloat = 0, _ dy: CGFloat = 0) -> [AnyHashable: CGPoint] {
-            var result = [AnyHashable: CGPoint]()
-            for id in 0..<count { result[id] = CGPoint(x: 0.2 + CGFloat(id) / 10 + dx, y: 0.5 + dy) }
-            return result
-        }
         func checkKeys(_ arrow: String) {
             let codes = ["ControlLeft", arrow, arrow, "ControlLeft"]
             precondition(frames.count == 4)
@@ -67,37 +62,8 @@ import AppKit
             }
             frames.removeAll()
         }
-        var time = 1.0
-        let cases: [(CGFloat, CGFloat, String)] = [(-1, 0, "ArrowRight"), (1, 0, "ArrowLeft"),
-                                                   (0, 1, "ArrowUp"), (0, -1, "ArrowDown")]
-        for (dx, dy, key) in cases {
-            for count in [3, 4] {
-                input.beginTouches(touches(count))
-                input.moveTouches(touches(count, dx / 10, dy / 10), at: time)
-                input.moveTouches(touches(count, dx / 5, dy / 5), at: time + 0.5)
-                input.swipe(deltaX: -dx, deltaY: dy, at: time + 0.6)
-                input.endTouches(at: time + 0.7)
-                input.swipe(deltaX: -dx, deltaY: dy, at: time + 0.75)
-                input.release()
-                checkKeys(key)
-                time += 1.5
-            }
-            input.swipe(deltaX: -dx, deltaY: dy, at: time)
-            input.swipe(deltaX: -dx, deltaY: dy, at: time + 0.05)
-            checkKeys(key)
-            time += 1
-        }
-        for count in [2, 3, 5] {
-            input.beginTouches(touches(count))
-            input.moveTouches(touches(count, 0.01), at: time)
-            input.moveTouches(touches(count, 0.1, 0.1), at: time)
-            if count != 3 { input.moveTouches(touches(count, 0.1), at: time) }
-            input.release()
-            input.moveTouches(touches(count, 0.2), at: time)
-        }
-        precondition(frames.isEmpty)
         input.key(59, down: true, mods: 2)
-        input.swipe(deltaX: 1, deltaY: 0, at: time)
+        input.perform(.nextSpace)
         precondition(frames.count == 3)
         input.release()
         checkKeys("ArrowRight")
@@ -108,13 +74,6 @@ import AppKit
         }
         let f11 = [Data([5, 0, 0, 3] + "F11".utf8), Data([6, 0, 0, 3] + "F11".utf8)]
         input.perform(.showDesktop)
-        precondition(frames == f11)
-        frames.removeAll()
-        let spread = touches(4).mapValues { CGPoint(x: $0.x < 0.35 ? $0.x - 0.1 : $0.x + 0.1, y: $0.y) }
-        input.beginTouches(touches(4))
-        input.moveTouches(spread, at: time + 1)
-        input.moveTouches(spread, at: time + 2)
-        input.endTouches()
         precondition(frames == f11)
         frames.removeAll()
         func checkSmartZoom(_ restore: Bool) {
@@ -132,10 +91,8 @@ import AppKit
         input.rotate(at: point, amount: 0, phase: .ended)
         precondition(frames.count == 3 && (try! JSONSerialization.jsonObject(with: frames[1]) as! [String: Any])["type"] as? String == "rotate")
         frames.removeAll()
-        input.beginTouches(touches(4))
         input.magnify(at: point, amount: 0, phase: .began)
         desktop.forwardGestures = false
-        input.moveTouches(spread, at: time + 3)
         try checkPinch([])
         precondition(!desktop.requiresClick)
         desktop.autoCapture = false
@@ -220,6 +177,6 @@ import AppKit
         click()
         precondition(frames.map { $0[0] } == [2, 3])
         desktop.stop()
-        print("手势模拟通过，含四指张开、双指双击、轻扫去重、桌面指令、首次点击接管及移出松键")
+        print("手势模拟通过，含双指缩放、旋转、双击、五项桌面指令、首次点击接管及移出松键")
     }
 }

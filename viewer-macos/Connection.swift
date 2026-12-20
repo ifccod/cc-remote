@@ -15,8 +15,17 @@ struct Endpoint {
     let origin: URL
     let token: String
 
+    static let missingAddress = "访问口令不能定位电脑。请先选择附近设备，或在左侧填写主机地址和端口。"
+
+    // 只识别单独输入的短口令，带端口、域名或完整链接的输入仍按地址解析。
+    static func looksLikeCode(_ raw: String) -> Bool {
+        let compact = raw.filter { !$0.isWhitespace && $0 != "-" }
+        return compact.utf8.count == 6 && compact.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) }
+    }
+
     init(_ text: String, code: String) throws {
         let raw = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if Self.looksLikeCode(raw) || (raw.isEmpty && !code.isEmpty) { throw ViewerError(Self.missingAddress) }
         let bare = !raw.contains("://")
         let invalid = ViewerError("请输入主机复制的直连链接，或地址和口令。")
         guard var parts = URLComponents(string: bare ? "http://" + raw : raw),
@@ -508,7 +517,28 @@ final class Receiver: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegat
     private(set) var closed = false
     private(set) var ready = false
     private var hasFrame = false
-    var onFrame: ((CVPixelBuffer) -> Void)?
+    private var onFrame: ((CVPixelBuffer) -> Void)?
+    private var present: ((CVPixelBuffer) -> Bool)?
+    private var presentedSize = CGSize.zero
+    private var observeEveryFrame = false
+
+    @MainActor func display(on desktop: Desktop, observe: ((CVPixelBuffer) -> Void)? = nil) {
+        let presenter = desktop.backgroundPresenter()
+        frameLock.withLock {
+            present = presenter
+            observeEveryFrame = observe != nil
+            presentedSize = .zero
+        }
+        onFrame = { [weak desktop] image in
+            if presenter == nil { desktop?.show(image) } else { desktop?.updateSize(image) }
+            observe?(image)
+        }
+    }
+
+    func stopRendering() {
+        frameLock.withLock { present = nil; latest = nil }
+        onFrame = nil
+    }
     var onReady: (() -> Void)?
     var onFailure: ((String) -> Void)?
     var onCursor: ((String) -> Void)?
@@ -545,12 +575,27 @@ final class Receiver: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegat
         let offer = try await pc.offer(for: constraints)
         try Task.checkCancellation()
         try await pc.setLocalDescription(offer)
-        // 主机的应答携带直连候选，无需等待公网 STUN。
-        for _ in 0..<50 where pc.iceGatheringState != .complete {
+        // 直连应答已包含主机地址。给本地网卡短暂的收集窗口，拿到 IPv4 UDP 候选即可协商。
+        // 慢网卡和仅有 IPv6 的场景保留原来的 500 ms 上限。
+        for attempt in 0..<50 {
+            if pc.iceGatheringState == .complete { break }
+            if attempt >= 3, attempt.isMultiple(of: 3), let sdp = pc.localDescription?.sdp,
+               Self.hasIPv4HostCandidate(sdp) { break }
             try await Task.sleep(nanoseconds: 10_000_000)
         }
+        try Task.checkCancellation()
         guard let sdp = pc.localDescription?.sdp, sdp.contains(" \(codec)/90000") else { throw failed }
         return Self.ipv4SDP(sdp)
+    }
+
+    static func hasIPv4HostCandidate(_ sdp: String) -> Bool {
+        for line in sdp.split(whereSeparator: \.isNewline) where line.hasPrefix("a=candidate:") {
+            let fields = line.split(whereSeparator: \.isWhitespace)
+            var ip = in_addr()
+            if fields.count >= 8, fields[2].lowercased() == "udp", fields[7] == "host",
+               inet_pton(AF_INET, String(fields[4]), &ip) == 1, ip.s_addr != 0 { return true }
+        }
+        return false
     }
 
     // 保留 DTLS 指纹等非地址字段。旧主机应答可能仍含双栈候选。
@@ -607,7 +652,7 @@ final class Receiver: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegat
         peer?.delegate = nil
         peer?.close()
         onFailure = nil
-        onFrame = nil
+        stopRendering()
         onReady = nil
         onCursor = nil
     }
@@ -624,9 +669,17 @@ final class Receiver: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegat
     func setSize(_ size: CGSize) {}
     func renderFrame(_ frame: RTCVideoFrame?) {
         guard let buffer = (frame?.buffer as? RTCCVPixelBuffer)?.pixelBuffer else { return }
-        // 主线程来不及显示时只保留最新解码帧，避免窗口缩放积压旧画面。
+        // 新系统直接投递到显示队列。主线程只处理首帧和尺寸变化，旧系统仍只保留最新帧。
         let pending = frameLock.withLock { () -> Bool in
             frames += 1
+            if let present {
+                guard present(buffer) else { return true }
+                if !observeEveryFrame {
+                    let size = CGSize(width: CVPixelBufferGetWidth(buffer), height: CVPixelBufferGetHeight(buffer))
+                    if presentedSize == size { return true }
+                    presentedSize = size
+                }
+            }
             let pending = latest != nil
             latest = buffer
             return pending

@@ -1082,6 +1082,92 @@ static void test_pr_sctp_ooo_and_forward_tsn_edge_cases(void)
     }
 }
 
+static void test_rtt_adaptive_rto(void)
+{
+    sctp_ep_t srv;
+    sctp_ep_init(&srv, 0);
+    tailrtc_sctp_t *server = srv.sctp;
+    wire_queue_t *s_to_c = srv.wire;
+
+    uint64_t now_ms = 50000ULL;
+    uint32_t srv_vtag = 0;
+    handshake_synthetic_peer(server, s_to_c, 0x2468ACE0u, 700u, now_ms, &srv_vtag, NULL, 1);
+
+    /* Invalid RTTs leave default 200 ms base RTO untouched */
+    tailrtc_sctp_set_rtt(server, 0.0);
+    tailrtc_sctp_set_rtt(server, -5.0);
+
+    /* LAN RTT (2 ms) -> base RTO clamps to 40 ms */
+    tailrtc_sctp_set_rtt(server, 2.0);
+    const uint8_t m1[] = "click-1";
+    CHECK(tailrtc_sctp_send_message(server, 0u, 51u, m1, sizeof(m1) - 1u, now_ms) == 0);
+    CHECK(s_to_c->head - s_to_c->tail == 1u);
+    uint32_t tsn1 = get_be32(s_to_c->pkts[s_to_c->tail % WIRE_CAP].data + 16u);
+    s_to_c->tail = s_to_c->head;
+
+    /* No premature RTX at +30 ms; fast RTX fires at +45 ms (vs old 200 ms) */
+    tailrtc_sctp_tick(server, now_ms + 30ULL);
+    CHECK(s_to_c->head - s_to_c->tail == 0u);
+    tailrtc_sctp_tick(server, now_ms + 45ULL);
+    CHECK(s_to_c->head - s_to_c->tail == 1u);
+    CHECK(get_be32(s_to_c->pkts[s_to_c->tail % WIRE_CAP].data + 16u) == tsn1);
+    s_to_c->tail = s_to_c->head;
+
+    /* Backoff doubled to 80 ms: no RTX at +60 ms, fires at +85 ms */
+    tailrtc_sctp_tick(server, now_ms + 45ULL + 60ULL);
+    CHECK(s_to_c->head - s_to_c->tail == 0u);
+    tailrtc_sctp_tick(server, now_ms + 45ULL + 85ULL);
+    CHECK(s_to_c->head - s_to_c->tail == 1u);
+    s_to_c->tail = s_to_c->head;
+
+    /* Cumulative SACK resets rto_ms back to 40 ms base (not 200 ms) */
+    uint8_t sack_pkt[128];
+    size_t slen = build_sack_pkt(sack_pkt, sizeof(sack_pkt), srv_vtag, tsn1, 262144u, NULL, NULL, 0u);
+    now_ms += 140ULL;
+    CHECK(tailrtc_sctp_feed_packet(server, sack_pkt, slen, now_ms) == 0);
+
+    const uint8_t m2[] = "click-2";
+    CHECK(tailrtc_sctp_send_message(server, 0u, 51u, m2, sizeof(m2) - 1u, now_ms) == 0);
+    CHECK(s_to_c->head - s_to_c->tail == 1u);
+    uint32_t tsn2 = get_be32(s_to_c->pkts[s_to_c->tail % WIRE_CAP].data + 16u);
+    s_to_c->tail = s_to_c->head;
+    tailrtc_sctp_tick(server, now_ms + 45ULL);
+    CHECK(s_to_c->head - s_to_c->tail == 1u);
+    s_to_c->tail = s_to_c->head;
+    slen = build_sack_pkt(sack_pkt, sizeof(sack_pkt), srv_vtag, tsn2, 262144u, NULL, NULL, 0u);
+    now_ms += 50ULL;
+    CHECK(tailrtc_sctp_feed_packet(server, sack_pkt, slen, now_ms) == 0);
+
+    /* High-RTT WAN (100 ms) -> base RTO = 325 ms (no spurious RTX at 250 ms) */
+    tailrtc_sctp_set_rtt(server, 100.0);
+    const uint8_t m3[] = "wan-1";
+    CHECK(tailrtc_sctp_send_message(server, 0u, 51u, m3, sizeof(m3) - 1u, now_ms) == 0);
+    CHECK(s_to_c->head - s_to_c->tail == 1u);
+    uint32_t tsn3 = get_be32(s_to_c->pkts[s_to_c->tail % WIRE_CAP].data + 16u);
+    s_to_c->tail = s_to_c->head;
+    tailrtc_sctp_tick(server, now_ms + 250ULL);
+    CHECK(s_to_c->head - s_to_c->tail == 0u);
+    tailrtc_sctp_tick(server, now_ms + 330ULL);
+    CHECK(s_to_c->head - s_to_c->tail == 1u);
+    s_to_c->tail = s_to_c->head;
+    slen = build_sack_pkt(sack_pkt, sizeof(sack_pkt), srv_vtag, tsn3, 262144u, NULL, NULL, 0u);
+    now_ms += 350ULL;
+    CHECK(tailrtc_sctp_feed_packet(server, sack_pkt, slen, now_ms) == 0);
+
+    /* Extreme RTT (500 ms) -> base RTO clamps at 400 ms */
+    tailrtc_sctp_set_rtt(server, 500.0);
+    const uint8_t m4[] = "wan-2";
+    CHECK(tailrtc_sctp_send_message(server, 0u, 51u, m4, sizeof(m4) - 1u, now_ms) == 0);
+    CHECK(s_to_c->head - s_to_c->tail == 1u);
+    s_to_c->tail = s_to_c->head;
+    tailrtc_sctp_tick(server, now_ms + 350ULL);
+    CHECK(s_to_c->head - s_to_c->tail == 0u);
+    tailrtc_sctp_tick(server, now_ms + 405ULL);
+    CHECK(s_to_c->head - s_to_c->tail == 1u);
+
+    sctp_ep_destroy(&srv);
+}
+
 int main(void)
 {
     test_crc32c();
@@ -1189,6 +1275,7 @@ int main(void)
     test_peer_max_message_size_enforcement();
     test_pr_sctp_and_dual_channel();
     test_pr_sctp_ooo_and_forward_tsn_edge_cases();
+    test_rtt_adaptive_rto();
 
     printf("test_sctp: PASS\n");
     return 0;

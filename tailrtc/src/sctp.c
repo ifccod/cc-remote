@@ -190,7 +190,8 @@ tailrtc_sctp_t *tailrtc_sctp_create(const tailrtc_sctp_config_t *cfg)
     sctp->peer_a_rwnd = SCTP_DEFAULT_RWND;
     sctp->cwnd = 65536u;
     sctp->ssthresh = SCTP_DEFAULT_RWND;
-    sctp->rto_ms = 200ULL;
+    sctp->rto_base_ms = 200ULL;
+    sctp->rto_ms = sctp->rto_base_ms;
 
     tailrtc_mutex_init(&sctp->tx_msg_lock);
     atomic_init(&sctp->established_atomic, 0);
@@ -343,6 +344,7 @@ int tailrtc_sctp_feed_packet(tailrtc_sctp_t *sctp, const uint8_t *pkt, size_t le
                 sctp->peer_a_rwnd = rwnd > 0 ? rwnd : SCTP_DEFAULT_RWND;
                 sctp->state = SCTP_STATE_ESTABLISHED;
                 sctp->t1_active = 0;
+                sctp->rto_ms = sctp->rto_base_ms;
                 atomic_store_explicit(&sctp->established_atomic, 1, memory_order_release);
             }
             sctp_send_cookie_ack(sctp);
@@ -354,6 +356,7 @@ int tailrtc_sctp_feed_packet(tailrtc_sctp_t *sctp, const uint8_t *pkt, size_t le
             if (sctp->state == SCTP_STATE_COOKIE_ECHOED) {
                 sctp->state = SCTP_STATE_ESTABLISHED;
                 sctp->t1_active = 0;
+                sctp->rto_ms = sctp->rto_base_ms;
                 atomic_store_explicit(&sctp->established_atomic, 1, memory_order_release);
                 sctp_drain_user_queue(sctp, now_ms);
             }
@@ -422,6 +425,27 @@ int tailrtc_sctp_feed_packet(tailrtc_sctp_t *sctp, const uint8_t *pkt, size_t le
     }
 
     return 0;
+}
+
+void tailrtc_sctp_set_rtt(tailrtc_sctp_t *sctp, double rtt_ms)
+{
+    if (!sctp || !(rtt_ms > 0.0) || !(rtt_ms < 100000.0)) {
+        return;
+    }
+    /* 预留确认和调度时间，已在退避中的计时器保持原期限。 */
+    double est = rtt_ms * 3.0 + 25.0;
+    uint64_t base;
+    if (est < 40.0) {
+        base = 40ULL;
+    } else if (est > 400.0) {
+        base = 400ULL;
+    } else {
+        base = (uint64_t)(est + 0.5);
+    }
+    sctp->rto_base_ms = base;
+    if (!sctp->t3_active && !sctp->t1_active) {
+        sctp->rto_ms = base;
+    }
 }
 
 void tailrtc_sctp_tick(tailrtc_sctp_t *sctp, uint64_t now_ms)

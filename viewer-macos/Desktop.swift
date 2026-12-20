@@ -53,7 +53,6 @@ final class Desktop: NSView {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        allowedTouchTypes.insert(.indirect)
         wantsLayer = true
         layer?.backgroundColor = NSColor.black.cgColor
         layer?.masksToBounds = true
@@ -79,22 +78,48 @@ final class Desktop: NSView {
         if controlling && !inside { releaseControl() }
     }
 
-    func show(_ image: CVPixelBuffer) {
+    func updateSize(_ image: CVPixelBuffer) {
+        let next = CGSize(width: CVPixelBufferGetWidth(image), height: CVPixelBufferGetHeight(image))
+        if size != next { size = next; needsLayout = true }
+    }
+
+    private nonisolated static func sample(_ image: CVPixelBuffer, format: inout CMVideoFormatDescription?) -> CMSampleBuffer? {
         if format == nil || !CMVideoFormatDescriptionMatchesImageBuffer(format!, imageBuffer: image) {
-            guard CMVideoFormatDescriptionCreateForImageBuffer(allocator: nil, imageBuffer: image, formatDescriptionOut: &format) == noErr else { return }
-            size = CGSize(width: CVPixelBufferGetWidth(image), height: CVPixelBufferGetHeight(image))
-            needsLayout = true
+            guard CMVideoFormatDescriptionCreateForImageBuffer(allocator: nil, imageBuffer: image, formatDescriptionOut: &format) == noErr else { return nil }
         }
-        if video.status == .failed { video.flush() }
-        guard video.isReadyForMoreMediaData, let format else { return }
+        guard let format else { return nil }
         var sample: CMSampleBuffer?
         var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()), decodeTimeStamp: .invalid)
         guard CMSampleBufferCreateReadyWithImageBuffer(allocator: nil, imageBuffer: image, formatDescription: format,
-                sampleTiming: &timing, sampleBufferOut: &sample) == noErr, let sample else { return }
+                sampleTiming: &timing, sampleBufferOut: &sample) == noErr, let sample else { return nil }
         if let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true) as? [NSMutableDictionary] {
             attachments.first?[kCMSampleAttachmentKey_DisplayImmediately] = true
         }
-        video.enqueue(sample)
+        return sample
+    }
+
+    // 只捕获线程安全的渲染器，每个会话独享格式缓存，由 Receiver 串行调用。
+    func backgroundPresenter() -> ((CVPixelBuffer) -> Bool)? {
+        guard #available(macOS 14, *) else { return nil }
+        let renderer = video.sampleBufferRenderer
+        var cached: CMVideoFormatDescription?
+        return { image in
+            if renderer.status == .failed || renderer.requiresFlushToResumeDecoding { renderer.flush() }
+            guard renderer.isReadyForMoreMediaData, let sample = Desktop.sample(image, format: &cached) else { return false }
+            renderer.enqueue(sample)
+            return true
+        }
+    }
+
+    func show(_ image: CVPixelBuffer) {
+        updateSize(image)
+        if #available(macOS 14, *) {
+            let renderer = video.sampleBufferRenderer
+            if renderer.isReadyForMoreMediaData, let sample = Self.sample(image, format: &format) { renderer.enqueue(sample) }
+        } else {
+            if video.status == .failed { video.flush() }
+            if video.isReadyForMoreMediaData, let sample = Self.sample(image, format: &format) { video.enqueue(sample) }
+        }
     }
 
     override func updateTrackingAreas() {
@@ -128,7 +153,11 @@ final class Desktop: NSView {
         releaseControl()
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
-        video.flushAndRemoveImage()
+        if #available(macOS 14, *) {
+            video.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
+        } else {
+            video.flushAndRemoveImage()
+        }
         remoteCursor = "default"
         format = nil
         size = .zero
@@ -265,34 +294,6 @@ final class Desktop: NSView {
         input.rotate(at: p, amount: CGFloat(event.rotation), phase: event.phase)
     }
     override func endGesture(with event: NSEvent) { input.endMagnify() }
-
-    override func swipe(with event: NSEvent) {
-        guard gesturePoint != nil else { return }
-        input.swipe(deltaX: event.deltaX, deltaY: event.deltaY, at: event.timestamp)
-    }
-
-    private func touchPoints(_ event: NSEvent) -> [AnyHashable: CGPoint] {
-        let touches = event.touches(matching: .touching, in: self)
-        guard (3...4).contains(touches.count) else { return [:] }
-        var points = [AnyHashable: CGPoint]()
-        for touch in touches where touch.type == .indirect && !touch.isResting {
-            guard let id = touch.identity as? AnyHashable else { return [:] }
-            points[id] = touch.normalizedPosition
-        }
-        return points
-    }
-    override func touchesBegan(with event: NSEvent) {
-        guard gesturePoint != nil else { return }
-        input.beginTouches(touchPoints(event))
-    }
-    override func touchesMoved(with event: NSEvent) {
-        guard controlling, gesturePoint != nil else { return }
-        input.moveTouches(touchPoints(event), at: event.timestamp)
-    }
-    override func touchesEnded(with event: NSEvent) {
-        if event.touches(matching: .touching, in: self).isEmpty { input.endTouches(at: event.timestamp) }
-    }
-    override func touchesCancelled(with event: NSEvent) { input.endTouches(at: event.timestamp) }
 
     override func scrollWheel(with event: NSEvent) {
         guard let p = point(event) else { return }

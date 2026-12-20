@@ -33,9 +33,6 @@ final class RemoteInput {
     private var seq: UInt32 = 0
     private var x: UInt16 = 0, y: UInt16 = 0
     private var pinch: CGPoint?
-    private var swipeStart = [AnyHashable: CGPoint]()
-    private var swiped = false
-    private var lastSwipe = -TimeInterval.infinity
     private var lastSmartZoom: CGPoint?
 
     static func modifiers(_ flags: NSEvent.ModifierFlags) -> UInt8 {
@@ -199,64 +196,6 @@ final class RemoteInput {
         if phase.contains(.ended) { sendRotate("end", at: point) }
     }
 
-    func beginTouches(_ points: [AnyHashable: CGPoint]) {
-        guard !swiped else { return }
-        swipeStart = points
-    }
-
-    func moveTouches(_ points: [AnyHashable: CGPoint], at time: TimeInterval) {
-        guard !swiped, (3...4).contains(points.count), points.keys.allSatisfy({ swipeStart[$0] != nil }),
-              points.count == swipeStart.count else { return }
-        // 四指从中心向外张开。要求每指都远离中心，避免把普通平移或旋转判为显示桌面。
-        if points.count == 4 {
-            let center = swipeStart.values.reduce(CGPoint.zero) { CGPoint(x: $0.x + $1.x / 4, y: $0.y + $1.y / 4) }
-            if points.allSatisfy({ id, p in
-                guard let start = swipeStart[id] else { return false }
-                let x = start.x - center.x, y = start.y - center.y
-                let r = hypot(x, y)
-                return r > 0.02 && (p.x - start.x) * x + (p.y - start.y) * y > 0.075 * r
-            }) {
-                sendGesture(.showDesktop, at: time)
-                return
-            }
-        }
-        var action: RemoteAction?
-        for (id, point) in points {
-            guard let start = swipeStart[id] else { return }
-            let dx = point.x - start.x, dy = point.y - start.y
-            guard max(abs(dx), abs(dy)) >= 0.06, let direction = Self.direction(dx, dy),
-                  action == nil || action == direction else { return }
-            action = direction
-        }
-        if let action { sendGesture(action, at: time) }
-    }
-
-    func endTouches(at time: TimeInterval? = nil) {
-        if swiped, let time { lastSwipe = time }
-        swipeStart.removeAll()
-        swiped = false
-    }
-
-    private static func direction(_ dx: CGFloat, _ dy: CGFloat) -> RemoteAction? {
-        // 手指向左推走当前桌面，露出右侧的下一个桌面。
-        if abs(dx) > abs(dy) * 1.5 { return dx < 0 ? .nextSpace : .previousSpace }
-        if abs(dy) > abs(dx) * 1.5 { return dy < 0 ? .appWindows : .missionControl }
-        return nil
-    }
-
-    func swipe(deltaX: CGFloat, deltaY: CGFloat, at time: TimeInterval) {
-        // AppKit 的 swipe 向左为正，NSTouch 的横坐标向右为正。
-        guard !swiped, time - lastSwipe > 0.35, let action = Self.direction(-deltaX, deltaY) else { return }
-        sendGesture(action, at: time)
-    }
-
-    private func sendGesture(_ action: RemoteAction, at time: TimeInterval) {
-        guard pinch == nil, buttons.isEmpty, keys.isSubset(of: [59, 62]) else { return }
-        swiped = !swipeStart.isEmpty
-        lastSwipe = time
-        perform(action)
-    }
-
     func perform(_ action: RemoteAction) {
         let code = action.keyCode
         let held = keys.contains(59) || keys.contains(62)
@@ -271,7 +210,6 @@ final class RemoteInput {
 
     func cancelGestures() {
         endMagnify()
-        endTouches()
         lastSmartZoom = nil
     }
 

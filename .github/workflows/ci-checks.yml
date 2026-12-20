@@ -243,7 +243,7 @@ jobs:
       - name: Run macOS release contract tests
         run: python3 -m unittest -v tests/macos/test_release_contract.py
 
-      - name: Check CC Remote packages without publishing
+      - name: Check unified CC Remote app without publishing
         env:
           SIGN_IDENTITY: '-'
           ESBUILD_VERSION: '0.28.2'
@@ -251,8 +251,7 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/cc-esbuild" --no-save --ignore-scripts "esbuild@$ESBUILD_VERSION"
           export ESBUILD_PATH="$RUNNER_TEMP/cc-esbuild/node_modules/.bin/esbuild"
           bash viewer-macos/build.sh --test-native
+          bash viewer-macos/build.sh --test
           bash viewer-macos/build.sh --unified
-          bash viewer-macos/build.sh
-          'viewer-macos/.build/LanRemote Viewer.app/Contents/MacOS/LanRemoteViewer' --check
           bash -n scripts/release-lanremote.sh
           codesign --verify --deep --strict macos/.build/LanRemote.app
