@@ -373,4 +373,29 @@ final class DirectSameDeviceTests: SettingsIsolatedTestCase {
         XCTAssertEqual(legacyAfter, 404)
         XCTAssertEqual(cAlive, 200)
     }
+
+    @MainActor
+    func testOfferFromHostThisMacIsControllingIsRejected() async throws {
+        let host = HostController()
+        let token = "A3K9M7"
+        host.directConfig = DirectNetworkConfig(enabled: true, port: 7444, token: token)
+        func direct(_ method: String, _ path: String, _ body: Data = Data()) async -> HostResponse {
+            await host.handle(HostRequest(method: method, path: path, body: body, local: false, direct: true,
+                                          directToken: token, clientIP: "203.0.113.5", hostHeader: "example.test:7444"))
+        }
+        let displays = try parseJSON(await direct("GET", "/api/status").body)["displays"] as? [[String: Any]] ?? []
+        guard let displayID = displays.first?["id"] as? String else { throw XCTSkip("No display available.") }
+        host.isViewingHost = { $0 == "controller-fp" }
+        func offer(_ controller: String) async throws -> HostResponse {
+            let body = try JSONSerialization.data(withJSONObject: [
+                "sdp": "v=0", "displayID": displayID, "fps": 60, "audio": false, "controllerHost": controller,
+            ])
+            return await direct("POST", "/api/offer", body)
+        }
+        let rejected = try await offer("controller-fp")
+        XCTAssertEqual(rejected.status, 409)
+        XCTAssertEqual(try parseJSON(rejected.body)["code"] as? String, "reverse-control")
+        XCTAssertEqual(host.media.sessionCount, 0)
+        XCTAssertFalse(host.media.isControlled(byHost: "controller-fp"))
+    }
 }

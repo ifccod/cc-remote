@@ -120,6 +120,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         _ = pairingPrompt
         #if CC_UNIFIED
         updater.hasActiveSessions = { [weak self] in (self?.host.media.sessionCount ?? 0) > 0 || self?.viewer.isConnected == true }
+        viewer.localHostID = { [weak self] in self?.host.pairing.fingerprint }
+        viewer.isControlledBy = { [weak self] id in self?.host.media.isControlled(byHost: id) == true }
+        host.isViewingHost = { [weak self] id in self?.viewer.isViewing(hostID: id) == true }
         NotificationCenter.default.addObserver(self, selector: #selector(openConnection(_:)), name: Notification.Name("CCRemoteConnect"), object: nil)
         #endif
         #if !TAILREMOTE_RELEASE_APP || TAILREMOTE_UI_TEST

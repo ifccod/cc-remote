@@ -258,7 +258,10 @@ final class HostAPI {
             }
             throw ViewerError("口令错误或已失效，请重新复制主机链接。", code: code)
         case 403: throw ViewerError(isTailnet ? "主机拒绝了 Tailscale 请求，请检查分享地址和设备访问规则。" : "主机拒绝连接，请检查地址和访问权限。")
-        case 409: throw ViewerError("主机当前无法建立此会话，请检查已有连接。")
+        case 409:
+            let code = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["code"] as? String
+            if code == "reverse-control" { throw ViewerError("这台主机正在控制本机，不能再反过来控制它，否则画面会无限嵌套。请先在对方断开。", code: code) }
+            throw ViewerError("主机当前无法建立此会话，请检查已有连接。")
         case 429: throw ViewerError("尝试次数过多，请稍后再试。")
         default: throw ViewerError("主机请求失败（HTTP \(status)）。")
         }

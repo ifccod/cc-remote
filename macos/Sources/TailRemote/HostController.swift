@@ -27,6 +27,8 @@ final class HostController {
     }
     private var deviceName: String { Host.current().localizedName ?? "Mac" }
     var access: TSAccess?
+    // 一体版由控制端注入：本机是否正在控制指定配对指纹的主机。
+    var isViewingHost: (String) -> Bool = { _ in false }
     // 布局自检也会创建 HostController，不应读写真实配对钥匙串。
     private(set) lazy var pairing = PairingStore()
     var networkError: String?
@@ -588,6 +590,7 @@ final class HostController {
         let trace: Bool
         let switchDirection: Bool
         let clientID: String?
+        let controllerHost: String?
     }
 
     @inline(never)
@@ -624,12 +627,13 @@ final class HostController {
         let switchDirection = (try JSONObject.optBool(o, "switchDirection") == true) && !req.direct
         let rawClientID = try JSONObject.optString(o, "clientId")?.trimmingCharacters(in: .whitespacesAndNewlines)
         let clientID: String? = rawClientID.flatMap { $0.isEmpty ? nil : String($0.prefix(64)) }
+        let controllerHost = try JSONObject.optString(o, "controllerHost").flatMap { (1...128).contains($0.count) ? $0 : nil }
         return ParsedOffer(
             sdp: sdp, display: display, fps: fps, audio: audio,
             maxBitrateMbps: maxBitrateMbps, showCursor: showCursor,
             codec: codec, preferredCodec: preferredCodec, hevcLevel: hevcLevel,
             maxCaptureSize: maxCaptureSize, trace: trace, switchDirection: switchDirection,
-            clientID: clientID
+            clientID: clientID, controllerHost: controllerHost
         )
     }
 
@@ -645,6 +649,7 @@ final class HostController {
         }
         do {
             let parsed = try parseOffer(req)
+            if let controller = parsed.controllerHost, isViewingHost(controller) { throw ReverseControlActive() }
             let hostIPs: [String]
             let viewer: TSAccess.Node?
             if req.direct {
@@ -675,6 +680,7 @@ final class HostController {
                 switchDirection: parsed.switchDirection, clientID: parsed.clientID,
                 pairingDeviceID: req.headers["x-tailremote-device-id"], trace: parsed.trace
             )
+            if let controller = parsed.controllerHost { media.setControllerHost(controller, sessionID: result.sessionID) }
             let offerHash = SHA256.hash(data: Data(parsed.sdp.utf8)).map { String(format: "%02x", $0) }.joined()
             let answerHash = SHA256.hash(data: Data(result.sdp.utf8)).map { String(format: "%02x", $0) }.joined()
             let requestNonce = req.headers["x-tailremote-device-nonce"] ?? ""

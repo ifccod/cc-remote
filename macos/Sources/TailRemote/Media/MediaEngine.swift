@@ -412,6 +412,11 @@ final class MediaEngine {
         for id in ids { close(sessionID: id) }
     }
 
+    func setControllerHost(_ host: String, sessionID: String) { sessions[sessionID]?.controllerHost = host }
+
+    // 控制端在 offer 中报告自己主机的配对指纹，用于阻止被控端反过来控制它（画面无限嵌套）。
+    func isControlled(byHost host: String) -> Bool { sessions.values.contains { $0.controllerHost == host } }
+
     static func sessionMatchesPairing(_ sessionDeviceID: String?, revokedDeviceID: String) -> Bool {
         sessionDeviceID == revokedDeviceID
     }
@@ -430,6 +435,7 @@ private final class ActiveSession {
     let ownerClientIP: String?
     let clientID: String?
     let pairingDeviceID: String?
+    var controllerHost: String?
     private let controls: PlatformInputSession
     private let inputQueue = DispatchQueue(label: "com.reddawn.tailremote.input", qos: .userInteractive)
 

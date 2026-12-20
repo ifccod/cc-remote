@@ -108,8 +108,23 @@ final class AppUpdater {
         return nil
     }
 
+    static let automaticChecksKey = "CCRemote.automaticUpdateChecks"
+    var automaticChecks: Bool {
+        get { UserDefaults.standard.object(forKey: Self.automaticChecksKey) as? Bool ?? true }
+        set {
+            UserDefaults.standard.set(newValue, forKey: Self.automaticChecksKey)
+            if newValue {
+                startAutomaticChecks()
+            } else {
+                periodicTimer?.cancel()
+                periodicTimer = nil
+            }
+            NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+        }
+    }
+
     func startAutomaticChecks() {
-        guard updatesEnabled else { return }
+        guard updatesEnabled, automaticChecks else { return }
         guard periodicTimer == nil else { return }
         let timer = DispatchSource.makeTimerSource(queue: .main)
         timer.schedule(deadline: .now() + .seconds(6), repeating: .seconds(24 * 60 * 60), leeway: .seconds(60))
@@ -121,7 +136,7 @@ final class AppUpdater {
     }
 
     func checkIfStale(minInterval: TimeInterval = 30 * 60) {
-        guard Date().timeIntervalSince(lastCheckedAt) >= minInterval else { return }
+        guard automaticChecks, Date().timeIntervalSince(lastCheckedAt) >= minInterval else { return }
         checkForUpdates(manual: false)
     }
 

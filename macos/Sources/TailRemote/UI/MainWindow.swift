@@ -78,6 +78,7 @@ final class HubViewController: NSViewController {
     private let displayErrorLabel = HubTheme.makeLabel("", size: 12, color: .systemRed)
     let remoteUnlockCheckbox = NSButton(checkboxWithTitle: "", target: nil, action: nil)
     let launchAtLoginCheckbox = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+    let autoUpdateCheckbox = NSButton(checkboxWithTitle: "", target: nil, action: nil)
 
     private var observers: [NSObjectProtocol] = []
     private var peerRowsByID: [String: PeerRow] = [:]
@@ -268,7 +269,8 @@ final class HubViewController: NSViewController {
 
         displayErrorLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        for (cb, action) in [(remoteUnlockCheckbox, #selector(toggleRemoteUnlock(_:))), (launchAtLoginCheckbox, #selector(toggleLaunchAtLogin(_:)))] {
+        for (cb, action) in [(remoteUnlockCheckbox, #selector(toggleRemoteUnlock(_:))), (launchAtLoginCheckbox, #selector(toggleLaunchAtLogin(_:))),
+                             (autoUpdateCheckbox, #selector(toggleAutoUpdate(_:)))] {
             cb.target = self
             cb.action = action
             cb.translatesAutoresizingMaskIntoConstraints = false
@@ -280,7 +282,8 @@ final class HubViewController: NSViewController {
             displayErrorLabel,
             HubTheme.makeSpacer(),
             remoteUnlockCheckbox,
-            launchAtLoginCheckbox
+            launchAtLoginCheckbox,
+            autoUpdateCheckbox
         ], orientation: .horizontal, alignment: .centerY, spacing: 12)
         footerBar.addSubview(footerStack)
         footerStack.pinEdges(to: footerBar, horizontal: 18, vertical: 12)
@@ -476,8 +479,14 @@ final class HubViewController: NSViewController {
         nearby.refresh()
     }
 
+    // 同一台 Mac 同时在 Tailscale 列表和 Bonjour 中出现时只保留前者：免口令，同一局域网时 Tailscale 也走直连。
+    private var nearbyDevices: [NearbyMac] {
+        let lanIPs = Set((renderedState?.peers ?? []).filter(\.available).flatMap { $0.lan.map(\.ip) })
+        return nearby.devices.filter { !lanIPs.contains($0.host) }
+    }
+
     private func renderNearby() {
-        let devices = nearby.devices
+        let devices = nearbyDevices
         let addresses = devices.map(\.address)
         if addresses != renderedNearbyAddresses {
             for row in nearbyRows.arrangedSubviews {
@@ -552,7 +561,7 @@ final class HubViewController: NSViewController {
     }
 
     private func resolveSelection(_ state: HubState) {
-        let devices = nearby.devices
+        let devices = nearbyDevices
         switch selection {
         case .peer(let id) where state.peers.contains(where: { $0.id == id }): return
         case .nearby(let address) where devices.contains(where: { $0.address == address }): return
@@ -631,7 +640,7 @@ final class HubViewController: NSViewController {
             )
 
         case .nearby(let address):
-            guard let device = nearby.devices.first(where: { $0.address == address }) else { return }
+            guard let device = nearbyDevices.first(where: { $0.address == address }) else { return }
             headerTitle.stringValue = device.name
             headerDetail.stringValue = "附近设备 · \(address)"
             let copied = copiedNearbyAddress == address
@@ -841,9 +850,12 @@ final class HubViewController: NSViewController {
 
         launchAtLoginCheckbox.attributedTitle = NSAttributedString(string: lang.t("footer.launchAtLogin"), attributes: checkboxAttrs)
         launchAtLoginCheckbox.state = state.launchAtLogin ? .on : .off
+        autoUpdateCheckbox.attributedTitle = NSAttributedString(string: lang.t("footer.autoUpdate"), attributes: checkboxAttrs)
+        autoUpdateCheckbox.state = model.updater.automaticChecks ? .on : .off
+        autoUpdateCheckbox.isHidden = !model.updater.updatesEnabled
 
         #if CC_UNIFIED
-        renderWorkbench()
+        renderNearby()
         #endif
         notifyDesiredHeight()
     }
@@ -930,7 +942,9 @@ final class HubViewController: NSViewController {
                 updater.retryInstall()
             }
         case .idle, .checking:
-            let versionLabel = HubTheme.makeLabel("v\(state.appVersion)", size: 12, weight: .medium, monospaced: true, color: .secondaryLabelColor)
+            // 只显示版本号时用户不知道可以点，明确写出「检查更新」。
+            let versionText = updater.updatesEnabled ? "v\(state.appVersion) · \(lang.t("footer.checkUpdates"))" : "v\(state.appVersion)"
+            let versionLabel = HubTheme.makeLabel(versionText, size: 12, weight: .medium, monospaced: true, color: .secondaryLabelColor)
             versionLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
             guard updater.updatesEnabled else {
                 next = versionLabel
@@ -1075,6 +1089,10 @@ final class HubViewController: NSViewController {
         let desired = sender.state == .on
         render(model.makeState(), force: true)
         model.setLaunchAtLogin(desired)
+    }
+
+    @objc private func toggleAutoUpdate(_ sender: NSButton) {
+        model.updater.automaticChecks = sender.state == .on
     }
 }
 
