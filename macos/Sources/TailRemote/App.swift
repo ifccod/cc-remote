@@ -37,6 +37,20 @@ enum TailRemoteApp {
             }
             checkVisible(hub.view)
             precondition(buttons == 4)
+            // 仅在离屏自检中验证长名称和最小窗口，不改系统外观或真实设备。
+            let longName = String(repeating: "工作室 Desktop · ", count: 6) + "Pro"
+            model.peers = [DesktopPeer(id: "demo", name: longName, available: true, latencyMs: 8,
+                                       networkPath: nil, viewing: false, deviceType: "desktop")]
+            window.setContentSize(NSSize(width: HubTheme.windowWidth, height: HubTheme.minHeight))
+            for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+                window.appearance = NSAppearance(named: appearance)
+                hub.render(model.makeState(), force: true)
+                hub.view.refreshThemeTree()
+                hub.view.layoutSubtreeIfNeeded()
+                buttons = 0
+                checkVisible(hub.view)
+                precondition(buttons == 4 && hub.statusLabel.frame.width >= hub.statusLabel.intrinsicContentSize.width - 1)
+            }
             print("CC 远程双栏、四个快捷操作与多窗口检查通过")
             return
         }

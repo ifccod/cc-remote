@@ -87,7 +87,7 @@ final class ThemedView: NSView {
                     layer.backgroundColor = (alpha < 1 ? color.withAlphaComponent(alpha) : color).cgColor
                 case .card(let hasShadow):
                     layer.backgroundColor = (dark ? NSColor.white.withAlphaComponent(0.055) : NSColor.controlBackgroundColor).cgColor
-                    layer.borderColor = (dark ? NSColor.white.withAlphaComponent(0.11) : NSColor.labelColor.withAlphaComponent(0.07)).cgColor
+                    layer.borderColor = HubTheme.hairline(dark: dark).cgColor
                     if hasShadow {
                         layer.shadowColor = NSColor.black.withAlphaComponent(dark ? 0.28 : 0.04).cgColor
                     }
@@ -149,7 +149,7 @@ final class CustomDrawView: NSView {
             arc.appendArc(withCenter: center, radius: radius, startAngle: 90, endAngle: 90 - clamped * 360, clockwise: true)
             arc.lineWidth = 2
             arc.lineCapStyle = .round
-            NSColor.controlAccentColor.setStroke()
+            HubTheme.accent.setStroke()
             arc.stroke()
         }
     }
@@ -168,7 +168,7 @@ struct IconBadge {
 
         var tint: NSColor {
             switch self {
-            case .accent: .controlAccentColor
+            case .accent: HubTheme.accent
             case .muted: .secondaryLabelColor
             case .warning, .warningStrong: .systemOrange
             case .success: .systemGreen
@@ -310,23 +310,45 @@ class HubActionControl: NSControl {
         performPrimaryAction()
     }
 
+    // 隐藏或移出窗口时收不到 mouseExited，主动清掉悬停，避免再次出现时仍是高亮态。
+    override func viewDidHide() {
+        super.viewDidHide()
+        clearHover()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { clearHover() }
+    }
+
+    private func clearHover() {
+        guard isHovering else { return }
+        isHovering = false
+        applyAppearance(animated: false)
+    }
+
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         refreshAppearance()
     }
 
-    func refreshAppearance() {
+    func refreshAppearance() { applyAppearance(animated: true) }
+
+    /// 按下瞬间传 animated: false，让反馈立即出现；悬停、松开和选中切换走统一短过渡。
+    func applyAppearance(animated: Bool) {
         if let hoverLabel {
             hoverLabel.textColor = isHovering ? .labelColor : .secondaryLabelColor
         }
         guard hoverFill != nil || onAppearance != nil else { return }
         let dark = HubTheme.isDark(effectiveAppearance)
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            if let hoverFill {
-                let alpha = isHovering ? hoverFill.hoverAlpha : hoverFill.restAlpha
-                layer?.backgroundColor = (alpha > 0 ? hoverFill.color.withAlphaComponent(alpha) : .clear).cgColor
+            HubTheme.transition(self, animated: animated) {
+                if let hoverFill {
+                    let alpha = isHovering ? hoverFill.hoverAlpha : hoverFill.restAlpha
+                    layer?.backgroundColor = (alpha > 0 ? hoverFill.color.withAlphaComponent(alpha) : .clear).cgColor
+                }
+                onAppearance?(self, dark, isHovering)
             }
-            onAppearance?(self, dark, isHovering)
         }
     }
 
@@ -399,7 +421,7 @@ final class ModernButton: HubActionControl {
     }
 
     private var pressed = false {
-        didSet { if pressed != oldValue { updateVisuals() } }
+        didSet { if pressed != oldValue { updateVisuals(animated: !pressed) } }
     }
 
     private let gradientLayer = CAGradientLayer()
@@ -600,6 +622,8 @@ final class ModernButton: HubActionControl {
         updateVisuals()
     }
 
+    override func applyAppearance(animated: Bool) { updateVisuals(animated: animated) }
+
     private func updateLoadingState() {
         contentStack.isHidden = isLoading
         spinner.isHidden = !isLoading
@@ -607,68 +631,63 @@ final class ModernButton: HubActionControl {
         updateVisuals()
     }
 
-    private func updateVisuals() {
+    /// 主按钮：纯墨（深色下为灰青）实底，顶部 6% 提亮；悬停略亮、按下压暗并收起投影。
+    /// 次按钮：纸片底 + 发丝线，悬停和按下逐级加深墨色。
+    private func updateVisuals(animated: Bool = true) {
         let dark = HubTheme.isDark(effectiveAppearance)
         let tinted = variant == .primary || variant == .success
-        let hovering = isHovering
+        let hovering = isHovering && isEnabled
+        let highContrast = HubTheme.increaseContrast
         effectiveAppearance.performAsCurrentDrawingAppearance {
             guard let layer else { return }
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-
-            let fgColor: NSColor = tinted ? .white : .labelColor
+            let fgColor: NSColor = !isEnabled ? .secondaryLabelColor :
+                (variant == .primary ? HubTheme.onAccent : (tinted ? .white : .labelColor))
             titleLabel.textColor = fgColor
             leadingIconView.contentTintColor = fgColor
             trailingIconView.contentTintColor = fgColor
+            // 系统转圈只有深浅两种：放在墨底上需用浅色版本，放在灰青底上用深色版本。
+            spinner.appearance = tinted && isEnabled ? NSAppearance(named: dark && variant == .primary ? .aqua : .darkAqua) : nil
 
-            if !isEnabled && tinted {
-                let muted = dark
-                    ? NSColor.white.withAlphaComponent(0.28)
-                    : NSColor.labelColor.withAlphaComponent(0.22)
-                gradientLayer.isHidden = true
-                layer.backgroundColor = muted.cgColor
-                layer.borderColor = NSColor.white.withAlphaComponent(0.14).cgColor
-                layer.shadowOpacity = 0
-                alphaValue = 1.0
-            } else if tinted {
-                let tint = variant == .success ? HubTheme.successGreen : NSColor.controlAccentColor
-                let topAlpha: CGFloat = pressed ? 0.85 : (hovering ? 0.96 : 1.0)
-                let botAlpha: CGFloat = pressed ? 0.78 : (hovering ? 0.86 : 0.90)
-                gradientLayer.isHidden = false
-                gradientLayer.colors = [
-                    tint.withAlphaComponent(topAlpha).cgColor,
-                    tint.withAlphaComponent(botAlpha).cgColor
-                ]
-                layer.backgroundColor = NSColor.clear.cgColor
-                layer.borderColor = NSColor.white.withAlphaComponent(0.18).cgColor
-                layer.shadowColor = tint.withAlphaComponent(hovering ? 0.28 : 0.18).cgColor
-                layer.shadowRadius = compact ? 4 : 6
-                layer.shadowOffset = CGSize(width: 0, height: -1)
-                layer.shadowOpacity = 1
-                alphaValue = 1.0
-            } else {
-                gradientLayer.isHidden = true
-                if dark {
-                    let a: CGFloat = pressed ? 0.14 : (hovering ? 0.11 : 0.08)
-                    layer.backgroundColor = NSColor.white.withAlphaComponent(a).cgColor
-                    layer.borderColor = NSColor.white.withAlphaComponent(hovering ? 0.22 : 0.14).cgColor
+            HubTheme.transition(self, animated: animated) {
+                if !isEnabled && tinted {
+                    gradientLayer.isHidden = true
+                    layer.backgroundColor = NSColor.labelColor.withAlphaComponent(dark ? 0.16 : 0.10).cgColor
+                    layer.borderColor = HubTheme.hairline(dark: dark).cgColor
+                    layer.shadowOpacity = 0
+                    alphaValue = 1.0
+                } else if tinted {
+                    let tint = variant == .success ? HubTheme.successGreen : HubTheme.accent
+                    let lift: CGFloat = pressed ? -0.10 : (hovering ? 0.08 : 0)
+                    let base = lift >= 0
+                        ? (tint.blended(withFraction: lift, of: .white) ?? tint)
+                        : (tint.blended(withFraction: -lift, of: .black) ?? tint)
+                    gradientLayer.isHidden = false
+                    gradientLayer.colors = [
+                        (base.blended(withFraction: pressed ? 0 : 0.06, of: .white) ?? base).cgColor,
+                        base.cgColor
+                    ]
+                    layer.backgroundColor = NSColor.clear.cgColor
+                    layer.borderColor = highContrast
+                        ? NSColor.labelColor.withAlphaComponent(0.7).cgColor
+                        : NSColor.white.withAlphaComponent(dark ? 0.10 : 0.14).cgColor
+                    layer.shadowColor = (dark ? NSColor.black : HubTheme.ink).withAlphaComponent(dark ? 0.35 : 0.22).cgColor
+                    layer.shadowRadius = hovering ? 5 : 3
+                    layer.shadowOffset = CGSize(width: 0, height: hovering ? -2 : -1)
+                    layer.shadowOpacity = pressed ? 0 : 1
+                    alphaValue = 1.0
                 } else {
-                    let base = NSColor.controlBackgroundColor
-                    let overlayAlpha: CGFloat = pressed ? 0.09 : (hovering ? 0.05 : 0)
-                    let blended = overlayAlpha > 0
-                        ? (base.blended(withFraction: overlayAlpha, of: .labelColor) ?? base)
-                        : base
-                    layer.backgroundColor = blended.cgColor
-                    layer.borderColor = NSColor.labelColor.withAlphaComponent(hovering ? 0.16 : 0.10).cgColor
+                    gradientLayer.isHidden = true
+                    let wash: CGFloat = !isEnabled ? 0 : (pressed ? 0.10 : (hovering ? 0.05 : 0))
+                    let sheet = HubTheme.sheet
+                    layer.backgroundColor = (wash > 0 ? (sheet.blended(withFraction: wash, of: dark ? .white : HubTheme.ink) ?? sheet) : sheet).cgColor
+                    layer.borderColor = HubTheme.hairline(dark: dark, emphasized: hovering).cgColor
+                    layer.shadowColor = HubTheme.ink.withAlphaComponent(dark ? 0 : 0.06).cgColor
+                    layer.shadowRadius = 2
+                    layer.shadowOffset = CGSize(width: 0, height: -1)
+                    layer.shadowOpacity = pressed ? 0 : 1
+                    alphaValue = isEnabled ? 1.0 : 0.45
                 }
-                layer.shadowColor = NSColor.black.withAlphaComponent(0.04).cgColor
-                layer.shadowRadius = 2
-                layer.shadowOffset = CGSize(width: 0, height: -1)
-                layer.shadowOpacity = 1
-                alphaValue = isEnabled ? 1.0 : 0.45
             }
-
-            CATransaction.commit()
         }
     }
 }
