@@ -20,7 +20,7 @@
 
 已经使用 3.0.0 开发版的用户需手动换装一次[正式包](https://github.com/ifccod/cc-remote/releases/latest)，因为同版本号不会触发升级。之后可在应用内更新。更换签名后请复查系统权限。启用「同步剪贴板文本」后，接管与释放画面时会同步两端的文本，包括连接前复制的内容。不需要此功能时，请在连接前取消勾选。
 
-正式源码以 `main` 和对应版本标签为准。[发布说明](docs/cc-remote-3.1.1.md) · [开发环境与构建](docs/cc-remote-handoff.md) · [开发计划](docs/cc-remote-3.0-plan.md) · [双机验收清单](docs/cc-remote-3.0-acceptance.md)
+正式源码以 `main` 和对应版本标签为准。[发布说明](docs/cc-remote-3.1.2.md) · [开发环境与构建](docs/cc-remote-handoff.md) · [开发计划](docs/cc-remote-3.0-plan.md) · [双机验收清单](docs/cc-remote-3.0-acceptance.md)
 
 ## 快速连接
 
@@ -85,7 +85,7 @@ bash viewer-macos/build.sh --test
 
 ## 从本机发布
 
-签名机保管私钥，不向 GitHub 上传证书或钥匙串。每次先同步 `macos/Packaging/Info.plist` 中的 `CFBundleShortVersionString` 和 `CFBundleVersion`，更新发布说明，重新构建一体版并运行上述测试。同一份签名应用提供两种格式，`CCRemote-版本号-arm64.zip` 兼容旧版，`CCRemote-版本号-arm64.tar.xz` 用于支持新格式的客户端在 macOS 14.8 及以上优先下载。XZ 下载失败时回退到 ZIP；摘要或签名不符时停止安装。另附 `SHA256SUMS` 和 `latest.json`。签名机可用 `brew install advancecomp xz` 启用增强压缩，缺少工具时使用系统压缩。以下命令默认仅打包，显式 `--publish` 会检查 origin 与 main、创建草稿、核对附件后设为最新正式版。发布前确保工作树干净，HEAD 已推送到 Fork 的 main，且版本标签不存在。
+签名机保管私钥，不向 GitHub 上传证书或钥匙串。每次先同步 `macos/Packaging/Info.plist` 中的 `CFBundleShortVersionString` 和 `CFBundleVersion`，更新发布说明，重新构建一体版并运行上述测试。同一份签名应用提供两种格式，`CCRemote-版本号-arm64.zip` 兼容旧版，`CCRemote-版本号-arm64.tar.xz` 用于支持新格式的客户端在 macOS 14.8 及以上优先下载。XZ 下载失败，或摘要正确但解压失败时回退到 ZIP；摘要、身份、版本或签名不符时停止安装。另附 `SHA256SUMS` 和 `latest.json`。签名机可用 `brew install advancecomp xz` 启用增强压缩，缺少工具时使用系统压缩。以下命令默认仅打包，显式 `--publish` 会检查 origin 与 main、创建草稿、核对附件后设为最新正式版。发布前确保工作树干净，HEAD 已推送到 Fork 的 main，且版本标签不存在。
 
 ```sh
 version=$(plutil -extract CFBundleShortVersionString raw -o - macos/Packaging/Info.plist)
