@@ -83,6 +83,7 @@ final class AppUpdater {
 
     private var periodicTimer: DispatchSourceTimer?
     private var lastCheckedAt: Date = .distantPast
+    private var lastCheckFailed = false
     private var operationID: UInt64 = 0
     private var activeCancel: (() -> Void)?
 
@@ -127,12 +128,21 @@ final class AppUpdater {
         guard updatesEnabled, automaticChecks else { return }
         guard periodicTimer == nil else { return }
         let timer = DispatchSource.makeTimerSource(queue: .main)
-        timer.schedule(deadline: .now() + .seconds(6), repeating: .seconds(24 * 60 * 60), leeway: .seconds(60))
-        timer.setEventHandler { [weak self] in
-            self?.checkForUpdates(manual: false)
-        }
+        timer.schedule(deadline: .now() + .seconds(6), repeating: .seconds(3600), leeway: .seconds(60))
+        timer.setEventHandler { [weak self] in self?.checkInBackground() }
         timer.resume()
         periodicTimer = timer
+    }
+
+    // 用墙钟计算经过的时间，合盖休眠也计入间隔。失败时允许下一次定时检查重试。
+    func backgroundCheckDue(at now: Date) -> Bool {
+        let elapsed = now.timeIntervalSince(lastCheckedAt)
+        return elapsed < 0 || elapsed >= (lastCheckFailed ? 30 * 60 : 6 * 3600)
+    }
+
+    func checkInBackground() {
+        guard automaticChecks, backgroundCheckDue(at: Date()) else { return }
+        checkForUpdates(manual: false)
     }
 
     func checkIfStale(minInterval: TimeInterval = 30 * 60) {
@@ -174,18 +184,20 @@ final class AppUpdater {
             completion?(nil)
             return
         }
-        lastCheckedAt = Date()
+        let started = Date()
+        lastCheckedAt = started
         if manual {
             state = .checking
         }
 
         _ = fetchManifest { [weak self] result in
-            guard let self else {
+            guard let self, self.lastCheckedAt == started else {
                 completion?(nil)
                 return
             }
             switch result {
             case .success(let manifest):
+                self.lastCheckFailed = false
                 switch self.state {
                 case .downloading, .verifying, .installing:
                     completion?(nil)
@@ -221,6 +233,7 @@ final class AppUpdater {
                 if showAlerts && (manual || !self.hasActiveSessions()) { self.presentAvailableUpdate(release) }
                 completion?(nil)
             case .failure(let error):
+                self.lastCheckFailed = true
                 if manual {
                     if case .checking = self.state {
                         self.state = .idle

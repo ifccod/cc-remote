@@ -315,6 +315,25 @@ final class UpdaterMenuTests: SettingsIsolatedTestCase {
         XCTAssertFalse(local.installAvailableForRemote())
     }
 
+    func testBackgroundCheckRetriesAfterFailureAndThrottlesAfterSuccess() async {
+        XCTAssertTrue(updater.backgroundCheckDue(at: Date()))
+        StubUpdaterURLProtocol.installHandler { _, proto in proto.respond(status: 503) }
+        let error = await updater.checkForUpdates(manual: false, showAlerts: false)
+        XCTAssertNotNil(error)
+        XCTAssertFalse(updater.backgroundCheckDue(at: Date().addingTimeInterval(29 * 60)))
+        XCTAssertTrue(updater.backgroundCheckDue(at: Date().addingTimeInterval(31 * 60)))
+
+        for version in ["99.0.0", "99.0.1"] {
+            let data = manifestJSON(version: version)
+            StubUpdaterURLProtocol.installHandler { _, proto in proto.respond(data: data) }
+            let result = await updater.checkForUpdates(manual: false, showAlerts: false)
+            XCTAssertNil(result)
+            XCTAssertEqual(updater.availableRelease?.version, version)
+            XCTAssertFalse(updater.backgroundCheckDue(at: Date().addingTimeInterval(5 * 3600)))
+            XCTAssertTrue(updater.backgroundCheckDue(at: Date().addingTimeInterval(6 * 3600)))
+        }
+    }
+
     func testMenuUpdateAvailableStartsInstallAndShowsProgress() async throws {
         let version = "99.0.0"
         let manifestURL = AppUpdater.manifestURL

@@ -242,6 +242,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         #endif
+        updater.startAutomaticChecks()
         Task { [weak self] in
             guard let self else { return }
             do {
@@ -258,7 +259,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(screensAwake),
                     name: NSWorkspace.screensDidWakeNotification, object: nil)
                 restoreVirtualDisplay()
-                self.updater.startAutomaticChecks()
                 self.startTailnetObservers()
                 await self.connectTailnet()
             } catch {
@@ -307,6 +307,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             ) { [weak self] _ in
                 MainActor.assumeIsolated {
                     self?.tailnetRecovery.handleWake()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in
+                        self?.updater.checkInBackground()
+                    }
                 }
             }
         }
