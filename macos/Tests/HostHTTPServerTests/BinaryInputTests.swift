@@ -415,6 +415,43 @@ final class BinaryInputTests: XCTestCase {
     }
 
     @MainActor
+    func testWheelReleaseAndLateChanges() throws {
+        for binary in [true, false] {
+            var events = [Int64]()
+            let session = PlatformInputSession(bounds: CGRect(x: 0, y: 0, width: 800, height: 600)) { event in
+                XCTAssertEqual(event.type, .scrollWheel)
+                let phase = event.getIntegerValueField(CGEventField(rawValue: 99)!)
+                let momentum = event.getIntegerValueField(CGEventField(rawValue: 123)!)
+                events.append(phase == 0 ? -momentum : phase)
+            }
+            func wheel(_ phase: UInt8, _ momentum: UInt8 = 0) throws {
+                if binary {
+                    session.handleDirect(Data([7, 0, 7, phase, momentum, 0, 128, 0, 128] + [UInt8](repeating: 0, count: 8)))
+                } else {
+                    session.handleDirect(try JSONSerialization.data(withJSONObject: [
+                        "type": "wheel", "x": 0.5, "y": 0.5, "dx": 0, "dy": 0,
+                        "phase": phase, "momentumPhase": momentum, "continuous": true
+                    ] as [String: Any]))
+                }
+            }
+            try wheel(1); try wheel(2)
+            session.releaseHeld(); session.releaseHeld()
+            try wheel(2); try wheel(4)
+            XCTAssertEqual(events, [1, 2, 8])
+            events.removeAll()
+            try wheel(1); try wheel(4); try wheel(0, 1)
+            try wheel(2); try wheel(0, 2)
+            session.releaseHeld(); session.releaseHeld()
+            try wheel(0, 2); try wheel(0, 3)
+            XCTAssertEqual(events, [1, 4, -1, -2, -3])
+            events.removeAll()
+            try wheel(0, 1); try wheel(0, 3); try wheel(0, 2); try wheel(0)
+            session.releaseHeld()
+            XCTAssertEqual(events, [-1, -3, 0])
+        }
+    }
+
+    @MainActor
     func testBinaryWheelRetainsFractionalScrollAndFixedPointDelta() {
         var posted: [CGEvent] = []
         let session = PlatformInputSession(bounds: CGRect(x: 0, y: 0, width: 1001, height: 1001)) {

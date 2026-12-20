@@ -126,6 +126,7 @@ final class PlatformInputSession: NSObject, @unchecked Sendable {
     private var lastClickTime: TimeInterval = 0
     private var lastClickPoint: CGPoint = .zero
     private var lastClickCount: Int64 = 1
+    private var activeScroll: (inertia: Bool, location: CGPoint, units: CGScrollEventUnit, continuous: Bool?)?
     private var scrollRemainderX = 0.0
     private var scrollRemainderY = 0.0
     private var secureInputEnabled = false
@@ -174,6 +175,12 @@ final class PlatformInputSession: NSObject, @unchecked Sendable {
     }
 
     func releaseHeld() {
+        if let scroll = activeScroll {
+            postWheel(at: scroll.location, units: scroll.units, flags: [], continuous: scroll.continuous,
+                      phase: scroll.inertia ? 0 : 8, momentum: scroll.inertia ? 3 : 0, dx: 0, dy: 0)
+        }
+        scrollRemainderX = 0
+        scrollRemainderY = 0
         if let pinchLocation {
             self.pinchLocation = nil
             postMagnify(at: pinchLocation, phase: 4, amount: 0)
@@ -322,28 +329,9 @@ final class PlatformInputSession: NSObject, @unchecked Sendable {
             guard let point = point(from: message),
                   let dx = message["dx"] as? Double, let dy = message["dy"] as? Double,
                   dx.isFinite, dy.isFinite else { return }
-            let phase = message["phase"] as? Int ?? 0
-            let momentum = message["momentumPhase"] as? Int ?? 0
-            if phase == 128 || phase == 1 {
-                scrollRemainderX = 0
-                scrollRemainderY = 0
-            }
-            let (wheelY, exactY) = wheelDelta(dy, remainder: &scrollRemainderY)
-            let (wheelX, exactX) = wheelDelta(dx, remainder: &scrollRemainderX)
-            guard let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
-                                      wheel1: wheelY, wheel2: wheelX, wheel3: 0) else { return }
-            event.location = point
-            event.flags = flags(from: message)
-            event.setIntegerValueField(CGEventField(rawValue: 99)!, value: Int64(phase))
-            event.setIntegerValueField(CGEventField(rawValue: 123)!, value: Int64(momentum))
-            if let continuous = message["continuous"] as? Bool { event.setIntegerValueField(CGEventField(rawValue: 88)!, value: continuous ? 1 : 0) }
-            event.setDoubleValueField(CGEventField(rawValue: 93)!, value: exactY)
-            event.setDoubleValueField(CGEventField(rawValue: 94)!, value: exactX)
-            postEvent(event)
-            if phase == 4 || phase == 8 || momentum == 3 {
-                scrollRemainderX = 0
-                scrollRemainderY = 0
-            }
+            postWheel(at: point, units: .pixel, flags: flags(from: message), continuous: message["continuous"] as? Bool,
+                      phase: message["phase"] as? Int ?? 0, momentum: message["momentumPhase"] as? Int ?? 0,
+                      dx: dx, dy: dy)
 
         case "key":
             guard let code = message["code"] as? String,
@@ -371,39 +359,53 @@ final class PlatformInputSession: NSObject, @unchecked Sendable {
         }
     }
 
+    private func postWheel(at location: CGPoint?, units: CGScrollEventUnit, flags: CGEventFlags,
+                           continuous: Bool?, phase: Int, momentum: Int, dx: Double, dy: Double,
+                           updatePointer: Bool = false) {
+        // 变化帧走无序通道，可能落在结束帧之后。无阶段的普通滚轮不依赖手势状态。
+        let begins = phase == 128 || phase == 1 || momentum == 1
+        let ends = phase == 4 || phase == 8 || momentum == 3
+        if begins {
+            scrollRemainderX = 0
+            scrollRemainderY = 0
+        } else if phase != 0 || momentum != 0 {
+            guard activeScroll?.inertia == (phase == 0) else { return }
+        }
+        let (wheelY, exactY) = wheelDelta(dy, remainder: &scrollRemainderY)
+        let (wheelX, exactX) = wheelDelta(dx, remainder: &scrollRemainderX)
+        guard let event = CGEvent(scrollWheelEvent2Source: nil, units: units, wheelCount: 2,
+                                  wheel1: wheelY, wheel2: wheelX, wheel3: 0) else { return }
+        if let location = location ?? lastPointerLocation ?? CGEvent(source: nil)?.location {
+            event.location = location
+            if updatePointer { lastPointerLocation = location }
+        }
+        event.flags = flags
+        event.setIntegerValueField(CGEventField(rawValue: 99)!, value: Int64(phase))
+        event.setIntegerValueField(CGEventField(rawValue: 123)!, value: Int64(momentum))
+        if let continuous { event.setIntegerValueField(CGEventField(rawValue: 88)!, value: continuous ? 1 : 0) }
+        event.setDoubleValueField(CGEventField(rawValue: 93)!, value: exactY)
+        event.setDoubleValueField(CGEventField(rawValue: 94)!, value: exactX)
+        if begins {
+            activeScroll = (momentum == 1, event.location, units, continuous)
+        } else if ends {
+            activeScroll = nil
+            scrollRemainderX = 0
+            scrollRemainderY = 0
+        } else if phase != 0 || momentum != 0 {
+            activeScroll?.location = event.location
+        }
+        postEvent(event)
+    }
+
     private func handleBinary(_ frame: BinaryInputFrame) {
         func postWheel(mods: UInt8, isPixel: Bool, hasCoords: Bool, continuous: Bool,
                        phase: UInt8, momentum: UInt8, xRaw: UInt16, yRaw: UInt16, dx: Float, dy: Float) {
-            let location: CGPoint?
-            if hasCoords {
-                guard let point = point(normalizedX: Double(xRaw) / 65535.0,
-                                        normalizedY: Double(yRaw) / 65535.0) else { return }
-                lastPointerLocation = point
-                location = point
-            } else {
-                location = lastPointerLocation ?? CGEvent(source: nil)?.location
-            }
-            let units: CGScrollEventUnit = isPixel ? .pixel : .line
-            if phase == 128 || phase == 1 {
-                scrollRemainderX = 0
-                scrollRemainderY = 0
-            }
-            let (wheelY, exactY) = wheelDelta(Double(dy), remainder: &scrollRemainderY)
-            let (wheelX, exactX) = wheelDelta(Double(dx), remainder: &scrollRemainderX)
-            guard let event = CGEvent(scrollWheelEvent2Source: nil, units: units, wheelCount: 2,
-                                      wheel1: wheelY, wheel2: wheelX, wheel3: 0) else { return }
-            if let location { event.location = location }
-            event.flags = flags(fromBits: Int(mods))
-            event.setIntegerValueField(CGEventField(rawValue: 99)!, value: Int64(phase))
-            event.setIntegerValueField(CGEventField(rawValue: 123)!, value: Int64(momentum))
-            event.setIntegerValueField(CGEventField(rawValue: 88)!, value: continuous ? 1 : 0)
-            event.setDoubleValueField(CGEventField(rawValue: 93)!, value: exactY)
-            event.setDoubleValueField(CGEventField(rawValue: 94)!, value: exactX)
-            postEvent(event)
-            if phase == 4 || phase == 8 || momentum == 3 {
-                scrollRemainderX = 0
-                scrollRemainderY = 0
-            }
+            let location = hasCoords ? point(normalizedX: Double(xRaw) / 65535.0,
+                                             normalizedY: Double(yRaw) / 65535.0) : nil
+            guard !hasCoords || location != nil else { return }
+            self.postWheel(at: location, units: isPixel ? .pixel : .line, flags: flags(fromBits: Int(mods)),
+                           continuous: continuous, phase: Int(phase), momentum: Int(momentum),
+                           dx: Double(dx), dy: Double(dy), updatePointer: hasCoords)
         }
         switch frame {
         case .mouseMove(let mods, let xRaw, let yRaw, let seq):

@@ -34,6 +34,7 @@ final class RemoteInput {
     private var x: UInt16 = 0, y: UInt16 = 0
     private var pinch: CGPoint?
     private var rotationPoint: CGPoint?
+    private var activeScroll: (inertia: Bool, pixels: Bool, continuous: Bool)?
     private var lastSmartZoom: CGPoint?
 
     static func modifiers(_ flags: NSEvent.ModifierFlags) -> UInt8 {
@@ -111,6 +112,11 @@ final class RemoteInput {
         var data: Data
         let flags: UInt8 = pixels ? 3 : 2
         if inputFeatures.contains("wheel-phase") {
+            if momentum == 1 || phase == 1 || phase == 128 {
+                activeScroll = (momentum == 1, pixels, continuous)
+            } else if phase == 4 || phase == 8 || momentum == 3 {
+                activeScroll = nil
+            }
             let wheelFlags: UInt8 = continuous ? flags | 4 : flags
             data = Data([7, mods, wheelFlags, phase, momentum])
         } else {
@@ -226,6 +232,14 @@ final class RemoteInput {
 
     func release() {
         cancelGestures()
+        if let scroll = activeScroll {
+            activeScroll = nil
+            if inputFeatures.contains("wheel-phase") {
+                self.scroll(dx: 0, dy: 0, pixels: scroll.pixels, mods: 0,
+                            phase: scroll.inertia ? 0 : 8, momentum: scroll.inertia ? 3 : 0,
+                            continuous: scroll.continuous)
+            }
+        }
         for code in keys { key(code, down: false, mods: 0) }
         let point = CGPoint(x: CGFloat(x) / 65535, y: CGFloat(y) / 65535)
         for button in buttons { pointer(point, mods: 0, button: button) }

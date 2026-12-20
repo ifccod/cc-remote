@@ -22,6 +22,7 @@ import AppKit
             if data.first == 7 {
                 if data[3] == 2 { observedScrollHover = hover }
                 if data[3] == 1 { observedScrollBoundaryReliable = !hover }
+                if data[3] == 8 || data[4] == 3 { precondition(!hover) }
             }
             precondition(!hover || data.first == 4 || data.first == 7)
             frames.append(data)
@@ -118,10 +119,28 @@ import AppKit
         input.scroll(dx: 0.5, dy: 0.75, pixels: true, mods: 0, phase: 2, momentum: 2, continuous: true)
         precondition(frames.count == 1 && frames[0].first == 7 && frames[0][3] == 2 && observedScrollHover)
         frames.removeAll()
+        desktop.releaseControl()
+        desktop.releaseControl()
+        precondition(frames.count == 1 && Array(frames[0][3...4]) == [8, 0])
+        input.scroll(dx: 0, dy: 2, pixels: true, mods: 0, momentum: 1, continuous: true)
+        desktop.releaseControl(pause: true)
+        desktop.releaseControl()
+        precondition(frames.count == 3 && Array(frames[2][3...4]) == [0, 3])
+        for end in [frames[0], frames[2]] {
+            for offset in [9, 13] {
+                precondition(end.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: offset, as: Float.self) } == 0)
+            }
+        }
+        frames.removeAll()
+        input.scroll(dx: 0, dy: 1, pixels: false, mods: 0)
+        input.release()
+        precondition(frames.count == 1)
+        frames.removeAll()
         let legacyInput = RemoteInput()
         var legacyFrames = [Data]()
         legacyInput.send = { data, _ in legacyFrames.append(data) }
         legacyInput.scroll(dx: 1, dy: 2, pixels: true, mods: 0, phase: 1, momentum: 2, continuous: true)
+        legacyInput.release()
         precondition(legacyFrames.count == 1 && legacyFrames[0].first == 4 && legacyFrames[0].count == 15)
         legacyInput.smartZoom(at: point)
         precondition(legacyFrames.count == 4)
