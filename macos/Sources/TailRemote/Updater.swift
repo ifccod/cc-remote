@@ -374,6 +374,11 @@ final class AppUpdater {
                             }
                             switch stagedResult {
                             case .failure(let error):
+                                if let fallback = release.zipFallback(after: error, file: zipURL) {
+                                    NSLog("TailRemote XZ update could not be extracted; retrying with ZIP")
+                                    self.install(release: fallback)
+                                    return
+                                }
                                 self.state = .error(error.localizedDescription)
                                 NSLog("TailRemote update install failed: %@", error.localizedDescription)
                             case .success(let staged):
@@ -661,7 +666,7 @@ extension AppUpdater {
         try unzip.run()
         unzip.waitUntilExit()
         guard unzip.terminationStatus == 0 else {
-            throw NSError(domain: "TailRemoteUpdater", code: 5, userInfo: [
+            throw NSError(domain: "TailRemoteUpdater", code: UpdateRelease.extractFailedCode, userInfo: [
                 NSLocalizedDescriptionKey: "Could not extract update archive."
             ])
         }

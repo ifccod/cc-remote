@@ -108,6 +108,18 @@ struct UpdateRelease: Equatable, Sendable {
     func digest(for file: URL) -> String {
         file.lastPathComponent.hasSuffix(".tar.xz") ? (xzSha256 ?? "") : sha256
     }
+
+    /// 解包进程非零退出。摘要校验在它之前，所以这个错误只说明归档已通过 SHA-256、系统解压器无法处理。
+    static let extractFailedCode = 5
+
+    // ponytail: 只有已通过摘要的 XZ 解包失败才换同标签 ZIP 重来一次；返回值不含 xzSha256，所以不会再次回退。
+    func zipFallback(after error: Error, file: URL) -> UpdateRelease? {
+        let e = error as NSError
+        guard xzSha256 != nil, file.lastPathComponent.hasSuffix(".tar.xz"),
+              e.domain == "TailRemoteUpdater", e.code == Self.extractFailedCode else { return nil }
+        let zips = urls.filter { $0.lastPathComponent.hasSuffix(".zip") }
+        return zips.isEmpty ? nil : UpdateRelease(version: version, notes: notes, urls: zips, sha256: sha256)
+    }
 }
 
 enum SemVer {
