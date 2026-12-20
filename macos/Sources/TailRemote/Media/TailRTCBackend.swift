@@ -495,6 +495,11 @@ final class TailRTCSession {
         return (rc, rc == 0 ? String(cString: answerBuf) : "")
     }
 
+    // 首次协商和会话中恢复「自动」使用同一上限，手动设置仍限制在 1–50 Mbps。
+    static func bitrateCapBps(_ requestedMbps: Int?, direct: Bool) -> Int {
+        min(max(requestedMbps ?? (direct ? 40 : 25), 1), 50) * 1_000_000
+    }
+
     @MainActor
     func negotiateOffer(
         _ options: MediaTransportOfferOptions,
@@ -505,11 +510,7 @@ final class TailRTCSession {
             throw MediaError("No host IP available for TailRTC negotiation.")
         }
 
-        // A direct LAN/Tailscale path has enough headroom for a higher initial
-        // rate. Relay sessions retain the conservative 25 Mbps ceiling.
-        let defaultCapMbps = options.direct ? 40 : 25
-        let capMbps = min(max(options.maxBitrateMbps ?? defaultCapMbps, 1), 50)
-        let capBps = capMbps * 1_000_000
+        let capBps = Self.bitrateCapBps(options.maxBitrateMbps, direct: options.direct)
         let fixedBps = options.fixedBenchmarkBitrateBps
         let initialBitrateBps = fixedBps ?? min(capBps, options.direct ? 12_000_000 : 4_000_000)
 
@@ -635,10 +636,10 @@ final class TailRTCSession {
                 targetFps = fps
             }
         }
-        let (shouldUpdateLimits, newCapBps): (Bool, Int) = stateLock.withLock { state in
-            guard updateBitrate else { return (false, 0) }
-            let capMbps = min(max(maxBitrateMbps ?? 25, 1), 50)
-            let capBps = capMbps * 1_000_000
+        guard updateBitrate else { return true }
+        let newCapBps: Int? = stateLock.withLock { state in
+            guard state.fixedBenchmarkBitrateBps == nil else { return nil }
+            let capBps = Self.bitrateCapBps(maxBitrateMbps, direct: state.directPath)
             state.maxBitrateCapBps = capBps
             let currentEffectiveBps = state.pendingBitrateBps ?? state.targetBitrateBps
             if currentEffectiveBps > capBps {
@@ -647,9 +648,9 @@ final class TailRTCSession {
             } else if state.targetBitrateBps > capBps {
                 state.targetBitrateBps = capBps
             }
-            return (state.fixedBenchmarkBitrateBps == nil, capBps)
+            return capBps
         }
-        if shouldUpdateLimits, let activeRTC {
+        if let newCapBps, let activeRTC {
             tailrtc_set_bitrate_limits(activeRTC, 300_000, UInt32(newCapBps))
         }
         return true

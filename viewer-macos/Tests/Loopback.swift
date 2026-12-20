@@ -177,7 +177,31 @@ import CryptoKit
                 preconditionFailure("只有 IPv6 候选时应拒绝连接")
             } catch let error as ViewerError { precondition(error.message.contains("IPv4")) }
             let options = MediaTransportOfferOptions(sdp: offer, fps: profile.fps, codec: codec, preferredCodec: codec, hostIPs: ["127.0.0.1"], direct: true)
+            if !benchmark && codec == "H265" {
+                // 独立协商，不让限速测试影响后面的送帧和画质测量。
+                for fixed in [nil, 6_000_000] as [Int?] {
+                    let probe = try backend.makeSession()
+                    defer { probe.close() }
+                    var config = options
+                    config.direct = false
+                    config.fixedBenchmarkBitrateBps = fixed
+                    _ = try await probe.negotiateOffer(config, onNegotiated: nil)
+                    precondition(probe.updateStream(maxBitrateMbps: 3, updateBitrate: true, fps: nil))
+                    precondition(probe.stateLock.withLock { $0.targetBitrateBps } == (fixed ?? 3_000_000))
+                    precondition(probe.updateStream(maxBitrateMbps: nil, updateBitrate: true, fps: nil))
+                    precondition(probe.stateLock.withLock { $0.maxBitrateCapBps } == 25_000_000)
+                }
+            }
             let answer = try await sender.negotiateOffer(options, onNegotiated: nil)
+            if !benchmark {
+                precondition(sender.stateLock.withLock { $0.maxBitrateCapBps } == 40_000_000)
+                let limits: [(Int?, Int)] = [(0, 1), (80, 50), (3, 3), (nil, 40)]
+                for (requested, expected) in limits {
+                    precondition(sender.updateStream(maxBitrateMbps: requested, updateBitrate: true, fps: nil))
+                    precondition(sender.updateStream(maxBitrateMbps: nil, updateBitrate: false, fps: profile.fps))
+                    precondition(sender.stateLock.withLock { $0.maxBitrateCapBps } == expected * 1_000_000)
+                }
+            }
             guard answer.sdp.contains(" \(codec)/90000") else { throw ViewerError("协商失败 \(codec)") }
             let (captureWidth, captureHeight) = MediaCapture.fittedPixelSize(
                 width: profile.width, height: profile.height, fps: profile.fps, limits: answer.captureLimits)
