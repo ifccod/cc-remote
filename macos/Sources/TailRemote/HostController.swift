@@ -937,7 +937,7 @@ final class HostController {
                 }
                 let sessionID = String(path[2])
                 try authorizeSessionAccess(req, sessionID: sessionID)
-                guard let stats = await media.stats(sessionID: sessionID) else {
+                guard let stats = await media.stats(sessionID: sessionID, local: req.local) else {
                     throw PlatformError("Session closed.", status: 404)
                 }
                 response = stats

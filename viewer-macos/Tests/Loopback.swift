@@ -7,6 +7,42 @@ import CryptoKit
 
 // 只连接进程内的 TailRTC，使用合成画面，只解析输入，不向系统派发事件。
 @main struct Loopback {
+    @MainActor static func checkLiveStats() async {
+        let first = HostStats(["sampleSeconds": 10, "framesCaptured": 150, "framesEncoded": 200, "totalEncodeTime": 6])
+        let sample: [String: Any] = ["sampleSeconds": 12, "framesCaptured": 184, "framesEncoded": 238, "totalEncodeTime": 7.71]
+        let next = HostStats(sample, previous: first)
+        precondition(first.captureFPS == nil && next.captureFPS == 17 && next.encodedFPS == 19)
+        precondition(abs((next.encodeMs ?? 0) - 45) < 0.001)
+        var idle = sample
+        idle["sampleSeconds"] = 13
+        let stopped = HostStats(idle, previous: next)
+        precondition(stopped.captureFPS == 0 && stopped.encodedFPS == 0 && stopped.encodeMs == nil)
+        idle["framesCaptured"] = 1
+        precondition(HostStats(idle, previous: next).captureFPS == nil)
+        precondition(HostStats(sample, previous: stopped).encodedFPS == nil)
+        let entries: [String: LinkStats.Entry] = ["v": ("inbound-rtp", ["kind": "video", "jitter": 0.0125])]
+        let link = LinkStats(entries, at: 1, previous: nil)
+        precondition(link.jitterMs == 12.5 && LinkStats(entries, at: 2, previous: link).lossPercent == nil)
+
+        let host = StatsPoll(), network = StatsPoll()
+        var writes = [Int]()
+        var resume: CheckedContinuation<Int, Never>?
+        await withCheckedContinuation { (entered: CheckedContinuation<Void, Never>) in
+            host.sample({ await withCheckedContinuation { resume = $0; entered.resume() } }) { writes.append($0) }
+        }
+        let slow = host.pending
+        for _ in 0..<5 { host.sample({ 99 }) { writes.append($0) } }
+        network.sample({ 1 }) { writes.append($0) }
+        await network.pending?.value
+        precondition(writes == [1], "慢请求不能阻塞链路采样，也不能并发堆积")
+        host.cancel()
+        host.sample({ 2 }) { writes.append($0) }
+        await host.pending?.value
+        resume?.resume(returning: 0)
+        await slow?.value
+        precondition(writes == [1, 2], "已取消的迟到结果不能覆盖新统计")
+    }
+
     @MainActor static func main() async throws {
         let link = try Endpoint("HTTP://127.0.0.1:7444/T/ABCDEF", code: "")
         precondition(link.origin.absoluteString == "http://127.0.0.1:7444" && link.token == "ABCDEF")
@@ -138,6 +174,7 @@ import CryptoKit
         precondition(rejects(answerSDP + "a=fingerprint:sha-256 00:11:22\r\n"), "不同 SDP 指纹未被拒绝")
         precondition(rejects(answerSDP + "a=candidate:1 1 udp 1 192.0.2.1 5000 typ host\r\n"), "被篡改的 SDP 未被拒绝")
         precondition(rejects(answerSDP, "other-nonce"), "不同 nonce 未被拒绝")
+        await checkLiveStats()
         let hostStats = HostStats(["captureFPS": 119.6, "encodedFPS": 118, "networkPath": "relay:hkg"])
         precondition(hostStats.captureFPS == 120 && hostStats.encodedFPS == 118 && hostStats.tailscale == "Tailscale DERP 中继（hkg）")
         precondition(HostStats(["fps": 60, "networkPath": "direct"]).tailscale == "Tailscale 直连" && HostStats([:]).captureFPS == nil)
@@ -237,7 +274,7 @@ import CryptoKit
                 capture.recordCapturedFrame(timestampNs: 50_000_000)
                 precondition(capture.metrics().captureFPS == 0)
                 capture.recordCapturedFrame(timestampNs: 100_000_000)
-                precondition(capture.metrics().captureFPS == 20, "零时间戳的首帧也应计入采集帧率")
+                precondition(capture.metrics().captureFPS == 20 && capture.metrics().framesCaptured == 3, "零时间戳的首帧也应计入采集帧率")
                 // 独立协商，不让限速测试影响后面的送帧和画质测量。
                 for fixed in [nil, 6_000_000] as [Int?] {
                     let probe = try backend.makeSession()
@@ -255,6 +292,10 @@ import CryptoKit
                     let stats = await probe.stats(includeExtended: true)
                     precondition(stats["framesPerSecond"] as? Double == capture.metrics().captureFPS)
                     precondition(stats["avgEncodeMs"] as? Double == 3)
+                    let basic = await probe.stats(includeExtended: false)
+                    for key in ["receiverReportCount", "slabDrops", "nackCount", "retransmittedPacketsSent"] {
+                        precondition(stats[key] != nil && basic[key] == nil)
+                    }
                     precondition(probe.updateStream(maxBitrateMbps: 3, updateBitrate: true, fps: nil))
                     precondition(probe.stateLock.withLock { $0.targetBitrateBps } == (fixed ?? 3_000_000))
                     precondition(probe.updateStream(maxBitrateMbps: nil, updateBitrate: true, fps: nil))

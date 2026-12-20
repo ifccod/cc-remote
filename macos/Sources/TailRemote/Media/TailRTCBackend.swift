@@ -752,6 +752,8 @@ final class TailRTCSession {
             result["bytesSent"] = Int(st.bytes_sent)
             result["pliCount"] = Int(st.pli_count)
             result["nackCount"] = Int(st.nack_count)
+            result["slabDrops"] = st.slab_drops
+            result["receiverReportCount"] = st.rtcp_rr_received
             result["retransmittedPacketsSent"] = Int(st.retransmitted_packets_sent)
             result["retransmittedBytesSent"] = Int(st.retransmitted_bytes_sent)
             result["currentRoundTripTime"] = st.rtt_ms / 1000.0

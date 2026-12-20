@@ -1,4 +1,5 @@
 import Foundation
+import os
 import CryptoKit
 import Security
 import VideoToolbox
@@ -434,11 +435,11 @@ final class HostAPI {
     }
 
     // 主机侧采集、编码帧率与 Tailscale 路径。旧主机缺字段时返回 nil 值，由 UI 显示未知。
-    func hostStats(_ id: String) async -> HostStats? {
+    func hostStats(_ id: String, previous: HostStats?) async -> HostStats? {
         guard id.range(of: "^[A-Za-z0-9_-]{1,128}$", options: .regularExpression) != nil,
               let data = try? await request("api/sessions/\(id)/stats"),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
-        return HostStats(json)
+        return HostStats(json, previous: previous)
     }
 
     func retire(_ id: String) async {
@@ -447,13 +448,62 @@ final class HostAPI {
     }
 }
 
+// 链路与主机各自最多一个请求。取消后即使底层请求迟到，也不能覆盖下一次采样。
+@MainActor final class StatsPoll {
+    private var task: Task<Void, Never>?
+
+    func sample<Value>(_ read: @escaping @MainActor () async -> Value, apply: @escaping @MainActor (Value) -> Void) {
+        guard task == nil else { return }
+        task = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            let result = await read()
+            guard let self, !Task.isCancelled else { return }
+            self.task = nil
+            apply(result)
+        }
+    }
+
+    func cancel() {
+        task?.cancel()
+        task = nil
+    }
+
+    #if LOOPBACK_TEST
+    var pending: Task<Void, Never>? { task }
+    #endif
+}
+
 struct HostStats {
     var captureFPS, encodedFPS: Int?
+    var encodeMs: Double?
     var tailscale: String?
+    private let at, captured, encoded, encodeSeconds: Double?
 
-    init(_ json: [String: Any]) {
-        captureFPS = (json["captureFPS"] as? NSNumber).map { Int($0.doubleValue.rounded()) }
-        encodedFPS = ((json["encodedFPS"] ?? json["framesPerSecond"] ?? json["fps"]) as? NSNumber).map { Int($0.doubleValue.rounded()) }
+    init(_ json: [String: Any], previous: HostStats? = nil) {
+        func number(_ key: String) -> Double? {
+            guard let n = (json[key] as? NSNumber)?.doubleValue, n.isFinite, n >= 0 else { return nil }
+            return n
+        }
+        at = number("sampleSeconds")
+        captured = number("framesCaptured")
+        encoded = number("framesEncoded")
+        encodeSeconds = number("totalEncodeTime")
+        if at == nil {
+            // 旧主机只有会话平均值，不用控制端请求耗时估算主机速率。
+            captureFPS = number("captureFPS").flatMap { Int(exactly: $0.rounded()) }
+            encodedFPS = (number("encodedFPS") ?? number("framesPerSecond") ?? number("fps")).flatMap { Int(exactly: $0.rounded()) }
+            encodeMs = number("avgEncodeMs")
+        } else if let at, let previous, let start = previous.at, (0.1...5).contains(at - start) {
+            if let captured, let old = previous.captured, captured >= old {
+                captureFPS = Int(exactly: ((captured - old) / (at - start)).rounded())
+            }
+            if let encoded, let old = previous.encoded, encoded >= old {
+                encodedFPS = Int(exactly: ((encoded - old) / (at - start)).rounded())
+                if encoded > old, let encodeSeconds, let before = previous.encodeSeconds, encodeSeconds >= before {
+                    encodeMs = (encodeSeconds - before) * 1000 / (encoded - old)
+                }
+            }
+        }
         // TSAccess 只报告 direct 或 relay:<DERP 区域>，区域代号不含地址信息。
         switch json["networkPath"] as? String {
         case "direct": tailscale = "Tailscale 直连"
@@ -466,7 +516,7 @@ struct HostStats {
 // 每秒一份链路摘要。路径只按候选类型和地址段归类，不保存、不显示真实 IP。
 struct LinkStats {
     typealias Entry = (type: String, values: [String: Any])
-    var path = "未知", rttMs: Int?, mbps: Double?, lossPercent: Double?
+    var path = "未知", rttMs: Int?, mbps: Double?, lossPercent: Double?, jitterMs: Double?
     private var bytes = 0.0, received = 0.0, lost = 0.0, at = 0.0
 
     init(_ entries: [String: Entry], at: TimeInterval, previous: LinkStats?) {
@@ -482,6 +532,8 @@ struct LinkStats {
             rttMs = num(pair.values["currentRoundTripTime"]).map { Int(($0 * 1000).rounded()) }
         }
         let video = entries.values.filter { $0.type == "inbound-rtp" && $0.values["kind"] as? String == "video" }
+        // WebRTC 的 jitter 单位是秒，描述 RTP 到达间隔波动，不是播放缓冲时长。
+        jitterMs = video.compactMap { num($0.values["jitter"]) }.filter { $0.isFinite && $0 >= 0 }.max().map { $0 * 1000 }
         bytes = video.compactMap { num($0.values["bytesReceived"]) }.reduce(0, +)
         received = video.compactMap { num($0.values["packetsReceived"]) }.reduce(0, +)
         lost = video.compactMap { num($0.values["packetsLost"]) }.reduce(0, +)
@@ -490,7 +542,7 @@ struct LinkStats {
         guard let previous, at > previous.at, bytes >= previous.bytes, received >= previous.received else { return }
         mbps = (bytes - previous.bytes) * 8 / (at - previous.at) / 1_000_000
         let total = (received - previous.received) + max(0, lost - previous.lost)
-        lossPercent = total > 0 ? max(0, lost - previous.lost) / total * 100 : 0
+        lossPercent = total > 0 ? max(0, lost - previous.lost) / total * 100 : nil
     }
 
     // `.ts.net` 只说明信令入口；媒体走 100.64/10 时也无法区分 Tailscale 直连还是中继。
@@ -590,7 +642,8 @@ final class Receiver: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegat
     var onCursor: ((String) -> Void)?
     private let frameLock = NSLock()
     private var latest: CVPixelBuffer?
-    private var frames = 0
+    // 主线程读解码回调数时，不等渲染器的 flush 或 enqueue。
+    private let frames = OSAllocatedUnfairLock(initialState: 0)
 
     @MainActor func offer(codec: String, audio: Bool, lanInterfaceIP: UInt32? = nil) async throws -> String {
         try Task.checkCancellation()
@@ -707,7 +760,7 @@ final class Receiver: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegat
     }
 
     private func fail(_ message: String) { if !closed { onFailure?(message) } }
-    func takeFrameCount() -> Int { frameLock.withLock { defer { frames = 0 }; return frames } }
+    func takeFrameCount() -> Int { frames.withLock { count in defer { count = 0 }; return count } }
     @MainActor func linkStats(previous: LinkStats?) async -> LinkStats? {
         guard !closed, let peer else { return nil }
         let report = await withCheckedContinuation { done in peer.statistics { done.resume(returning: $0) } }
@@ -719,8 +772,8 @@ final class Receiver: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegat
     func renderFrame(_ frame: RTCVideoFrame?) {
         guard let buffer = (frame?.buffer as? RTCCVPixelBuffer)?.pixelBuffer else { return }
         // 新系统直接投递到显示队列。主线程只处理首帧和尺寸变化，旧系统仍只保留最新帧。
+        frames.withLock { $0 += 1 }
         let pending = frameLock.withLock { () -> Bool in
-            frames += 1
             if let trace { trace.recordDecode(DispatchTime.now().uptimeNanoseconds) }
             if let present {
                 let outcome = present(buffer)

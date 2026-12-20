@@ -355,16 +355,20 @@ final class MediaEngine {
         return answer
     }
 
-    func stats(sessionID: String) async -> [String: Any]? {
+    func stats(sessionID: String, local: Bool = false) async -> [String: Any]? {
         guard let session = sessions[sessionID] else { return nil }
         #if !TAILREMOTE_RELEASE_APP
-        let includeExtended = session.capture.trace != nil
+        let tracing = session.capture.trace != nil
         #else
-        let includeExtended = false
+        let tracing = false
         #endif
-        var result = await session.transport.stats(includeExtended: includeExtended)
+        // 仅已授权的本机诊断和测试追踪可读取发送端网络计数。
+        var result = await session.transport.stats(includeExtended: local || tracing)
         guard sessions[sessionID] === session else { return nil }
         let capture = session.capture.metrics()
+        // 以会话内单调时间做差，不把信令往返抖动计入主机帧率。
+        result["sampleSeconds"] = ProcessInfo.processInfo.systemUptime - session.startedAt
+        result["framesCaptured"] = capture.framesCaptured
         result["captureFPS"] = capture.captureFPS
         result["requestedFPS"] = capture.requestedFPS
         result["captureWidth"] = capture.width
@@ -377,7 +381,7 @@ final class MediaEngine {
             result["networkPath"] = path
         }
         #if !TAILREMOTE_RELEASE_APP
-        if includeExtended {
+        if tracing {
             result["hostMonoMs"] = FrameTrace.nowMs
             result["hostWallMs"] = Date().timeIntervalSince1970 * 1000
         }
@@ -449,6 +453,7 @@ private final class ActiveSession {
     private static let pictureReady = "video-ready".data(using: .utf8)!
     private static let requestKeyframe = "request-keyframe".data(using: .utf8)!
 
+    let startedAt = ProcessInfo.processInfo.systemUptime
     let transport: TailRTCSession
     let capture: MediaCapture
     private(set) var displayID: CGDirectDisplayID

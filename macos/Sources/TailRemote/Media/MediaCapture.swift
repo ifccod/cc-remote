@@ -642,11 +642,11 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     @MainActor
-    func metrics() -> (requestedFPS: Int, captureFPS: Double, width: Int, height: Int) {
+    func metrics() -> (requestedFPS: Int, captureFPS: Double, width: Int, height: Int, framesCaptured: Int) {
         let snapshot = captureStats.withLock { $0 }
         let elapsed = snapshot.last > snapshot.first ? Double(snapshot.last - snapshot.first) / 1_000_000_000.0 : 0
         let actual = elapsed > 0.05 ? Double(snapshot.count - 1) / elapsed : 0
-        return (fps, actual, nativePixelSize.width, nativePixelSize.height)
+        return (fps, actual, nativePixelSize.width, nativePixelSize.height, snapshot.count)
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {

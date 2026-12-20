@@ -72,7 +72,7 @@ import VideoToolbox
     }
 }
 
-@MainActor final class SessionWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
+@MainActor final class SessionWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSPopoverDelegate {
     private static let networkHint = "同一局域网只需输入六位访问口令，再确认附近设备。也可粘贴完整链接，或填写地址和口令。"
 
     // Only describe the signaling origin. The media transport is negotiated separately.
@@ -180,6 +180,7 @@ import VideoToolbox
     private var lastSample: TimeInterval = 0
     private var link: LinkStats?, hostStats: HostStats?, decodedFps = 0, streamCodec = ""
     private let statsPopover = NSPopover()
+    private let linkPoll = StatsPoll(), hostPoll = StatsPoll()
     private var statsValues = [NSTextField](), statsNote = NSTextField(wrappingLabelWithString: "")
     private var smartSize: CGSize?
     private var smart: Bool { host?.platform == "macos" && display.indexOfSelectedItem == host?.displays.count }
@@ -659,8 +660,10 @@ import VideoToolbox
             ("往返时延", link?.rttMs.map { "\($0) ms" } ?? unknown),
             ("接收码率", link?.mbps.map { String(format: "%.1f Mbps", $0) } ?? unknown),
             ("视频丢包", link?.lossPercent.map { String(format: "%.1f%%", $0) } ?? unknown),
+            ("到达抖动", link?.jitterMs.map { String(format: "%.1f ms", $0) } ?? unknown),
             ("主机采集", hostStats?.captureFPS.map { "\($0) fps" } ?? unknown),
             ("主机编码", hostStats?.encodedFPS.map { "\($0) fps" } ?? unknown),
+            ("编码耗时", hostStats?.encodeMs.map { String(format: "%.1f ms", $0) } ?? unknown),
             ("本机解码", "\(decodedFps) fps"),
             ("画面尺寸", desktop.resolution),
             ("视频编码", streamCodec),
@@ -706,9 +709,26 @@ import VideoToolbox
         let controller = NSViewController()
         controller.view = stack
         statsPopover.contentViewController = controller
+        statsPopover.delegate = self
         statsPopover.behavior = .transient
         statsPopover.show(relativeTo: sender.bounds, of: sender, preferredEdge: sender.isFlipped ? .maxY : .minY)
         renderStats()
+        sampleHostStats()
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        hostPoll.cancel()
+        hostStats = nil
+    }
+
+    private func sampleHostStats() {
+        guard statsPopover.isShown, let api, let id = sessionID else { return }
+        let previous = hostStats
+        hostPoll.sample({ await api.hostStats(id, previous: previous) }) { [weak self] result in
+            guard let self, self.statsPopover.isShown, self.sessionID == id else { return }
+            self.hostStats = result
+            self.renderStats()
+        }
     }
 
     @objc private func releaseKeys() { desktop.releaseControl(pause: true) }
@@ -754,6 +774,8 @@ import VideoToolbox
         resize?.invalidate()
         watchdog?.invalidate()
         counter?.invalidate()
+        linkPoll.cancel()
+        hostPoll.cancel()
         clipboard?.stop()
         clipboard = nil
         statsPopover.performClose(nil)
@@ -1037,15 +1059,16 @@ import VideoToolbox
                 let now = ProcessInfo.processInfo.systemUptime
                 let rate = Double(peer.takeFrameCount()) / max(0.01, now - self.lastSample)
                 self.lastSample = now
-                let link = await peer.linkStats(previous: self.link)
-                // 主机统计走信令 HTTP，只在面板打开时每秒拉取。
-                var host: HostStats?
-                if self.statsPopover.isShown, let api = self.api, let id = self.sessionID { host = await api.hostStats(id) }
-                guard peer === self.receiver else { return }
-                self.link = link
-                if let host { self.hostStats = host }
                 self.decodedFps = Int(rate.rounded())
                 self.renderStats()
+                // 信令 HTTP 变慢时，不阻塞解码帧率和 WebRTC 的独立采样。
+                let previous = self.link
+                self.linkPoll.sample({ await peer.linkStats(previous: previous) }) { [weak self] result in
+                    guard let self, peer === self.receiver else { return }
+                    self.link = result
+                    self.renderStats()
+                }
+                self.sampleHostStats()
             }
         }
         scheduleResize()

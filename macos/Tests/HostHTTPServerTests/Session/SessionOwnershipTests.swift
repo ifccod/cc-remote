@@ -133,6 +133,23 @@ final class SessionOwnershipTests: SettingsIsolatedTestCase {
             clientIP: peerA, hostHeader: "192.168.1.10:7444"
         ))
         XCTAssertEqual(peerAStats.status, 200)
+        let remoteStats = try parseJSON(peerAStats.body)
+        let local = await host.handle(HostRequest(
+            method: "GET", path: "/api/sessions/\(sessionID)/stats", body: Data(),
+            local: true, direct: false, directToken: nil, clientIP: nil, hostHeader: "localhost:17581"
+        ))
+        XCTAssertEqual(local.status, 200)
+        let localStats = try parseJSON(local.body)
+        for key in ["slabDrops", "receiverReportCount", "nackCount", "retransmittedPacketsSent", "currentRoundTripTime"] {
+            XCTAssertNil(remoteStats[key], key)
+            XCTAssertNotNil(localStats[key] as? NSNumber, key)
+        }
+        for stats in [localStats, remoteStats] {
+            XCTAssertNotNil(stats["sampleSeconds"] as? NSNumber)
+            XCTAssertNotNil(stats["framesCaptured"] as? NSNumber)
+            XCTAssertNil(stats["hostWallMs"])
+            XCTAssertNil(stats["hostMonoMs"])
+        }
 
         let peerAMappedStream = await host.handle(HostRequest(
             method: "POST", path: "/api/sessions/\(sessionID)/stream", body: Data("{\"maxBitrateMbps\":8,\"updateBitrate\":true}".utf8),
