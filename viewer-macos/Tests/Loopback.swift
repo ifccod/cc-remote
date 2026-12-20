@@ -321,6 +321,9 @@ import CryptoKit
                 width: profile.width, height: profile.height, fps: profile.fps, limits: answer.captureLimits)
             precondition(captureWidth >= 512 && captureHeight >= 16, "协商尺寸过小 \(captureWidth)×\(captureHeight)")
             let expectedRes = "\(captureWidth)×\(captureHeight)"
+            if benchmark && (captureWidth != profile.width || captureHeight != profile.height) {
+                print("警告：\(codec) 协商降至 \(expectedRes)，不能作为 \(profile.name) 原尺寸结果")
+            }
             let trace = benchmark ? Receiver.CadenceTrace(capacity: targetFrames + 64) : nil
             let sampler = benchmark ? BenchmarkSampler(width: captureWidth, psnrStride: profile.psnrStride) : nil
             receiver.display(on: view, trace: trace) { image in
@@ -364,7 +367,6 @@ import CryptoKit
                         if pushed >= coldFrames { timerLateSteady += 1 }
                     }
                     if let frame = generator.nextTaggedFrame(highEntropy: benchmark) {
-                        let afterGen = DispatchTime.now().uptimeNanoseconds
                         let ts = CMTimeConvertScale(CMClockGetTime(CMClockGetHostTimeClock()), timescale: 1_000_000_000, method: .default).value
                         sampler?.recordPushed(frameID: frame.frameID, pixelBuffer: frame.pixelBuffer)
                         let beforePush = DispatchTime.now().uptimeNanoseconds
@@ -373,7 +375,7 @@ import CryptoKit
                         let afterPush = DispatchTime.now().uptimeNanoseconds
                         if benchmark {
                             let isSteady = pushed >= coldFrames
-                            let genNs = afterGen >= iterStart ? afterGen - iterStart : 0
+                            let genNs = beforePush >= iterStart ? beforePush - iterStart : 0
                             let pushNs = afterPush >= beforePush ? afterPush - beforePush : 0
                             let workNs = afterPush >= iterStart ? afterPush - iterStart : 0
                             pushTimestamps.append(beforePush)
@@ -520,7 +522,7 @@ import CryptoKit
                 let pushStamps = producerMetrics.pushTimestamps
                 let genDurs = producerMetrics.genDurationsNs
                 let pushDurs = producerMetrics.pushDurationsNs
-                print("发送生产诊断(全量/前\(coldFrames)后稳态) \(codec) \(profile.name) 实际送帧fps=\(fmt1(steadyFps(pushStamps[...])))/\(fmt1(steadyFps(pushStamps.dropFirst(coldFrames)))) 造帧p95=\(fmt2(durP95Ms(genDurs[...])))/\(fmt2(durP95Ms(genDurs.dropFirst(coldFrames)))) ms pushVideoFrame p95=\(fmt2(durP95Ms(pushDurs[...])))/\(fmt2(durP95Ms(pushDurs.dropFirst(coldFrames)))) ms 过慢帧(帧处理>周期/push>周期/起跑晚>1/4周期)=\(producerMetrics.slowWorkTotal)/\(producerMetrics.slowPushTotal)/\(producerMetrics.timerLateTotal) 稳态=\(producerMetrics.slowWorkSteady)/\(producerMetrics.slowPushSteady)/\(producerMetrics.timerLateSteady)")
+                print("发送生产诊断(全量/前\(coldFrames)后稳态) \(codec) \(profile.name) 实际送帧fps=\(fmt1(steadyFps(pushStamps[...])))/\(fmt1(steadyFps(pushStamps.dropFirst(coldFrames)))) 造帧含采样p95=\(fmt2(durP95Ms(genDurs[...])))/\(fmt2(durP95Ms(genDurs.dropFirst(coldFrames)))) ms pushVideoFrame p95=\(fmt2(durP95Ms(pushDurs[...])))/\(fmt2(durP95Ms(pushDurs.dropFirst(coldFrames)))) ms 过慢帧(帧处理>周期/push>周期/起跑晚>1/4周期)=\(producerMetrics.slowWorkTotal)/\(producerMetrics.slowPushTotal)/\(producerMetrics.timerLateTotal) 稳态=\(producerMetrics.slowWorkSteady)/\(producerMetrics.slowPushSteady)/\(producerMetrics.timerLateSteady)")
                 if let endSnap = senderEndStats {
                     let endDict = endSnap.stats
                     let totalEncoded = statInt(endDict, "framesEncoded") ?? 0
@@ -529,9 +531,12 @@ import CryptoKit
                     let totalEncodeSec = statDouble(endDict, "totalEncodeTime") ?? 0
                     let totalAvgEncodeMs = statDouble(endDict, "avgEncodeMs")
                     let endTargetMbps = statDouble(endDict, "targetBitrate").map { $0 / 1_000_000.0 }
-                    let keyframes = statInt(endDict, "keyFramesEncoded") ?? 0
-                    let slabDrops = statInt(endDict, "slabDrops") ?? 0
-                    print("关键帧对照 \(codec) \(profile.name) 强制策略=\(periodicKeyframes ? "每30帧" : "仅首帧") 实际关键帧=\(keyframes) 发送队列丢弃计数=\(slabDrops)")
+                    func counts(_ key: String) -> String {
+                        guard let total = statInt(endDict, key) else { return "无/无" }
+                        guard let start = steadyStartStats, let before = statInt(start.stats, key), total >= before else { return "\(total)/无" }
+                        return "\(total)/\(total - before)"
+                    }
+                    print("关键帧对照 \(codec) \(profile.name) 强制策略=\(periodicKeyframes ? "每30帧" : "仅首帧")（仍响应关键帧请求）总量/第\(coldFrames)次回调采样后 发送关键帧=\(counts("keyFramesEncoded")) PLI=\(counts("pliCount")) 发送队列丢弃包=\(counts("slabDrops"))")
                     let pliCount = statInt(endDict, "pliCount") ?? 0
                     let nackCount = statInt(endDict, "nackCount") ?? 0
                     let rtxPackets = statInt(endDict, "retransmittedPacketsSent") ?? 0
