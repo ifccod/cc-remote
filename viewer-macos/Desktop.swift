@@ -301,7 +301,10 @@ final class Desktop: NSView {
         guard let p = gesturePoint else { return }
         input.rotate(at: p, amount: CGFloat(event.rotation), phase: event.phase)
     }
-    override func endGesture(with event: NSEvent) { input.endMagnify() }
+    override func endGesture(with event: NSEvent) {
+        input.endMagnify()
+        input.endRotation()
+    }
 
     override func scrollWheel(with event: NSEvent) {
         guard let p = point(event) else { return }

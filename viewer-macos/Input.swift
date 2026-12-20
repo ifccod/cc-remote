@@ -33,6 +33,7 @@ final class RemoteInput {
     private var seq: UInt32 = 0
     private var x: UInt16 = 0, y: UInt16 = 0
     private var pinch: CGPoint?
+    private var rotationPoint: CGPoint?
     private var lastSmartZoom: CGPoint?
 
     static func modifiers(_ flags: NSEvent.ModifierFlags) -> UInt8 {
@@ -187,13 +188,22 @@ final class RemoteInput {
 
     func rotate(at point: CGPoint, amount: CGFloat, phase: NSEvent.Phase) {
         guard inputFeatures.contains("rotate") else { return }
-        guard point.x.isFinite, point.y.isFinite, amount.isFinite else { return }
-        if phase.contains(.cancelled) { sendRotate("end", at: point); return }
-        if phase.contains(.began) { sendRotate("begin", at: point) }
+        guard !phase.contains(.cancelled), point.x.isFinite, point.y.isFinite, amount.isFinite else { endRotation(); return }
+        if phase.contains(.began) || (phase.isEmpty && rotationPoint == nil && amount != 0) {
+            endRotation()
+            sendRotate("begin", at: point)
+        } else if rotationPoint == nil { return }
+        rotationPoint = point
         if phase.contains(.changed) || (phase.isEmpty && amount != 0) {
             sendRotate("change", at: point, rotation: amount)
         }
-        if phase.contains(.ended) { sendRotate("end", at: point) }
+        if phase.contains(.ended) { endRotation() }
+    }
+
+    func endRotation() {
+        guard let point = rotationPoint else { return }
+        rotationPoint = nil
+        sendRotate("end", at: point)
     }
 
     func perform(_ action: RemoteAction) {
@@ -210,6 +220,7 @@ final class RemoteInput {
 
     func cancelGestures() {
         endMagnify()
+        endRotation()
         lastSmartZoom = nil
     }
 

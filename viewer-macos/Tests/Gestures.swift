@@ -91,6 +91,14 @@ import AppKit
         input.rotate(at: point, amount: 0, phase: .ended)
         precondition(frames.count == 3 && (try! JSONSerialization.jsonObject(with: frames[1]) as! [String: Any])["type"] as? String == "rotate")
         frames.removeAll()
+        input.rotate(at: point, amount: 0, phase: .began)
+        desktop.releaseControl()
+        precondition(frames.count == 2, "窗口失焦时未结束双指旋转")
+        input.rotate(at: point, amount: 6, phase: .changed)
+        input.rotate(at: point, amount: 0, phase: .ended)
+        let phases = try frames.map { (try JSONSerialization.jsonObject(with: $0) as! [String: Any])["phase"] as? String }
+        precondition(phases == ["begin", "end"])
+        frames.removeAll()
         input.magnify(at: point, amount: 0, phase: .began)
         desktop.forwardGestures = false
         try checkPinch([])
@@ -137,6 +145,12 @@ import AppKit
         if !(binaryFrames.map { $0.first } == [8, 8, 8, 8, 9, 9, 9] && binaryFrames.allSatisfy { $0.count == 10 }) {
             fatalError("binary gestures \(binaryFrames.map { ($0.first ?? 0, $0.count, $0[1]) })")
         }
+        binaryFrames.removeAll()
+        binaryInput.rotate(at: point, amount: 0, phase: .began)
+        binaryInput.cancelGestures()
+        binaryInput.release()
+        binaryInput.rotate(at: point, amount: 0, phase: .cancelled)
+        precondition(binaryFrames.map { $0[1] } == [1, 4], "旋转中断只能发一次可靠结束帧")
         let rect = CGRect(x: 0, y: 0, width: 320, height: 180)
         let window = TestWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)
         window.contentView = desktop
