@@ -117,6 +117,7 @@ final class PlatformInputSession: NSObject, @unchecked Sendable {
     private var keysDown: [CGKeyCode] = []
     private var buttonsDown: [Int64] = []
     private var pinchLocation: CGPoint?
+    private var rotateLocation: CGPoint?
     private var forwardedToDaemon = false
     private var lastPointerSeq: UInt32 = 0
     private var hasPointerSeq = false
@@ -129,10 +130,12 @@ final class PlatformInputSession: NSObject, @unchecked Sendable {
     private var scrollRemainderY = 0.0
     private var secureInputEnabled = false
     private var secureInputCheckedAt: TimeInterval = -.infinity
+    private let boundsQueue: DispatchQueue?
     private let postEvent: (CGEvent) -> Void
 
-    init(display: CGDirectDisplayID) {
+    init(display: CGDirectDisplayID, inputQueue: DispatchQueue? = nil) {
         self.display = display
+        self.boundsQueue = inputQueue
         bounds = CGDisplayBounds(display)
         postEvent = { $0.post(tap: .cghidEventTap) }
         super.init()
@@ -142,13 +145,25 @@ final class PlatformInputSession: NSObject, @unchecked Sendable {
 
     init(bounds: CGRect, postEvent: @escaping (CGEvent) -> Void) {
         self.display = kCGNullDirectDisplay
+        self.boundsQueue = nil
         self.bounds = bounds
         self.postEvent = postEvent
         super.init()
     }
 
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
     @objc private func updateBounds(_ notification: Notification) {
-        bounds = CGDisplayBounds(display)
+        if let boundsQueue {
+            boundsQueue.async { [weak self] in
+                guard let self else { return }
+                self.bounds = CGDisplayBounds(self.display)
+            }
+        } else {
+            bounds = CGDisplayBounds(display)
+        }
     }
 
     func setDisplay(_ newDisplay: CGDirectDisplayID) {
@@ -159,8 +174,14 @@ final class PlatformInputSession: NSObject, @unchecked Sendable {
     }
 
     func releaseHeld() {
-        if let pinchLocation { postMagnify(at: pinchLocation, phase: 4, amount: 0) }
-        pinchLocation = nil
+        if let pinchLocation {
+            self.pinchLocation = nil
+            postMagnify(at: pinchLocation, phase: 4, amount: 0)
+        }
+        if let rotateLocation {
+            self.rotateLocation = nil
+            postRotate(at: rotateLocation, phase: 4, rotation: 0)
+        }
         for key in keysDown {
             let event = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: false)
             if Self.modifierKeys.contains(key) { event?.type = .flagsChanged }
@@ -281,36 +302,21 @@ final class PlatformInputSession: NSObject, @unchecked Sendable {
 
         case "magnify":
             guard let point = point(from: message),
-                  let amount = message["amount"] as? Double, amount.isFinite else { return }
-            switch message["phase"] as? String {
-            case "begin":
-                pinchLocation = point
-                postMagnify(at: point, phase: 1, amount: 0)
-            case "change" where pinchLocation != nil:
-                pinchLocation = point
-                postMagnify(at: point, phase: 2, amount: amount)
-            case "end" where pinchLocation != nil:
-                postMagnify(at: point, phase: 4, amount: 0)
-                pinchLocation = nil
-            default:
-                return
-            }
+                  let phase = Self.gesturePhase(from: message["phase"] as? String) else { return }
+            let amount = (message["amount"] as? Double) ?? (phase == 2 ? .nan : 0.0)
+            guard amount.isFinite else { return }
+            handleMagnify(at: point, phase: phase, amount: amount)
 
         case "rotate":
             guard let point = point(from: message),
-                  let rotation = message["rotation"] as? Double, rotation.isFinite else { return }
-            switch message["phase"] as? String {
-            case "begin": postRotate(at: point, phase: 1, rotation: 0)
-            case "change": postRotate(at: point, phase: 2, rotation: rotation)
-            case "end": postRotate(at: point, phase: 4, rotation: 0)
-            default: return
-            }
+                  let phase = Self.gesturePhase(from: message["phase"] as? String) else { return }
+            let rotation = (message["rotation"] as? Double) ?? (phase == 2 ? .nan : 0.0)
+            guard rotation.isFinite else { return }
+            handleRotate(at: point, phase: phase, rotation: rotation)
 
         case "smartZoom":
             guard let point = point(from: message), let restore = message["restore"] as? Bool else { return }
-            postMagnify(at: point, phase: 1, amount: 0)
-            postMagnify(at: point, phase: 2, amount: restore ? -0.5 : 1)
-            postMagnify(at: point, phase: 4, amount: 0)
+            postSmartZoom(at: point, restore: restore)
 
         case "wheel":
             guard let point = point(from: message),
@@ -493,19 +499,17 @@ final class PlatformInputSession: NSObject, @unchecked Sendable {
         case .magnify(let phase, let xRaw, let yRaw, let amount):
             guard let point = point(normalizedX: Double(xRaw) / 65535.0,
                                     normalizedY: Double(yRaw) / 65535.0) else { return }
-            postMagnify(at: point, phase: Int64(phase), amount: Double(amount))
+            handleMagnify(at: point, phase: phase, amount: Double(amount))
 
         case .rotate(let phase, let xRaw, let yRaw, let rotation):
             guard let point = point(normalizedX: Double(xRaw) / 65535.0,
                                     normalizedY: Double(yRaw) / 65535.0) else { return }
-            postRotate(at: point, phase: Int64(phase), rotation: Double(rotation))
+            handleRotate(at: point, phase: phase, rotation: Double(rotation))
 
         case .smartZoom(let restore, let xRaw, let yRaw):
             guard let point = point(normalizedX: Double(xRaw) / 65535.0,
                                     normalizedY: Double(yRaw) / 65535.0) else { return }
-            postMagnify(at: point, phase: 1, amount: 0)
-            postMagnify(at: point, phase: 2, amount: restore ? -0.5 : 1)
-            postMagnify(at: point, phase: 4, amount: 0)
+            postSmartZoom(at: point, restore: restore)
 
         case .key(let down, let mods, let isRepeat, let code):
             postKey(code: code, down: down, modifiers: Int(mods), isRepeat: isRepeat)
@@ -595,6 +599,70 @@ final class PlatformInputSession: NSObject, @unchecked Sendable {
         event.flags = eventFlags
         if isRepeat { event.setIntegerValueField(.keyboardEventAutorepeat, value: 1) }
         postEvent(event)
+    }
+
+    private static func gesturePhase(from raw: String?) -> UInt8? {
+        switch raw {
+        case "begin": return 1
+        case "change": return 2
+        case "end": return 4
+        case "cancel", "cancelled": return 8
+        default: return nil
+        }
+    }
+
+    private func handleMagnify(at point: CGPoint, phase: UInt8, amount: Double) {
+        switch phase {
+        case 1:
+            if let previous = pinchLocation {
+                pinchLocation = nil
+                postMagnify(at: previous, phase: 4, amount: 0)
+            }
+            pinchLocation = point
+            postMagnify(at: point, phase: 1, amount: 0)
+        case 2:
+            guard pinchLocation != nil else { return }
+            pinchLocation = point
+            postMagnify(at: point, phase: 2, amount: amount)
+        case 4, 8:
+            guard pinchLocation != nil else { return }
+            pinchLocation = nil
+            postMagnify(at: point, phase: 4, amount: 0)
+        default:
+            return
+        }
+    }
+
+    private func handleRotate(at point: CGPoint, phase: UInt8, rotation: Double) {
+        switch phase {
+        case 1:
+            if let previous = rotateLocation {
+                rotateLocation = nil
+                postRotate(at: previous, phase: 4, rotation: 0)
+            }
+            rotateLocation = point
+            postRotate(at: point, phase: 1, rotation: 0)
+        case 2:
+            guard rotateLocation != nil else { return }
+            rotateLocation = point
+            postRotate(at: point, phase: 2, rotation: rotation)
+        case 4, 8:
+            guard rotateLocation != nil else { return }
+            rotateLocation = nil
+            postRotate(at: point, phase: 4, rotation: 0)
+        default:
+            return
+        }
+    }
+
+    private func postSmartZoom(at point: CGPoint, restore: Bool) {
+        if let previous = pinchLocation {
+            pinchLocation = nil
+            postMagnify(at: previous, phase: 4, amount: 0)
+        }
+        postMagnify(at: point, phase: 1, amount: 0)
+        postMagnify(at: point, phase: 2, amount: restore ? -0.5 : 1)
+        postMagnify(at: point, phase: 4, amount: 0)
     }
 
     private func postMagnify(at point: CGPoint, phase: Int64, amount: Double) {

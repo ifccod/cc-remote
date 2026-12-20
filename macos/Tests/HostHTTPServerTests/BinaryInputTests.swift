@@ -139,22 +139,126 @@ final class BinaryInputTests: XCTestCase {
         XCTAssertNil(BinaryInputFrame.decode(Data([0x08, 0x02, 0, 0, 0, 0, 0, 0, 0])))
     }
 
+    private static func makeGestureFrame(tag: UInt8, phase: UInt8, x: UInt16 = 0x8000, y: UInt16 = 0x4000, value: Float = 0) -> Data {
+        var data = Data([tag, phase])
+        var xLE = x.littleEndian
+        var yLE = y.littleEndian
+        var vLE = value.bitPattern.littleEndian
+        withUnsafeBytes(of: &xLE) { data.append(contentsOf: $0) }
+        withUnsafeBytes(of: &yLE) { data.append(contentsOf: $0) }
+        withUnsafeBytes(of: &vLE) { data.append(contentsOf: $0) }
+        return data
+    }
+
     @MainActor
     func testBinaryGestureFramesPostNativeEvents() {
         var posted: [CGEvent] = []
         let session = PlatformInputSession(bounds: CGRect(x: 0, y: 0, width: 1001, height: 1001)) {
             posted.append($0)
         }
-        var rotate = Data([0x09, 0x02, 0x00, 0x80, 0x00, 0x40])
-        var rotation = Float(12.5).bitPattern.littleEndian
-        withUnsafeBytes(of: &rotation) { rotate.append(contentsOf: $0) }
-        session.handleDirect(rotate)
-        XCTAssertEqual(posted.count, 1)
-        XCTAssertEqual(posted[0].getIntegerValueField(CGEventField(rawValue: 110)!), 5)
-        XCTAssertEqual(posted[0].getDoubleValueField(CGEventField(rawValue: 114)!), 12.5, accuracy: 0.001)
+        session.handleDirect(Self.makeGestureFrame(tag: 0x09, phase: 1, value: 0))
+        session.handleDirect(Self.makeGestureFrame(tag: 0x09, phase: 2, value: 12.5))
+        session.handleDirect(Self.makeGestureFrame(tag: 0x09, phase: 4, value: 0))
+        XCTAssertEqual(posted.count, 3)
+        XCTAssertTrue(posted.allSatisfy { $0.type.rawValue == 29 })
+        XCTAssertEqual(posted.map { $0.getIntegerValueField(CGEventField(rawValue: 110)!) }, [5, 5, 5])
+        XCTAssertEqual(posted.map { $0.getIntegerValueField(CGEventField(rawValue: 132)!) }, [1, 2, 4])
+        XCTAssertEqual(posted[1].getDoubleValueField(CGEventField(rawValue: 114)!), 12.5, accuracy: 0.001)
         session.handleDirect(Data([0x0A, 0x00, 0x00, 0x80, 0x00, 0x40]))
-        XCTAssertEqual(posted.count, 4)
+        XCTAssertEqual(posted.count, 6)
         XCTAssertEqual(posted.suffix(3).map { $0.getIntegerValueField(CGEventField(rawValue: 110)!) }, [8, 8, 8])
+        XCTAssertEqual(posted.suffix(3).map { $0.getIntegerValueField(CGEventField(rawValue: 132)!) }, [1, 2, 4])
+    }
+
+    @MainActor
+    func testBinaryAndJSONGesturesTrackLifecycleIgnoreOrphansAndReleaseOnce() throws {
+        var posted: [CGEvent] = []
+        let session = PlatformInputSession(bounds: CGRect(x: 0, y: 0, width: 1001, height: 1001)) {
+            posted.append($0)
+        }
+        func json(_ object: [String: Any]) throws -> Data {
+            try JSONSerialization.data(withJSONObject: object)
+        }
+        func subtypes(_ events: [CGEvent]) -> [Int64] {
+            events.map { $0.getIntegerValueField(CGEventField(rawValue: 110)!) }
+        }
+        func phases(_ events: [CGEvent]) -> [Int64] {
+            events.map { $0.getIntegerValueField(CGEventField(rawValue: 132)!) }
+        }
+
+        // 未开始时，不处理变化、结束、取消或未知阶段。
+        session.handleDirect(Self.makeGestureFrame(tag: 0x08, phase: 2, value: 0.2))
+        session.handleDirect(Self.makeGestureFrame(tag: 0x08, phase: 4, value: 0))
+        session.handleDirect(Self.makeGestureFrame(tag: 0x08, phase: 8, value: 0))
+        session.handleDirect(Self.makeGestureFrame(tag: 0x08, phase: 16, value: 0))
+        session.handleDirect(Self.makeGestureFrame(tag: 0x09, phase: 2, value: 10))
+        session.handleDirect(Self.makeGestureFrame(tag: 0x09, phase: 4, value: 0))
+        session.handleDirect(Self.makeGestureFrame(tag: 0x09, phase: 8, value: 0))
+        session.handleDirect(try json(["type": "magnify", "phase": "change", "amount": 0.2, "x": 0.5, "y": 0.5]))
+        session.handleDirect(try json(["type": "magnify", "phase": "end", "amount": 0.0, "x": 0.5, "y": 0.5]))
+        session.handleDirect(try json(["type": "rotate", "phase": "change", "rotation": 5.0, "x": 0.5, "y": 0.5]))
+        session.handleDirect(try json(["type": "rotate", "phase": "end", "rotation": 0.0, "x": 0.5, "y": 0.5]))
+        XCTAssertTrue(posted.isEmpty)
+
+        // 结束后的乱序变化和重复结束不应注入。
+        session.handleDirect(Self.makeGestureFrame(tag: 0x08, phase: 1, value: 0))
+        session.handleDirect(Self.makeGestureFrame(tag: 0x08, phase: 2, value: 0.35))
+        session.handleDirect(Self.makeGestureFrame(tag: 0x08, phase: 4, value: 0))
+        session.handleDirect(Self.makeGestureFrame(tag: 0x08, phase: 2, value: 0.1))
+        session.handleDirect(Self.makeGestureFrame(tag: 0x08, phase: 4, value: 0))
+        XCTAssertEqual(subtypes(posted), [8, 8, 8])
+        XCTAssertEqual(phases(posted), [1, 2, 4])
+        XCTAssertEqual(posted[1].getDoubleValueField(CGEventField(rawValue: 113)!), 0.35, accuracy: 0.001)
+
+        posted.removeAll()
+        session.handleDirect(Self.makeGestureFrame(tag: 0x09, phase: 1, value: 0))
+        session.handleDirect(Self.makeGestureFrame(tag: 0x09, phase: 2, value: -8.5))
+        session.handleDirect(Self.makeGestureFrame(tag: 0x09, phase: 8, value: 0))
+        session.handleDirect(Self.makeGestureFrame(tag: 0x09, phase: 2, value: -2.0))
+        session.handleDirect(Self.makeGestureFrame(tag: 0x09, phase: 4, value: 0))
+        XCTAssertEqual(subtypes(posted), [5, 5, 5])
+        XCTAssertEqual(phases(posted), [1, 2, 4])
+        XCTAssertEqual(posted[1].getDoubleValueField(CGEventField(rawValue: 114)!), -8.5, accuracy: 0.001)
+
+        // 断开时缩放与旋转各结束一次，记录最后的位置。
+        posted.removeAll()
+        session.handleDirect(Self.makeGestureFrame(tag: 0x08, phase: 1, x: 0x4000, y: 0x4000, value: 0))
+        session.handleDirect(Self.makeGestureFrame(tag: 0x08, phase: 2, x: 0x8000, y: 0x8000, value: 0.25))
+        session.handleDirect(Self.makeGestureFrame(tag: 0x09, phase: 1, x: 0x4000, y: 0x4000, value: 0))
+        session.handleDirect(Self.makeGestureFrame(tag: 0x09, phase: 2, x: 0xC000, y: 0x4000, value: 6.0))
+        posted.removeAll()
+        session.releaseHeld()
+        XCTAssertEqual(subtypes(posted), [8, 5])
+        XCTAssertEqual(phases(posted), [4, 4])
+        XCTAssertEqual(posted[0].location.x, Double(0x8000) / 65535.0 * 1000.0, accuracy: 0.5)
+        XCTAssertEqual(posted[1].location.x, Double(0xC000) / 65535.0 * 1000.0, accuracy: 0.5)
+        session.releaseHeld()
+        session.handleDirect(Self.makeGestureFrame(tag: 0x08, phase: 2, value: 0.1))
+        session.handleDirect(Self.makeGestureFrame(tag: 0x08, phase: 4, value: 0))
+        session.handleDirect(Self.makeGestureFrame(tag: 0x09, phase: 2, value: 3.0))
+        session.handleDirect(Self.makeGestureFrame(tag: 0x09, phase: 4, value: 0))
+        XCTAssertEqual(posted.count, 2)
+
+        // 重复开始前结束上一次手势。
+        posted.removeAll()
+        session.handleDirect(Self.makeGestureFrame(tag: 0x09, phase: 1, value: 0))
+        session.handleDirect(Self.makeGestureFrame(tag: 0x09, phase: 1, value: 0))
+        session.handleDirect(Self.makeGestureFrame(tag: 0x09, phase: 4, value: 0))
+        XCTAssertEqual(subtypes(posted), [5, 5, 5, 5])
+        XCTAssertEqual(phases(posted), [1, 4, 1, 4])
+
+        // 切屏时也要结束旧协议的两种手势。
+        posted.removeAll()
+        session.handleDirect(try json(["type": "magnify", "phase": "begin", "amount": 0.0, "x": 0.5, "y": 0.5]))
+        session.handleDirect(try json(["type": "rotate", "phase": "begin", "rotation": 0.0, "x": 0.5, "y": 0.5]))
+        session.handleDirect(try json(["type": "rotate", "phase": "change", "rotation": 4.0, "x": 0.5, "y": 0.5]))
+        posted.removeAll()
+        session.setDisplay(1)
+        XCTAssertEqual(subtypes(posted), [8, 5])
+        XCTAssertEqual(phases(posted), [4, 4])
+        session.releaseHeld()
+        XCTAssertEqual(posted.count, 2)
+
     }
 
     func testDecodeKeyDownAndUp() {

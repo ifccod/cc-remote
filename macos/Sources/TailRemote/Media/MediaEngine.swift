@@ -422,6 +422,28 @@ final class MediaEngine {
     }
 }
 
+// 网络线程可能在解除回调前就取走了闭包。关闭与实际投递必须在同一队列上判定。
+final class SessionInputQueue: @unchecked Sendable {
+    let queue = DispatchQueue(label: "com.reddawn.tailremote.input", qos: .userInteractive)
+    private var closed = false
+
+    func enqueue(release: @escaping () -> Void, _ deliver: @escaping () -> Void) {
+        queue.async {
+            defer { release() }
+            guard !self.closed else { return }
+            deliver()
+        }
+    }
+
+    func close(_ releaseHeld: () -> Void) {
+        queue.sync {
+            guard !closed else { return }
+            closed = true
+            releaseHeld()
+        }
+    }
+}
+
 @MainActor
 private final class ActiveSession {
     private static let pictureReady = "video-ready".data(using: .utf8)!
@@ -437,7 +459,7 @@ private final class ActiveSession {
     let pairingDeviceID: String?
     var controllerHost: String?
     private let controls: PlatformInputSession
-    private let inputQueue = DispatchQueue(label: "com.reddawn.tailremote.input", qos: .userInteractive)
+    private let inputQueue = SessionInputQueue()
 
     var didFinish: (() -> Void)?
     var didCaptureStop: (() -> Void)?
@@ -461,12 +483,12 @@ private final class ActiveSession {
         self.ownerClientIP = ownerClientIP
         self.clientID = clientID
         self.pairingDeviceID = pairingDeviceID
-        self.controls = PlatformInputSession(display: displayID)
+        self.controls = PlatformInputSession(display: displayID, inputQueue: inputQueue.queue)
     }
 
     func setDisplay(_ newDisplayID: CGDirectDisplayID) {
         displayID = newDisplayID
-        inputQueue.sync {
+        inputQueue.queue.sync {
             controls.setDisplay(newDisplayID)
         }
     }
@@ -629,17 +651,10 @@ private final class ActiveSession {
                 self.capture.viewerHasPicture()
             } else if data == Self.requestKeyframe {
                 self.capture.requestKeyframe()
-            } else {
-                self.controls.handle(data)
             }
         }
-        transport.onInputDataChannelMessage = { [weak self] data, release in
-            guard let self, !self.closed else { release(); return }
-            let controls = self.controls
-            self.inputQueue.async {
-                controls.handle(data)
-                release()
-            }
+        transport.onInputDataChannelMessage = { [inputQueue, controls] data, release in
+            inputQueue.enqueue(release: release) { controls.handle(data) }
         }
     }
 
@@ -658,7 +673,7 @@ private final class ActiveSession {
         cursorTask?.cancel()
         cursorTask = nil
         transport.onInputDataChannelMessage = nil
-        inputQueue.sync {
+        inputQueue.close {
             controls.releaseHeld()
         }
         capture.stop()

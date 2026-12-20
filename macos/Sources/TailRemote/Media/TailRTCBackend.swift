@@ -78,7 +78,6 @@ final class TailRTCSession {
     @MainActor private var connected = false
     @MainActor private var negotiatedHostIPs: [String] = []
     @MainActor private var livenessTask: Task<Void, Never>?
-    @MainActor private var lastInboundActivityNs: UInt64 = 0
     @MainActor var systemAudioOutput: TailRTCSystemAudioOutput?
     @MainActor var systemAudioCaptureTask: Task<SCStream, Error>?
 
@@ -118,6 +117,7 @@ final class TailRTCSession {
         var fixedBenchmarkBitrateBps: Int?
         var pendingBitrateBps: Int?
         var directPath = false
+        var lastInboundActivityNs: UInt64 = 0
         var pendingInboundDCBytes: Int = 0
         var pendingInboundDCItems: Int = 0
         var pacerActive = false
@@ -213,26 +213,8 @@ final class TailRTCSession {
             guard let userData else { return }
             let box = Unmanaged<TailRTCCallbackBox>.fromOpaque(userData).takeUnretainedValue()
             guard let session = box.session else { return }
-            guard session.reserveInboundDCBudget(bytes: len) else {
-                TailRTCSession.logger.warning(
-                    "Dropping inbound DataChannel message (\(len) bytes): pending delivery ceiling reached"
-                )
-                return
-            }
-            let payload: Data
-            if let dataPtr, len > 0 {
-                payload = Data(bytes: dataPtr, count: len)
-            } else {
-                payload = Data()
-            }
-            if TailRTCSession.isInputDataChannelPayload(payload) {
-                session.dispatchInputDataChannelMessageFromC(payload, bytes: len)
-            } else {
-                Task { @MainActor in
-                    defer { session.releaseInboundDCBudget(bytes: len) }
-                    session.handleDataChannelMessageFromC(payload)
-                }
-            }
+            guard len >= 0, len == 0 || dataPtr != nil else { return }
+            session.receiveDataChannelMessage(UnsafeRawBufferPointer(start: dataPtr, count: len))
         }
         cfg.max_bitrate_bps = 25_000_000
         cfg.min_bitrate_bps = 300_000
@@ -316,12 +298,8 @@ final class TailRTCSession {
         updateCachedRttMs(rttMs)
     }
 
-    @MainActor
-    func noteInboundActivity() {
-        let now = DispatchTime.now().uptimeNanoseconds
-        if now > lastInboundActivityNs {
-            lastInboundActivityNs = now
-        }
+    private func noteInboundActivity() {
+        stateLock.withLock { $0.lastInboundActivityNs = DispatchTime.now().uptimeNanoseconds }
     }
 
     private func handleKeyframeRequestFromC() {
@@ -375,6 +353,39 @@ final class TailRTCSession {
         guard !closed else { return }
         noteInboundActivity()
         onDataChannelMessage?(data)
+    }
+
+    func receiveDataChannelMessage(_ raw: UnsafeRawBufferPointer) {
+        let bytes = raw.count
+        // 先检查预算，再复制消息。拥塞时只为短释放帧和首帧确认使用预留容量。
+        guard reserveInboundDCBudget(bytes: bytes) ||
+              (bytes <= 512 && Self.isReleaseOrReady(Data(raw)) && reserveInboundDCBudget(bytes: bytes, priority: true)) else { return }
+        let payload = Data(raw)
+        if Self.isInputDataChannelPayload(payload) {
+            dispatchInputDataChannelMessageFromC(payload, bytes: bytes)
+        } else {
+            Task { @MainActor in
+                defer { self.releaseInboundDCBudget(bytes: bytes) }
+                self.handleDataChannelMessageFromC(payload)
+            }
+        }
+    }
+
+    private static func isReleaseOrReady(_ data: Data) -> Bool {
+        switch data.first {
+        case 3, 6: return true // 鼠标松开、松键
+        case 7: return data.count == 17 && (data[3] == 4 || data[3] == 8 || data[4] == 3)
+        case 8, 9: return data.count == 10 && (data[1] == 4 || data[1] == 8)
+        case 0x7B:
+            guard let m = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
+            switch m["type"] as? String {
+            case "key", "pointer": return m["action"] as? String == "up"
+            case "magnify", "rotate": return ["end", "cancel", "cancelled"].contains(m["phase"] as? String ?? "")
+            case "wheel": return [4, 8].contains(m["phase"] as? Int ?? 0) || m["momentumPhase"] as? Int == 3
+            default: return false
+            }
+        default: return data == Data("video-ready".utf8)
+        }
     }
 
     private nonisolated func dispatchInputDataChannelMessageFromC(_ data: Data, bytes: Int) {
@@ -444,7 +455,7 @@ final class TailRTCSession {
                     continue
                 }
 
-                let lastActivityNs = self.lastInboundActivityNs
+                let lastActivityNs = self.stateLock.withLock { $0.lastInboundActivityNs }
                 guard nowNs >= lastActivityNs else { continue }
                 let silentNs = nowNs - lastActivityNs
                 if sawPeerRTCP && silentNs >= Self.connectedInactivityTimeoutNs {
@@ -455,15 +466,15 @@ final class TailRTCSession {
         }
     }
 
-    private func reserveInboundDCBudget(bytes: Int) -> Bool {
+    private func reserveInboundDCBudget(bytes: Int, priority: Bool = false) -> Bool {
         stateLock.withLock { state in
             let cost = max(bytes, 1)
-            if state.pendingInboundDCItems + 1 > Self.maxPendingInboundDCItems ||
-                state.pendingInboundDCBytes + cost > Self.maxPendingInboundDCBytes {
-                return false
-            }
+            let reserved = priority ? 0 : 32
+            guard state.pendingInboundDCItems < Self.maxPendingInboundDCItems - reserved,
+                  cost <= Self.maxPendingInboundDCBytes - reserved * 512 - state.pendingInboundDCBytes else { return false }
             state.pendingInboundDCItems += 1
             state.pendingInboundDCBytes += cost
+            state.lastInboundActivityNs = DispatchTime.now().uptimeNanoseconds
             return true
         }
     }
