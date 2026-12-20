@@ -121,8 +121,17 @@ final class PairingStore {
         return try? Curve25519.Signing.PrivateKey(rawRepresentation: data)
     }
 
+    // 测试和隔离冒烟设置了 TAILREMOTE_SETTINGS_PATH 时不碰登录钥匙串：否则会读写正式 app 的条目并弹授权框卡住测试。
+    #if !TAILREMOTE_RELEASE_APP
+    private static var memory: Data?
+    private static var isolated: Bool { ProcessInfo.processInfo.environment["TAILREMOTE_SETTINGS_PATH"]?.isEmpty == false }
+    #endif
+
     private func save() {
         guard let data = try? JSONEncoder().encode(state) else { return }
+        #if !TAILREMOTE_RELEASE_APP
+        if Self.isolated { Self.memory = data; return }
+        #endif
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: Self.service,
@@ -139,6 +148,9 @@ final class PairingStore {
     }
 
     private static func readKeychain() -> Data? {
+        #if !TAILREMOTE_RELEASE_APP
+        if isolated { return memory }
+        #endif
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
