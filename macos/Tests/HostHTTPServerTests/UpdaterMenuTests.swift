@@ -315,6 +315,23 @@ final class UpdaterMenuTests: SettingsIsolatedTestCase {
         XCTAssertFalse(local.installAvailableForRemote())
     }
 
+    func testDisableAutomaticChecksWhileManifestIsInFlight() async {
+        let defaults = UserDefaults.standard
+        let original = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        defer { defaults.setVolatileDomain(original, forName: UserDefaults.argumentDomain) }
+        let data = manifestJSON(version: "99.0.1")
+        StubUpdaterURLProtocol.installHandler { _, proto in proto.respond(data: data) }
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            updater.checkForUpdates(manual: false, showAlerts: false) { _ in done.resume() }
+            // 主队列尚未处理回包；只改变本测试进程中的开关。
+            defaults.setVolatileDomain(original.merging([AppUpdater.automaticChecksKey: false]) { _, new in new },
+                                       forName: UserDefaults.argumentDomain)
+        }
+        XCTAssertNil(updater.availableRelease)
+        await updater.checkForUpdates(manual: true, showAlerts: false)
+        XCTAssertEqual(updater.availableRelease?.version, "99.0.1")
+    }
+
     func testBackgroundCheckRetriesAfterFailureAndThrottlesAfterSuccess() async {
         XCTAssertTrue(updater.backgroundCheckDue(at: Date()))
         StubUpdaterURLProtocol.installHandler { _, proto in proto.respond(status: 503) }

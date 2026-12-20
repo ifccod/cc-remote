@@ -191,7 +191,7 @@ final class AppUpdater {
         }
 
         _ = fetchManifest { [weak self] result in
-            guard let self, self.lastCheckedAt == started else {
+            guard let self, self.lastCheckedAt == started, manual || self.automaticChecks else {
                 completion?(nil)
                 return
             }
