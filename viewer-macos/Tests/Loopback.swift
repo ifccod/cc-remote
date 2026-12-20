@@ -62,6 +62,43 @@ import CryptoKit
         syncTest.accept("from-remote", ifUnchanged: pb.changeCount)
         syncTest.stop()
         precondition(pb.string(forType: .string) == "from-remote", "远端剪贴板未写入本机")
+        // 只使用私有剪贴板，等待任务本身完成而不依赖机器的调度时间。
+        func copy(_ text: String) { pb.clearContents(); pb.setString(text, forType: .string) }
+        var remote = "old", failUpload = true, calls = [String]()
+        var duringUpload: (() -> Void)?
+        let sync = ClipboardSync(pasteboard: pb) { path, body in
+            precondition(path == "api/clipboard")
+            if let text = body?["text"] as? String {
+                calls.append("w:" + text)
+                if failUpload { throw URLError(.timedOut) }
+                let action = duringUpload
+                duringUpload = nil
+                action?()
+                remote = text
+            } else { calls.append("r:" + remote) }
+            return try JSONSerialization.data(withJSONObject: ["text": remote])
+        }
+        copy("new"); sync.push(); sync.pull(); await sync.waitForSync()
+        precondition(calls == ["w:new"] && pb.string(forType: .string) == "new", "上传失败后不能拉回旧内容")
+        failUpload = false; sync.push(); await sync.waitForSync()
+        precondition(remote == "new" && calls.count == 2, "接管时应重试失败的上传")
+        remote = "two"; copy("new"); sync.push(); await sync.waitForSync()
+        sync.push(); await sync.waitForSync()
+        precondition(remote == "new" && calls.count == 3, "重复制需重新上传，未变化则去重")
+        calls = []; copy("slow"); sync.push(); sync.pull(); await sync.waitForSync()
+        precondition(calls == ["w:slow", "r:slow"], "拉取要等待上传完成")
+        calls = []; duringUpload = { copy("b"); sync.push(); copy("c"); sync.push() }
+        copy("a"); sync.push(); await sync.waitForSync()
+        precondition(calls == ["w:a", "w:c"], "上传过程中只保留最新一份待传文本")
+        calls = []; duringUpload = { copy("q") }
+        copy("p"); sync.push(); await sync.waitForSync(); remote = "other"; sync.pull(); await sync.waitForSync()
+        precondition(calls == ["w:p"] && pb.string(forType: .string) == "q", "尚未上传的复制内容不能被覆盖")
+        sync.push(); await sync.waitForSync(); precondition(remote == "q")
+        calls = []; copy("gone"); sync.push(); sync.stop(); sync.pull(); sync.stop()
+        pb.clearContents(); pb.setString("pw", forType: .string); pb.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+        sync.push(); await sync.waitForSync()
+        precondition(calls.isEmpty, "停止后的待传内容和敏感内容不能上传")
+        sync.stop()
         var signedRequest = URLRequest(url: URL(string: "https://host.example.ts.net:7443/api/status")!)
         signedRequest.httpMethod = "GET"
         signedRequest.setValue("https://host.example.ts.net:7443", forHTTPHeaderField: "Origin")
