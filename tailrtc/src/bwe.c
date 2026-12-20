@@ -42,7 +42,7 @@ void tailrtc_bwe_init(tailrtc_bwe_t *bwe, uint32_t min_bps, uint32_t max_bps)
 
     uint32_t start_bps = clamp_u32(4000000.0, bwe->min_bps, bwe->max_bps);
     bwe->delay_target_bps = start_bps;
-    bwe->loss_target_bps = bwe->max_bps;
+    bwe->loss_target_bps = UINT32_MAX; /* 无丢包限速 */
     bwe->target_bps = start_bps;
     bwe->last_notified_bps = start_bps;
     bwe->threshold_ms = 12.5;
@@ -57,7 +57,7 @@ void tailrtc_bwe_set_limits(tailrtc_bwe_t *bwe, uint32_t min_bps, uint32_t max_b
     if (max_bps > 0) bwe->max_bps = max_bps;
     if (bwe->max_bps < bwe->min_bps) bwe->max_bps = bwe->min_bps;
     bwe->delay_target_bps = clamp_u32((double)bwe->delay_target_bps, bwe->min_bps, bwe->max_bps);
-    bwe->loss_target_bps = clamp_u32((double)bwe->loss_target_bps, bwe->min_bps, bwe->max_bps);
+    /* 手动上限只限制实际目标，不覆盖丢包控制器的独立估计。 */
     uint32_t combined = bwe->delay_target_bps < bwe->loss_target_bps
         ? bwe->delay_target_bps : bwe->loss_target_bps;
     bwe->target_bps = clamp_u32((double)combined, bwe->min_bps, bwe->max_bps);
@@ -678,7 +678,7 @@ static void loss_controller_update(tailrtc_bwe_t *bwe, int64_t now_us, uint32_t 
                 bwe->last_loss_decrease_us = now_us;
             }
         } else if (loss_rate < 0.02) {
-            bwe->loss_target_bps = bwe->max_bps;
+            bwe->loss_target_bps = UINT32_MAX; /* 无丢包限速 */
         } else if (loss_rate <= 0.08 && bwe->loss_target_bps < bwe->max_bps &&
                    bwe->qdelay_ms < 85.0) {
             double recovered = (double)bwe->loss_target_bps * 1.35 + 500000.0;

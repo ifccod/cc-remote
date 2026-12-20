@@ -902,6 +902,30 @@ static void test_semi_idle_slow_204_to_200_bottleneck(void)
     CHECK(bwe.target_bps <= 4000000u);
 }
 
+static void test_restore_bitrate_limits(void)
+{
+    tailrtc_bwe_t bwe;
+    uint32_t bps = 0;
+    tailrtc_bwe_init(&bwe, 300000u, 40000000u);
+    tailrtc_bwe_set_limits(&bwe, 300000u, 3000000u);
+    CHECK(bwe.target_bps == 3000000u);
+    tailrtc_bwe_set_limits(&bwe, 300000u, 40000000u);
+    CHECK(bwe.target_bps == 3000000u); /* 等待网络反馈再升速 */
+    CHECK(tailrtc_bwe_on_initial_rtt(&bwe, 3.0, &bps) == 1);
+    CHECK(bps == 18000000u);
+
+    /* 真实丢包限速在手动上限的两侧都要保留。 */
+    bwe.loss_target_bps = 5000000u;
+    tailrtc_bwe_set_limits(&bwe, 300000u, 3000000u);
+    tailrtc_bwe_set_limits(&bwe, 300000u, 40000000u);
+    CHECK(tailrtc_bwe_on_initial_rtt(&bwe, 3.0, &bps) == 1);
+    CHECK(bps == 5000000u);
+    bwe.loss_target_bps = 1500000u;
+    tailrtc_bwe_set_limits(&bwe, 300000u, 3000000u);
+    tailrtc_bwe_set_limits(&bwe, 300000u, 40000000u);
+    CHECK(bwe.target_bps == 1500000u);
+}
+
 static void test_initial_rtt_bwe_start(void)
 {
     tailrtc_bwe_t bwe;
@@ -1241,6 +1265,7 @@ int main(void)
     test_semi_idle_occluded_space_app_nap();
     test_semi_idle_slow_204_to_200_bottleneck();
     test_initial_rtt_bwe_start();
+    test_restore_bitrate_limits();
     test_wan_app_limited_burst_and_lan_ramp();
     printf("test_bwe: PASS\n");
     return 0;
