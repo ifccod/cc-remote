@@ -329,7 +329,7 @@ class HubActionControl: NSControl {
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        refreshAppearance()
+        applyAppearance(animated: false)
     }
 
     func refreshAppearance() { applyAppearance(animated: true) }
