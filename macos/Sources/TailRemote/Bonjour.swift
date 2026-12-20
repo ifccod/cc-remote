@@ -1,5 +1,5 @@
 #if CC_UNIFIED
-import Foundation
+import AppKit
 import Network
 
 // 直连 HTTP 目前只监听 IPv4。只允许同一广播网段的私网或链路本地单播地址。
@@ -227,8 +227,54 @@ final class BonjourDiscovery: NSObject, NetServiceDelegate, NetServiceBrowserDel
         onChange?()
     }
 
+    private func current(_ device: NearbyMac) -> Bool {
+        resolved.values.contains(device) && device.reachable(on: readInterfaces())
+    }
+
+    // 每个连接窗口独立查找，不依赖主窗口是否打开，也不接触访问口令。
+    @MainActor func chooseAddress(select: ([NearbyMac]) async -> NearbyMac?) async throws -> String? {
+        refresh()
+        defer { stopBrowsing() }
+        for _ in 0..<10 {
+            guard browser != nil else { break }
+            try await Task.sleep(nanoseconds: 500_000_000)
+            if !resolved.isEmpty { break }
+        }
+        try Task.checkCancellation()
+        let choices = devices
+        guard !choices.isEmpty else {
+            throw NSError(domain: "CCRemoteNearby", code: 1, userInfo: [NSLocalizedDescriptionKey: message + " 也可粘贴对方复制的直连链接。"])
+        }
+        guard let selected = await select(choices) else { return nil }
+        try Task.checkCancellation()
+        guard choices.contains(selected), current(selected) else {
+            throw NSError(domain: "CCRemoteNearby", code: 2, userInfo: [NSLocalizedDescriptionKey: "设备已离线或网络已切换，请重新查找。"])
+        }
+        return selected.address
+    }
+
+    @MainActor static func confirm(_ choices: [NearbyMac], in window: NSWindow) async -> NearbyMac? {
+        let alert = NSAlert()
+        alert.messageText = choices.count == 1 ? "连接这台 Mac？" : "选择要连接的 Mac"
+        let hint = "请核对对方的直连地址。访问口令只会发送给你确认的设备。"
+        let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 360, height: 28))
+        if choices.count == 1 {
+            alert.informativeText = "\(choices[0].address) · \(choices[0].name)\n\n\(hint)"
+        } else {
+            alert.informativeText = hint
+            picker.setAccessibilityLabel("附近的 Mac")
+            for device in choices { picker.addItem(withTitle: "\(device.address) · \(device.name)") }
+            alert.accessoryView = picker
+        }
+        alert.addButton(withTitle: "连接")
+        alert.addButton(withTitle: "取消")
+        guard await alert.beginSheetModal(for: window) == .alertFirstButtonReturn else { return nil }
+        let index = choices.count == 1 ? 0 : picker.indexOfSelectedItem
+        return choices.indices.contains(index) ? choices[index] : nil
+    }
+
     func connect(_ device: NearbyMac) {
-        guard resolved.values.contains(device), device.reachable(on: readInterfaces()) else { refresh(); return }
+        guard current(device) else { refresh(); return }
         NotificationCenter.default.post(name: Notification.Name("CCRemoteConnect"), object: device.address)
     }
 }

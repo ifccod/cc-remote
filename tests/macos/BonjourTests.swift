@@ -29,7 +29,7 @@ private final class Service: NetService {
     private var connections = [String]()
     @objc func connect(_ note: Notification) { connections.append(note.object as! String) }
 
-    static func main() {
+    @MainActor static func main() async throws {
         let client = BonjourDiscovery()
         let observer = BonjourTests()
         NotificationCenter.default.addObserver(observer, selector: #selector(connect), name: .init("CCRemoteConnect"), object: nil)
@@ -121,6 +121,34 @@ private final class Service: NetService {
         precondition(client.message.contains("权限") && !ads.last!.published)
         client.refresh()
         precondition(ads.last!.published && ads.last!.port == 8123)
+        let lookup = BonjourDiscovery()
+        lookup.readInterfaces = { links }
+        lookup.makeBrowser = {
+            let browser = Browser()
+            browsers.append(browser)
+            Task { @MainActor in
+                for ip in ["172.16.1.12", "172.16.1.13"] {
+                    let peer = service("同名电脑", 8123)
+                    peer.records = [address(ip)]
+                    lookup.netServiceBrowser(browser, didFind: peer, moreComing: false)
+                    lookup.netServiceDidResolveAddress(peer)
+                }
+            }
+            return browser
+        }
+        let chosen = try await lookup.chooseAddress { $0.last }
+        precondition(chosen == "172.16.1.13:8123" && lookup.devices.isEmpty)
+        let cancelled = try await lookup.chooseAddress { _ in nil }
+        precondition(cancelled == nil && !browsers.last!.searching)
+        do {
+            _ = try await lookup.chooseAddress { choices in links = []; return choices.first }
+            preconditionFailure("网络切换后不能继续连接")
+        } catch { precondition((error as NSError).code == 2) }
+        do {
+            _ = try await lookup.chooseAddress { _ in preconditionFailure("无设备时不应弹出选择框") }
+            preconditionFailure("没有局域网时应提示原因")
+        } catch { precondition((error as NSError).code == 1) }
+        precondition(observer.connections.count == 1)
         client.shutdown()
         client.setListeningPort(8000)
         precondition(ads.allSatisfy { !$0.published } && browsers.allSatisfy { !$0.searching })

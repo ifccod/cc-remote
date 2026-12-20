@@ -5,6 +5,7 @@ import VideoToolbox
     private var sessions = [SessionWindow]()
     public override init() { super.init() }
     // 一体版由主机侧注入，用于防止两台 Mac 互相控制形成画面无限嵌套。
+    public var chooseNearby: @MainActor (NSWindow) async throws -> String? = { _ in nil }
     public var localHostID: () -> String? = { nil }
     public var isControlledBy: (String) -> Bool = { _ in false }
     public func isViewing(hostID: String) -> Bool { sessions.contains { $0.connectedToHost && $0.hostID == hostID } }
@@ -71,7 +72,7 @@ import VideoToolbox
 }
 
 @MainActor final class SessionWindow: NSObject, NSWindowDelegate, NSTextFieldDelegate {
-    private static let networkHint = "直连时左侧填地址和端口，右侧填访问口令。也可粘贴完整链接。Tailscale 免口令。"
+    private static let networkHint = "同一局域网只需输入六位访问口令，再确认附近设备。也可粘贴完整链接，或填写地址和口令。"
 
     // Only describe the signaling origin. The media transport is negotiated separately.
     private static func signalingEntry(_ origin: URL) -> String {
@@ -103,7 +104,7 @@ import VideoToolbox
     private lazy var chrome = FloatingBar(content: bar)
     // A pasted link can itself contain a credential. Preview only its parsed origin.
     private let address = NSSecureTextField(), code = NSSecureTextField()
-    private let entry = NSTextField(labelWithString: "连接地址 · 等待输入地址")
+    private let entry = NSTextField(labelWithString: "等待输入访问口令或地址")
     private let display = NSPopUpButton(), quality = NSPopUpButton(), fps = NSPopUpButton(), codec = NSPopUpButton()
     private let sound = NSButton(checkboxWithTitle: "播放主机声音", target: nil, action: nil)
     private let systemKeys = NSButton(checkboxWithTitle: "接管系统快捷键（需辅助功能权限）", target: nil, action: nil)
@@ -122,7 +123,7 @@ import VideoToolbox
     private static let inputHint = "切换远程桌面、打开调度中心或显示桌面，请点顶部浮条「桌面操作」。三指和四指手势留给本机。按 ⌃⌥Esc 可释放键鼠。"
     private static let gesturesHelp = "双指捏合、轻点两下或旋转作用于远程画面。关闭后仍可双指滚动。"
     private static let autoCaptureHelp = "关闭后需单击画面才会接管键鼠。按 ⌃⌥Esc 可释放。"
-    private let status = NSTextField(wrappingLabelWithString: "输入地址后点“连接”，显示器和画质进入后可在浮条里调整。")
+    private let status = NSTextField(wrappingLabelWithString: "点“连接”后，可在顶部浮条调整显示器和画质。")
     private let state = NSTextField(labelWithString: "本机控制")
     private let stats = NSTextField(labelWithString: "等待首帧…")
     private lazy var connect = NSButton(title: "连接", target: self, action: #selector(begin))
@@ -195,7 +196,7 @@ import VideoToolbox
         let raw = address.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         // 安全输入框的预览不能在输入途中逐字显示可能的口令。
         if signalingOrigin == nil && !raw.contains(".") && !raw.contains(":") {
-            entry.stringValue = Endpoint.looksLikeCode(raw) ? "访问口令请填在右侧，左侧需填写主机地址" : "连接地址 · 等待输入地址"
+            entry.stringValue = Endpoint.nearbyCode(address: raw, code: code.stringValue) != nil ? "局域网 · 点“连接”查找附近设备" : "等待输入访问口令或地址"
             return
         }
         let origin = signalingOrigin ?? (try? Endpoint(raw, code: "").origin)
@@ -203,21 +204,12 @@ import VideoToolbox
         entry.stringValue = "连接地址 · \(summary)"
     }
 
-    private func moveMisplacedCode(_ raw: String) -> Bool {
-        guard code.stringValue.isEmpty, Endpoint.looksLikeCode(raw) else { return false }
-        address.abortEditing()
-        address.stringValue = ""
-        code.stringValue = raw
-        updateEntry()
-        status.stringValue = Endpoint.missingAddress
-        window.makeFirstResponder(address)
-        return true
-    }
-
     func prefill(_ raw: String) {
-        guard !raw.isEmpty, !moveMisplacedCode(raw) else { return }
+        guard !raw.isEmpty else { return }
+        code.stringValue = ""
         address.stringValue = raw
         updateEntry()
+        if Endpoint.looksLikeCode(raw) { begin(); return }
         if let link = try? Endpoint(raw, code: ""), !link.token.isEmpty || link.origin.scheme == "https" { begin() }
         else { window.makeFirstResponder(code) }
     }
@@ -239,8 +231,17 @@ import VideoToolbox
         viewer.updateEntry()
         precondition(!viewer.entry.stringValue.contains("ABC"))
         viewer.begin()
-        precondition(viewer.address.stringValue.isEmpty && viewer.code.stringValue == "ABC-234")
-        precondition(viewer.status.stringValue == Endpoint.missingAddress && viewer.connect.isEnabled)
+        precondition(viewer.status.stringValue.contains("正在查找") && !viewer.connect.isEnabled)
+        viewer.disconnect()
+        viewer.address.stringValue = ""
+        viewer.code.stringValue = "ABC-234"
+        viewer.begin()
+        precondition(viewer.status.stringValue.contains("正在查找") && !viewer.connect.isEnabled)
+        viewer.disconnect()
+        viewer.prefill("123456")
+        precondition(viewer.status.stringValue.contains("正在查找") && !viewer.connect.isEnabled)
+        viewer.disconnect()
+        viewer.address.stringValue = ""
         viewer.code.stringValue = ""
         viewer.status.stringValue = ""
         for (raw, expected) in [
@@ -357,9 +358,10 @@ import VideoToolbox
             label.widthAnchor.constraint(equalToConstant: 72).isActive = true
             return label
         }
-        address.placeholderString = "粘贴完整链接，或输入 IP 地址和端口"
-        address.setAccessibilityLabel("主机链接或 IP 地址和端口")
+        address.placeholderString = "六位访问口令、完整链接或 IP:端口"
+        address.setAccessibilityLabel("六位访问口令、主机链接或 IP 地址和端口")
         address.delegate = self
+        code.delegate = self
         code.placeholderString = "访问口令"
         address.widthAnchor.constraint(equalToConstant: 374).isActive = true
         code.widthAnchor.constraint(equalToConstant: 118).isActive = true
@@ -866,13 +868,17 @@ import VideoToolbox
 
     @objc private func begin() {
         guard connect.isEnabled else { return }
-        if host == nil && moveMisplacedCode(address.stringValue) { return }
+        let nearbyCode = host == nil ? Endpoint.nearbyCode(address: address.stringValue, code: code.stringValue) : nil
+        if nearbyCode != nil {
+            address.isEnabled = false
+            code.isEnabled = false
+        }
         connect.isEnabled = false
         display.isEnabled = false
         cancel.isHidden = false
         cancel.action = #selector(disconnect)
         cancel.title = "取消"
-        status.stringValue = host == nil ? "正在连接…" : "正在连接，等待主机发送画面…"
+        status.stringValue = nearbyCode != nil ? "正在查找局域网内的 Mac…" : "正在连接…"
         task = Task {
             do {
                 try Task.checkCancellation()
@@ -882,7 +888,18 @@ import VideoToolbox
                     retirement = nil
                     try await stream(host: host, api: api)
                 } else {
-                    let link = try Endpoint(address.stringValue, code: code.stringValue)
+                    let link: Endpoint
+                    if let nearbyCode {
+                        let selected: String?
+                        do { selected = try await owner?.chooseNearby(window) }
+                        catch { throw ViewerError(error.localizedDescription) }
+                        try Task.checkCancellation()
+                        guard let selected else { throw ViewerError("未选择设备。点“连接”可重新查找。") }
+                        link = try Endpoint(selected, code: nearbyCode)
+                        status.stringValue = "正在连接…"
+                    } else {
+                        link = try Endpoint(address.stringValue, code: code.stringValue)
+                    }
                     address.isEnabled = false
                     code.isEnabled = false
                     address.stringValue = link.origin.absoluteString

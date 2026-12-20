@@ -27,7 +27,7 @@ final class HubViewController: NSViewController {
     private let bodyStack = HubTheme.makeStack(orientation: .vertical, alignment: .width, spacing: HubTheme.sectionSpacing)
 
     #if CC_UNIFIED
-    private let remoteAddress = NSTextField()
+    private let remoteAddress = NSSecureTextField()
     private let remoteInputBox = ThemedView()
     private let remoteConnectButton = ModernButton(variant: .primary, compact: true, minWidth: 52, title: "连接")
     private var remoteEditing = false
@@ -333,8 +333,8 @@ final class HubViewController: NSViewController {
     }
 
     private func makeQuickConnect() -> NSView {
-        remoteAddress.placeholderString = "链接或 IP:端口"
-        remoteAddress.setAccessibilityLabel("快速连接：远程电脑链接或 IP 地址")
+        remoteAddress.placeholderString = "口令、链接或 IP"
+        remoteAddress.setAccessibilityLabel("快速连接：六位访问口令、远程电脑链接或 IP 地址")
         remoteAddress.translatesAutoresizingMaskIntoConstraints = false
         remoteAddress.usesSingleLineMode = true
         remoteAddress.isBordered = false

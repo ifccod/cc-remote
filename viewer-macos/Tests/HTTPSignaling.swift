@@ -72,7 +72,7 @@ private final class MockHost {
             switch auth["token"] {
             case "bad-code": return response("{}", status: "401 Unauthorized")
             case "redirect": return response("{}", status: "307 Temporary Redirect", extra: "Location: \(origin)/unexpected\r\n")
-            case "test-code": return response(#"{"ok":true}"#, extra: "Set-Cookie: \(session); HttpOnly; SameSite=Lax; Path=/\r\n")
+            case "test-code", "ABC-234": return response(#"{"ok":true}"#, extra: "Set-Cookie: \(session); HttpOnly; SameSite=Lax; Path=/\r\n")
             default: preconditionFailure("口令字段错误")
             }
         case "GET /api/status":
@@ -109,6 +109,10 @@ private final class MockHost {
             precondition(!Receiver.hasIPv4HostCandidate("a=candidate:1 1 " + candidate))
         }
         for raw in ["ABC-234", "abc234", "ABC 234", "123456"] {
+            precondition(Endpoint.nearbyCode(address: raw, code: "") == raw)
+            precondition(Endpoint.nearbyCode(address: " ", code: raw) == raw)
+            precondition(Endpoint.nearbyCode(address: "macpro:7444", code: raw) == nil)
+            precondition(Endpoint.nearbyCode(address: raw, code: "654321") == nil)
             do {
                 _ = try Endpoint(raw, code: "")
                 fatalError("不能将访问口令作为主机地址")
@@ -127,6 +131,10 @@ private final class MockHost {
         let status = Data(#"{"BackendState":"Running","Peer":{"node":{"DNSName":"studio.example.ts.net.","TailscaleIPs":["198.18.2.1","100.65.1.8"]}}}"#.utf8)
         precondition(Tailnet.address(for: dns, status: status) == "100.65.1.8")
         precondition(Tailnet.address(for: "other.example.ts.net", status: status) == nil)
+        let chosen = try MockHost()
+        let nearby = try Endpoint(chosen.origin, code: Endpoint.nearbyCode(address: "ABC-234", code: "")!)
+        let remote = try await HostAPI(nearby.origin).load(nearby.token)
+        precondition(remote.displays.count == 1 && chosen.calls == ["POST /api/auth", "GET /api/status"])
         let mock = try MockHost()
         let endpoint = try Endpoint(mock.origin + "/t/test-code", code: "")
         let api = HostAPI(endpoint.origin)

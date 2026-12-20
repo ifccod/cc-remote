@@ -15,7 +15,15 @@ struct Endpoint {
     let origin: URL
     let token: String
 
-    static let missingAddress = "访问口令不能定位电脑。请先选择附近设备，或在左侧填写主机地址和端口。"
+    static let missingAddress = "请只输入一个六位访问口令来查找附近设备，或粘贴完整直连链接。"
+
+    static func nearbyCode(address: String, code: String) -> String? {
+        let raw = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        let password = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard raw.isEmpty || password.isEmpty else { return nil }
+        let value = raw.isEmpty ? password : raw
+        return looksLikeCode(value) ? value : nil
+    }
 
     // 只识别单独输入的短口令，带端口、域名或完整链接的输入仍按地址解析。
     static func looksLikeCode(_ raw: String) -> Bool {
