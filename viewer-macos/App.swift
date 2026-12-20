@@ -178,7 +178,8 @@ import VideoToolbox
     private var task: Task<Void, Never>?
     private var resize: Timer?, watchdog: Timer?, counter: Timer?
     private var lastSample: TimeInterval = 0
-    private var link: LinkStats?, hostStats: HostStats?, decodedFps = 0, streamCodec = ""
+    private var link: LinkStats?, hostStats: HostStats?, decodedFps: Int?, streamCodec = ""
+    private var decodedRate: String { decodedFps.map { "\($0) fps" } ?? "未知" }
     private let statsPopover = NSPopover()
     private let linkPoll = StatsPoll(), hostPoll = StatsPoll()
     private var statsValues = [NSTextField](), statsNote = NSTextField(wrappingLabelWithString: "")
@@ -319,6 +320,11 @@ import VideoToolbox
         precondition(abs(wide.midX - viewer.desktop.bounds.midX) < 1 && wide.width >= chrome.width && wide.width < 900 && abs(wide.maxY - viewer.desktop.bounds.maxY + 9) < 1,
             "浮条在大窗口位置或宽度错误")
         viewer.window.setContentSize(viewer.window.contentMinSize)
+        decodedFps = 0
+        precondition(decodedRate == "0 fps")
+        decodedFps = 120
+        stopStream(keepPause: true)
+        precondition(statsRows().first { $0.0 == "本机解码" }?.1 == "未知", "切屏后不应沿用旧连接的帧率")
     }
 
     func setupWindow(owner: Viewer) {
@@ -664,7 +670,7 @@ import VideoToolbox
             ("主机采集", hostStats?.captureFPS.map { "\($0) fps" } ?? unknown),
             ("主机编码", hostStats?.encodedFPS.map { "\($0) fps" } ?? unknown),
             ("编码耗时", hostStats?.encodeMs.map { String(format: "%.1f ms", $0) } ?? unknown),
-            ("本机解码", "\(decodedFps) fps"),
+            ("本机解码", decodedRate),
             ("画面尺寸", desktop.resolution),
             ("视频编码", streamCodec),
         ]
@@ -672,12 +678,12 @@ import VideoToolbox
 
     private func renderStats() {
         let rtt = link?.rttMs.map { " · \($0) ms" } ?? ""
-        stats.stringValue = "\(streamCodec) · \(desktop.resolution) · \(decodedFps) fps\(rtt)"
+        stats.stringValue = "\(streamCodec) · \(desktop.resolution) · \(decodedRate)\(rtt)"
         guard statsPopover.isShown else { return }
         for (label, row) in zip(statsValues, statsRows()) { label.stringValue = row.1 }
         statsNote.stringValue = link?.path == "Tailscale 隧道" && hostStats?.tailscale == nil
             ? "媒体经过 Tailscale，无法判断底层是直连还是 DERP 中继。"
-            : "每秒刷新，重连后清零。不显示真实 IP 和设备域名。"
+            : "每秒刷新，重连后重新采样。不显示真实 IP 和设备域名。"
     }
 
     @objc private func showStats(_ sender: NSButton) {
@@ -774,6 +780,7 @@ import VideoToolbox
         resize?.invalidate()
         watchdog?.invalidate()
         counter?.invalidate()
+        decodedFps = nil
         linkPoll.cancel()
         hostPoll.cancel()
         clipboard?.stop()
@@ -1053,9 +1060,9 @@ import VideoToolbox
         desktop.start()
         lastSample = ProcessInfo.processInfo.systemUptime
         _ = receiver?.takeFrameCount()
-        counter = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self, let peer = self.receiver else { return }
+        counter = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self, weak peer = receiver] _ in
+            Task { @MainActor [weak self, weak peer] in
+                guard let self, let peer, self.receiver === peer else { return }
                 let now = ProcessInfo.processInfo.systemUptime
                 let rate = Double(peer.takeFrameCount()) / max(0.01, now - self.lastSample)
                 self.lastSample = now
