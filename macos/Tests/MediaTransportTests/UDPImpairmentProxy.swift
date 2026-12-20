@@ -76,8 +76,8 @@ final class UDPImpairmentProxy {
     private var armedNextTimestampDropRemaining: Int = 0
     private var armedNextTimestampActive: Bool = false
     private var forwardNextFreeNs: UInt64 = 0
-    private var forwardLastSendNs: UInt64 = 0
-    private var reverseLastSendNs: UInt64 = 0
+    // 每个方向只给队首设定时器。即使截止时间相同，独立的 asyncAfter 也可能乱序执行。
+    private var pending: [ArraySlice<(due: UInt64, packet: Data)>] = [[], []]
     private var sendErrorsForward: Int = 0
     private var metrics = Metrics()
     private var stopped = false
@@ -144,6 +144,7 @@ final class UDPImpairmentProxy {
     private func stopLocked() {
         guard !stopped else { return }
         stopped = true
+        pending = [[], []]
         senderSource?.cancel()
         receiverSource?.cancel()
         senderSource = nil
@@ -322,23 +323,28 @@ final class UDPImpairmentProxy {
         let propDelayMs = max(0.0, profile.oneWayDelayMs + jitterOffsetMs)
         let totalDelayNs = queueDelayNs &+ UInt64(propDelayMs * 1_000_000.0)
 
-        if totalDelayNs == 0 {
+        let lane = isForward ? 0 : 1
+        if totalDelayNs == 0 && pending[lane].isEmpty {
             sendPacket(packet, isForward: isForward)
-        } else {
-            let rawTargetNs = nowNs &+ totalDelayNs
-            let scheduledNs: UInt64
-            if isForward {
-                scheduledNs = max(rawTargetNs, forwardLastSendNs)
-                forwardLastSendNs = scheduledNs
-            } else {
-                scheduledNs = max(rawTargetNs, reverseLastSendNs)
-                reverseLastSendNs = scheduledNs
-            }
-            let deadline = DispatchTime(uptimeNanoseconds: scheduledNs)
-            queue.asyncAfter(deadline: deadline) { [weak self] in
-                self?.sendPacket(packet, isForward: isForward)
-            }
+            return
         }
+        pending[lane].append((nowNs &+ totalDelayNs, packet))
+        if pending[lane].count == 1 { drainPending(isForward: isForward) }
+    }
+
+    private func drainPending(isForward: Bool) {
+        let lane = isForward ? 0 : 1
+        while let head = pending[lane].first {
+            if head.due > DispatchTime.now().uptimeNanoseconds {
+                queue.asyncAfter(deadline: DispatchTime(uptimeNanoseconds: head.due)) { [weak self] in
+                    self?.drainPending(isForward: isForward)
+                }
+                return
+            }
+            pending[lane].removeFirst()
+            sendPacket(head.packet, isForward: isForward)
+        }
+        pending[lane] = []
     }
 
     private func sendPacket(_ packet: Data, isForward: Bool) {
@@ -385,7 +391,7 @@ final class UDPImpairmentProxy {
         return (ts, ssrc)
     }
 
-    private static func makeLoopbackUDPSocket() throws -> (Int32, UInt16) {
+    static func makeLoopbackUDPSocket() throws -> (Int32, UInt16) {
         let fd = Darwin.socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
         guard fd >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
 
@@ -428,7 +434,7 @@ final class UDPImpairmentProxy {
 
     private static let loopbackAddrV4: in_addr_t = inet_addr("127.0.0.1")
 
-    private static func makeLoopbackAddr(port: UInt16) -> sockaddr_in {
+    static func makeLoopbackAddr(port: UInt16) -> sockaddr_in {
         var addr = sockaddr_in()
         addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         addr.sin_family = sa_family_t(AF_INET)
