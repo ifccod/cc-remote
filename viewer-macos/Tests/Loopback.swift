@@ -243,6 +243,8 @@ import CryptoKit
         let env = ProcessInfo.processInfo.environment
         let native = env["CC_NATIVE_H264"] == "1"
         let (benchmark, profile) = try BenchmarkProfile.resolve(env: env)
+        // 保留每 30 帧强制关键帧的旧基线；对照组只强制首帧，仍响应真实的关键帧请求。
+        let periodicKeyframes = !benchmark || env["CC_BENCHMARK_NATURAL_KEYFRAMES"] != "1"
         let targetFrames = profile.targetFrames
         let maxPushFrames = profile.maxPushFrames
         for codec in (native ? ["H264"] : ["H265", "H264"]) {
@@ -366,7 +368,8 @@ import CryptoKit
                         let ts = CMTimeConvertScale(CMClockGetTime(CMClockGetHostTimeClock()), timescale: 1_000_000_000, method: .default).value
                         sampler?.recordPushed(frameID: frame.frameID, pixelBuffer: frame.pixelBuffer)
                         let beforePush = DispatchTime.now().uptimeNanoseconds
-                        senderBox.value.pushVideoFrame(frame.pixelBuffer, timestampNs: ts, forceKeyFrame: n % 30 == 0)
+                        let forceKeyframe = periodicKeyframes ? n % 30 == 0 : pushed == 0
+                        senderBox.value.pushVideoFrame(frame.pixelBuffer, timestampNs: ts, forceKeyFrame: forceKeyframe)
                         let afterPush = DispatchTime.now().uptimeNanoseconds
                         if benchmark {
                             let isSteady = pushed >= coldFrames
@@ -526,7 +529,9 @@ import CryptoKit
                     let totalEncodeSec = statDouble(endDict, "totalEncodeTime") ?? 0
                     let totalAvgEncodeMs = statDouble(endDict, "avgEncodeMs")
                     let endTargetMbps = statDouble(endDict, "targetBitrate").map { $0 / 1_000_000.0 }
-                    let endAvailMbps = statDouble(endDict, "availableOutgoingBitrate").map { $0 / 1_000_000.0 }
+                    let keyframes = statInt(endDict, "keyFramesEncoded") ?? 0
+                    let slabDrops = statInt(endDict, "slabDrops") ?? 0
+                    print("关键帧对照 \(codec) \(profile.name) 强制策略=\(periodicKeyframes ? "每30帧" : "仅首帧") 实际关键帧=\(keyframes) 发送队列丢弃计数=\(slabDrops)")
                     let pliCount = statInt(endDict, "pliCount") ?? 0
                     let nackCount = statInt(endDict, "nackCount") ?? 0
                     let rtxPackets = statInt(endDict, "retransmittedPacketsSent") ?? 0
@@ -555,7 +560,7 @@ import CryptoKit
                             steadySentMbps = Double(max(0, totalBytesSent - startBytes)) * 8.0 / steadySec / 1_000_000.0
                         }
                     }
-                    print("发送编码网络统计 \(codec) \(profile.name) [总量:首推至结束 | 稳态:第\(coldFrames)回调至结束] 编码帧数=\(totalEncoded)(稳态=\(steadyEncodedStr)) 发送帧数=\(totalFramesSent) avgEncodeMs=\(fmt2(totalAvgEncodeMs))(稳态=\(fmt2(steadyAvgEncodeMs))) 实际发送Mbps=\(fmt2(totalSentMbps))(稳态=\(fmt2(steadySentMbps))) 目标码率Mbps=\(fmt2(endTargetMbps))(稳态起=\(fmt2(startTargetMbps)),可用=\(fmt2(endAvailMbps))) PLI=\(pliCount) NACK=\(nackCount) 重传包=\(rtxPackets)")
+                    print("发送编码网络统计 \(codec) \(profile.name) [总量:首推至结束 | 稳态:第\(coldFrames)回调至结束] 编码帧数=\(totalEncoded)(稳态=\(steadyEncodedStr)) 发送帧数=\(totalFramesSent) avgEncodeMs=\(fmt2(totalAvgEncodeMs))(稳态=\(fmt2(steadyAvgEncodeMs))) 实际发送Mbps=\(fmt2(totalSentMbps))(稳态=\(fmt2(steadySentMbps))) 目标码率Mbps=\(fmt2(endTargetMbps))(稳态起=\(fmt2(startTargetMbps))) PLI=\(pliCount) NACK=\(nackCount) 重传包=\(rtxPackets)")
                 }
             }
             guard frames >= targetFrames, collector.valid, cursor == "text" else {
