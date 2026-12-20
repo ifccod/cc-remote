@@ -115,11 +115,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         app.mainMenu = menu
     }
 
+    private var hasActiveSessions: Bool {
+        #if CC_UNIFIED
+        if viewer.isConnected { return true }
+        #endif
+        return host.media.sessionCount > 0
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         Self.installMainMenu(on: NSApp)
         _ = pairingPrompt
         #if CC_UNIFIED
-        updater.hasActiveSessions = { [weak self] in (self?.host.media.sessionCount ?? 0) > 0 || self?.viewer.isConnected == true }
+        updater.hasActiveSessions = { [weak self] in self?.hasActiveSessions == true }
         viewer.lanInterfaceIP = { BonjourInterface.localIP(for: $0, on: BonjourInterface.current()) }
         viewer.chooseNearby = { window in
             try await BonjourDiscovery().chooseAddress { await BonjourDiscovery.confirm($0, in: window) }
@@ -271,19 +278,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    // 屏幕休眠时 WindowServer 可能暂时拒绝创建虚拟屏。仅在启动恢复失败后重试。
+    private var virtualRestoreTask: Task<Void, Never>?
+
     @objc private func screensAwake(_ notification: Notification) {
-        // A wake can leave an existing virtual display online at 1× without
-        // returning an activation error. restoreVirtual compares the actual
-        // pixel dimensions and performs a bounded repair when needed.
         restoreVirtualDisplay()
     }
 
     private func restoreVirtualDisplay() {
-        Task { [weak self] in
+        // 启动和屏幕唤醒通知可能重叠，避免同时申请两次虚拟屏。
+        guard virtualRestoreTask == nil else { return }
+        virtualRestoreTask = Task { [weak self] in
             guard let self else { return }
+            defer { self.virtualRestoreTask = nil }
             do {
-                try await self.host.displays.restoreVirtual()
+                try await self.host.displays.restoreVirtual { !self.hasActiveSessions }
                 self.host.displayError = nil
             } catch { self.host.displayError = error.localizedDescription }
             self.mainWindow?.model.refreshLocal()
@@ -349,6 +357,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             LocalKeyStore.remove(at: LocalKeyStore.defaultURL, matching: server.localKey)
         }
         NSWorkspace.shared.notificationCenter.removeObserver(self, name: NSWorkspace.screensDidWakeNotification, object: nil)
+        virtualRestoreTask?.cancel()
         tailnetRecovery.stop()
         menuDiscoveryGen &+= 1
         pathMonitor?.cancel()

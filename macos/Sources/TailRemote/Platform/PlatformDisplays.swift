@@ -139,7 +139,21 @@ final class PlatformDisplays {
         return normalized
     }
 
-    func restoreVirtual() async throws {
+    func restoreVirtual(canRetry: () -> Bool = { true }) async throws {
+        // 启动或唤醒时 WindowServer 可能还不能创建虚拟屏。仅重试激活失败，手动配置仍立即返回错误。
+        for delay in [Duration.seconds(1), .seconds(3)] {
+            do { return try await restoreVirtualOnce() }
+            catch let error as PlatformError where error == .virtualActivationFailed && activeVirtualDisplayID == nil {
+                try await Task.sleep(for: delay)
+                // 等待期间用户可能已经手动配置或移除虚拟屏。下一次尝试也会重新读取配置。
+                guard activeVirtualDisplayID == nil, settings.virtualDisplay != nil else { return }
+                guard !configuringVirtual, canRetry() else { throw error }
+            }
+        }
+        try await restoreVirtualOnce()
+    }
+
+    private func restoreVirtualOnce() async throws {
         if let saved = try loadSavedVirtualSpec() {
             let normalized = Self.normalizedVirtualLogicalSize(width: saved.width, height: saved.height, hiDPI: saved.hiDPI)
             let spec = normalized.map { VirtualSpec(width: $0.width, height: $0.height, hiDPI: saved.hiDPI, refreshRate: saved.refreshRate) } ?? saved
@@ -207,7 +221,7 @@ final class PlatformDisplays {
         let origin = monitor.map { CGDisplayBounds($0.displayID).origin } ?? CGPoint(x: rightEdge, y: 0)
         guard let display = monitor ?? TVVirtualMonitor(name: "LanRemote Display"),
               display.configure(width: UInt(spec.width), height: UInt(spec.height), hiDPI: spec.hiDPI, refreshRate: UInt(spec.refreshRate)) else {
-            throw PlatformError("macOS could not activate the requested virtual display mode.")
+            throw PlatformError.virtualActivationFailed
         }
         return (display, bounds, savedModes, origin)
     }
@@ -505,7 +519,8 @@ private extension NSScreen {
     }
 }
 
-struct PlatformError: LocalizedError {
+struct PlatformError: LocalizedError, Equatable {
+    static let virtualActivationFailed = PlatformError("macOS could not activate the requested virtual display mode.")
     var errorDescription: String?
     var status: Int
     init(_ message: String, status: Int = 500) { errorDescription = message; self.status = status }

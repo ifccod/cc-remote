@@ -163,6 +163,79 @@ final class PlatformDisplaysTests: SettingsIsolatedTestCase {
     }
 
     @MainActor
+    func testVirtualActivationRetriesOnlyDuringRestore() async throws {
+        let (displays, fake, settingsURL, dir) = try makeTempDisplays()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try await displays.setVirtual(width: 1440, height: 900, hiDPI: true)
+        let saved = try Data(contentsOf: settingsURL)
+        fake.active = false
+        let apply = try XCTUnwrap(displays.applyVirtualHook)
+        var calls = 0
+        displays.applyVirtualHook = { width, height, retina in
+            calls += 1
+            guard calls == 2 else { throw PlatformError.virtualActivationFailed }
+            try await apply(width, height, retina)
+        }
+        try await displays.restoreVirtual()
+        XCTAssertEqual(calls, 2)
+        XCTAssertNil(displays.virtualModeError)
+        XCTAssertEqual(fake.currentMode?.pixelWidth, 2880)
+        fake.active = false
+        do {
+            try await displays.setVirtual(width: 1024, height: 768, hiDPI: false)
+            XCTFail("手动配置失败应立即报错")
+        } catch let error as PlatformError { XCTAssertEqual(error, .virtualActivationFailed) }
+        XCTAssertEqual(calls, 3)
+        XCTAssertEqual(try Data(contentsOf: settingsURL), saved)
+    }
+
+    @MainActor
+    func testRemovingVirtualDuringRetryDoesNotRecreateIt() async throws {
+        let (displays, fake, _, dir) = try makeTempDisplays()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try await displays.setVirtual(width: 1440, height: 900, hiDPI: true)
+        fake.active = false
+        var calls = 0
+        var removal: Task<Void, Error>?
+        displays.applyVirtualHook = { [weak displays] _, _, _ in
+            calls += 1
+            removal = Task { @MainActor in try displays?.removeVirtual() }
+            throw PlatformError.virtualActivationFailed
+        }
+        try await displays.restoreVirtual()
+        try await removal?.value
+        XCTAssertEqual(calls, 1)
+        XCTAssertNil(displays.resolve("virtual"))
+        XCTAssertNil(displays.virtualModeError)
+    }
+
+    @MainActor
+    func testPersistentVirtualActivationFailureStopsAfterThreeAttempts() async throws {
+        let (displays, fake, settingsURL, dir) = try makeTempDisplays()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try await displays.setVirtual(width: 1440, height: 900, hiDPI: true)
+        let saved = try Data(contentsOf: settingsURL)
+        fake.active = false
+        var calls = 0
+        displays.applyVirtualHook = { _, _, _ in
+            calls += 1
+            throw PlatformError.virtualActivationFailed
+        }
+        do {
+            try await displays.restoreVirtual()
+            XCTFail("重试耗尽后应保留激活错误")
+        } catch let error as PlatformError { XCTAssertEqual(error, .virtualActivationFailed) }
+        XCTAssertEqual(calls, 3)
+        do {
+            try await displays.restoreVirtual(canRetry: { false })
+            XCTFail("已有会话时不应继续重试或吞掉首次错误")
+        } catch let error as PlatformError { XCTAssertEqual(error, .virtualActivationFailed) }
+        XCTAssertEqual(calls, 4)
+        XCTAssertNotNil(displays.virtualModeError)
+        XCTAssertEqual(try Data(contentsOf: settingsURL), saved)
+    }
+
+    @MainActor
     func testRestoreVirtualRepairsActiveOneTimesVirtualDisplay() async throws {
         let (displays, fake, _, dir) = try makeTempDisplays()
         defer { try? FileManager.default.removeItem(at: dir) }
