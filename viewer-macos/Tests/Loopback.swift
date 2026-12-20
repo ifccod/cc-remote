@@ -197,33 +197,85 @@ import CryptoKit
                 frames += 1
             }
             try await receiver.apply(answer.sdp)
+            let coldFrames = 30
             let control = ProducerControl()
             let senderBox = UncheckedBox(sender)
             let producerQueue = DispatchQueue(label: "cc.loopback.producer", qos: .userInitiated)
             let intervalNs = UInt64(1_000_000_000 / max(1, profile.fps))
             producerQueue.async {
                 let generator = SyntheticVideoGenerator(width: captureWidth, height: captureHeight)
+                var pushTimestamps = [UInt64]()
+                var genDurationsNs = [UInt64]()
+                var pushDurationsNs = [UInt64]()
+                if benchmark {
+                    pushTimestamps.reserveCapacity(maxPushFrames)
+                    genDurationsNs.reserveCapacity(maxPushFrames)
+                    pushDurationsNs.reserveCapacity(maxPushFrames)
+                }
+                var pushed = 0
+                var slowWorkTotal = 0, slowWorkSteady = 0
+                var slowPushTotal = 0, slowPushSteady = 0
+                var timerLateTotal = 0, timerLateSteady = 0
                 var nextFrame = DispatchTime.now().uptimeNanoseconds
+                var scheduledAt = nextFrame
                 for n in 0..<maxPushFrames {
                     if control.isStopped { break }
+                    let iterStart = DispatchTime.now().uptimeNanoseconds
+                    if benchmark, pushed > 0, iterStart > scheduledAt + intervalNs / 4 {
+                        timerLateTotal += 1
+                        if pushed >= coldFrames { timerLateSteady += 1 }
+                    }
                     if let frame = generator.nextTaggedFrame(highEntropy: benchmark) {
+                        let afterGen = DispatchTime.now().uptimeNanoseconds
                         let ts = CMTimeConvertScale(CMClockGetTime(CMClockGetHostTimeClock()), timescale: 1_000_000_000, method: .default).value
                         sampler?.recordPushed(frameID: frame.frameID, pixelBuffer: frame.pixelBuffer)
-                        control.incrementPushed()
+                        let beforePush = DispatchTime.now().uptimeNanoseconds
                         senderBox.value.pushVideoFrame(frame.pixelBuffer, timestampNs: ts, forceKeyFrame: n % 30 == 0)
+                        let afterPush = DispatchTime.now().uptimeNanoseconds
+                        if benchmark {
+                            let isSteady = pushed >= coldFrames
+                            let genNs = afterGen >= iterStart ? afterGen - iterStart : 0
+                            let pushNs = afterPush >= beforePush ? afterPush - beforePush : 0
+                            let workNs = afterPush >= iterStart ? afterPush - iterStart : 0
+                            pushTimestamps.append(beforePush)
+                            genDurationsNs.append(genNs)
+                            pushDurationsNs.append(pushNs)
+                            if workNs > intervalNs {
+                                slowWorkTotal += 1
+                                if isSteady { slowWorkSteady += 1 }
+                            }
+                            if pushNs > intervalNs {
+                                slowPushTotal += 1
+                                if isSteady { slowPushSteady += 1 }
+                            }
+                        }
+                        pushed += 1
                     }
                     // 固定目标帧率输入；在独立后台队列造帧与抽样，避免占用主线程。
                     if benchmark {
                         let now = DispatchTime.now().uptimeNanoseconds
                         nextFrame = max(now, nextFrame + intervalNs)
+                        scheduledAt = nextFrame
                         if nextFrame > now, control.waitNextFrame(nanoseconds: nextFrame - now) { break }
                     } else if control.waitNextFrame(nanoseconds: intervalNs) { break }
                 }
-                control.markDone()
+                control.markDone(ProducerMetrics(
+                    pushed: pushed,
+                    pushTimestamps: pushTimestamps,
+                    genDurationsNs: genDurationsNs,
+                    pushDurationsNs: pushDurationsNs,
+                    slowWorkTotal: slowWorkTotal,
+                    slowWorkSteady: slowWorkSteady,
+                    slowPushTotal: slowPushTotal,
+                    slowPushSteady: slowPushSteady,
+                    timerLateTotal: timerLateTotal,
+                    timerLateSteady: timerLateSteady
+                ))
             }
             let loopStart = DispatchTime.now().uptimeNanoseconds
             let maxWaitNs: UInt64 = benchmark ? max(15_000_000_000, UInt64(maxPushFrames) * intervalNs + 5_000_000_000) : 12_000_000_000
             var drainDeadline: UInt64?
+            var steadyStartStats: (atNs: UInt64, stats: [String: Any])?
             while true {
                 if receiver.ready && !sent {
                     input.key(55, down: true, mods: 8)
@@ -237,6 +289,10 @@ import CryptoKit
                     _ = sender.sendDataChannelText(#"{"type":"cursor-shape","cursor":"text"}"#)
                     sent = true
                 }
+                if benchmark, steadyStartStats == nil, frames >= coldFrames {
+                    let snap = await sender.stats(includeExtended: true)
+                    steadyStartStats = (DispatchTime.now().uptimeNanoseconds, snap)
+                }
                 if frames >= targetFrames && collector.valid && cursor == "text" { break }
                 let now = DispatchTime.now().uptimeNanoseconds
                 if now - loopStart >= maxWaitNs { break }
@@ -247,8 +303,13 @@ import CryptoKit
                 try await Task.sleep(nanoseconds: 5_000_000)
             }
             control.requestStop()
-            await control.waitUntilDone()
-            let pushed = control.pushed
+            let producerMetrics = await control.waitUntilDone()
+            let pushed = producerMetrics.pushed
+            var senderEndStats: (atNs: UInt64, stats: [String: Any])?
+            if benchmark {
+                let snap = await sender.stats(includeExtended: true)
+                senderEndStats = (DispatchTime.now().uptimeNanoseconds, snap)
+            }
             #if DECODER_PROBE
             let decoded = ReceiverVideoDecoderFactory.nativeH264Frames
             print("自研 H.264 路径解码 \(decoded) 帧")
@@ -266,7 +327,6 @@ import CryptoKit
             print("\(codec) 档位=\(profile.name) 请求=\(profile.width)×\(profile.height) 协商=\(expectedRes) 实测=\(actualRes)，收到 \(frames) 帧，输入及释放校验 \(collector.valid)")
             if benchmark, let first = arrivals.first, let sampleStats {
                 let totalDecoded = receiver.takeFrameCount()
-                let coldFrames = 30
                 let decodeStamps = trace?.decodeTimestamps ?? []
                 let enqueueStamps = trace?.enqueueTimestamps ?? []
                 let busyDrops = trace?.rendererBusyDrops ?? 0
@@ -286,12 +346,25 @@ import CryptoKit
                     let sorted = zip(stamps, stamps.dropFirst()).map { $1 >= $0 ? Double($1 - $0) / 1e6 : 0 }.sorted()
                     return percentile(sorted, 0.95)
                 }
+                func durP95Ms(_ durationsNs: ArraySlice<UInt64>) -> Double? {
+                    guard !durationsNs.isEmpty else { return nil }
+                    return percentile(durationsNs.map { Double($0) / 1e6 }.sorted(), 0.95)
+                }
                 func steadyFps(_ stamps: ArraySlice<UInt64>) -> Double? {
                     guard stamps.count >= 2, let head = stamps.first, let tail = stamps.last, tail > head else { return nil }
                     return Double(stamps.count - 1) / (Double(tail - head) / 1e9)
                 }
                 func fmt1(_ value: Double?) -> String {
                     value.map { String(format: "%.1f", $0) } ?? "无"
+                }
+                func fmt2(_ value: Double?) -> String {
+                    value.map { String(format: "%.2f", $0) } ?? "无"
+                }
+                func statInt(_ dict: [String: Any], _ key: String) -> Int? {
+                    (dict[key] as? NSNumber)?.intValue
+                }
+                func statDouble(_ dict: [String: Any], _ key: String) -> Double? {
+                    (dict[key] as? NSNumber)?.doubleValue
                 }
                 print("送入编码 \(pushed) 帧，解码入口 \(decodeStamps.count) 帧，后台入队 \(enqueueStamps.count) 帧，渲染忙丢弃 \(busyDrops) 帧，采样失败 \(sampleFails) 帧，主线程合并 \(coalesced) 帧，主线程回调 \(arrivals.count) 帧，采样背压跳过 \(sampleStats.skipped) 帧（离屏视图无物理显示扫描，以上入队/回调均不代表物理上屏）")
                 precondition(sampleStats.latencies.count >= targetFrames / 2, "有效帧编号样本不足")
@@ -305,6 +378,49 @@ import CryptoKit
                 let psnrStr = String(format: "%.2f", psnr)
                 print("回环测量 \(codec) \(profile.name) 实际=\(actualRes) offer=\(offerMs) 首帧=\(firstMs) 稳定期fps(前\(coldFrames)后) 解码/入队/回调=\(fmt1(steadyFps(decodeStamps.dropFirst(coldFrames))))/\(fmt1(steadyFps(enqueueStamps.dropFirst(coldFrames))))/\(fmt1(steadyFps(arrivals.dropFirst(coldFrames)))) 主线程回调时延 p50/p95/p99 全量=\(fmt1(percentile(allLat, 0.50)))/\(fmt1(percentile(allLat, 0.95)))/\(fmt1(percentile(allLat, 0.99))) 前\(coldFrames)=\(fmt1(percentile(coldLat, 0.50)))/\(fmt1(percentile(coldLat, 0.95)))/\(fmt1(percentile(coldLat, 0.99))) 稳态=\(fmt1(percentile(steadyLat, 0.50)))/\(fmt1(percentile(steadyLat, 0.95)))/\(fmt1(percentile(steadyLat, 0.99))) ms Y-PSNR=\(psnrStr) dB(PSNR帧=\(sampleStats.psnrFrames)) 样本=\(sampleStats.latencies.count)")
                 print("分阶段间隔 p95(全量/前\(coldFrames)/稳态) \(codec) \(profile.name) 解码入口=\(fmt1(gapP95(decodeStamps[...])))/\(fmt1(gapP95(decodeStamps.prefix(coldFrames))))/\(fmt1(gapP95(decodeStamps.dropFirst(coldFrames)))) ms 后台入队=\(fmt1(gapP95(enqueueStamps[...])))/\(fmt1(gapP95(enqueueStamps.prefix(coldFrames))))/\(fmt1(gapP95(enqueueStamps.dropFirst(coldFrames)))) ms 主线程回调=\(fmt1(gapP95(arrivals[...])))/\(fmt1(gapP95(arrivals.prefix(coldFrames))))/\(fmt1(gapP95(arrivals.dropFirst(coldFrames)))) ms")
+                let pushStamps = producerMetrics.pushTimestamps
+                let genDurs = producerMetrics.genDurationsNs
+                let pushDurs = producerMetrics.pushDurationsNs
+                print("发送生产诊断(全量/前\(coldFrames)后稳态) \(codec) \(profile.name) 实际送帧fps=\(fmt1(steadyFps(pushStamps[...])))/\(fmt1(steadyFps(pushStamps.dropFirst(coldFrames)))) 造帧p95=\(fmt2(durP95Ms(genDurs[...])))/\(fmt2(durP95Ms(genDurs.dropFirst(coldFrames)))) ms pushVideoFrame p95=\(fmt2(durP95Ms(pushDurs[...])))/\(fmt2(durP95Ms(pushDurs.dropFirst(coldFrames)))) ms 过慢帧(帧处理>周期/push>周期/起跑晚>1/4周期)=\(producerMetrics.slowWorkTotal)/\(producerMetrics.slowPushTotal)/\(producerMetrics.timerLateTotal) 稳态=\(producerMetrics.slowWorkSteady)/\(producerMetrics.slowPushSteady)/\(producerMetrics.timerLateSteady)")
+                if let endSnap = senderEndStats {
+                    let endDict = endSnap.stats
+                    let totalEncoded = statInt(endDict, "framesEncoded") ?? 0
+                    let totalFramesSent = statInt(endDict, "framesSent") ?? 0
+                    let totalBytesSent = statInt(endDict, "bytesSent") ?? 0
+                    let totalEncodeSec = statDouble(endDict, "totalEncodeTime") ?? 0
+                    let totalAvgEncodeMs = statDouble(endDict, "avgEncodeMs")
+                    let endTargetMbps = statDouble(endDict, "targetBitrate").map { $0 / 1_000_000.0 }
+                    let endAvailMbps = statDouble(endDict, "availableOutgoingBitrate").map { $0 / 1_000_000.0 }
+                    let pliCount = statInt(endDict, "pliCount") ?? 0
+                    let nackCount = statInt(endDict, "nackCount") ?? 0
+                    let rtxPackets = statInt(endDict, "retransmittedPacketsSent") ?? 0
+                    let totalSentMbps: Double? = pushStamps.first.flatMap { firstPush in
+                        guard endSnap.atNs > firstPush else { return nil }
+                        let sec = Double(endSnap.atNs - firstPush) / 1e9
+                        return sec > 0.01 ? Double(totalBytesSent) * 8.0 / sec / 1_000_000.0 : nil
+                    }
+                    var steadyEncodedStr = "无"
+                    var steadyAvgEncodeMs: Double?
+                    var steadySentMbps: Double?
+                    var startTargetMbps: Double?
+                    if let startSnap = steadyStartStats, endSnap.atNs > startSnap.atNs {
+                        let startDict = startSnap.stats
+                        let startEncoded = statInt(startDict, "framesEncoded") ?? 0
+                        let startBytes = statInt(startDict, "bytesSent") ?? 0
+                        let startEncodeSec = statDouble(startDict, "totalEncodeTime") ?? 0
+                        startTargetMbps = statDouble(startDict, "targetBitrate").map { $0 / 1_000_000.0 }
+                        let deltaEncoded = max(0, totalEncoded - startEncoded)
+                        steadyEncodedStr = "\(deltaEncoded)"
+                        if deltaEncoded > 0 {
+                            steadyAvgEncodeMs = max(0, totalEncodeSec - startEncodeSec) * 1000.0 / Double(deltaEncoded)
+                        }
+                        let steadySec = Double(endSnap.atNs - startSnap.atNs) / 1e9
+                        if steadySec > 0.01 {
+                            steadySentMbps = Double(max(0, totalBytesSent - startBytes)) * 8.0 / steadySec / 1_000_000.0
+                        }
+                    }
+                    print("发送编码网络统计 \(codec) \(profile.name) [总量:首推至结束 | 稳态:第\(coldFrames)回调至结束] 编码帧数=\(totalEncoded)(稳态=\(steadyEncodedStr)) 发送帧数=\(totalFramesSent) avgEncodeMs=\(fmt2(totalAvgEncodeMs))(稳态=\(fmt2(steadyAvgEncodeMs))) 实际发送Mbps=\(fmt2(totalSentMbps))(稳态=\(fmt2(steadySentMbps))) 目标码率Mbps=\(fmt2(endTargetMbps))(稳态起=\(fmt2(startTargetMbps)),可用=\(fmt2(endAvailMbps))) PLI=\(pliCount) NACK=\(nackCount) 重传包=\(rtxPackets)")
+                }
             }
             guard frames >= targetFrames, collector.valid, cursor == "text" else { throw ViewerError("回环检查未通过，光标 \(cursor)") }
         }
@@ -361,18 +477,35 @@ private struct BenchmarkProfile {
     }
 }
 
+private struct ProducerMetrics: Sendable {
+    let pushed: Int
+    let pushTimestamps: [UInt64]
+    let genDurationsNs: [UInt64]
+    let pushDurationsNs: [UInt64]
+    let slowWorkTotal: Int
+    let slowWorkSteady: Int
+    let slowPushTotal: Int
+    let slowPushSteady: Int
+    let timerLateTotal: Int
+    let timerLateSteady: Int
+
+    static let empty = ProducerMetrics(
+        pushed: 0, pushTimestamps: [], genDurationsNs: [], pushDurationsNs: [],
+        slowWorkTotal: 0, slowWorkSteady: 0, slowPushTotal: 0, slowPushSteady: 0,
+        timerLateTotal: 0, timerLateSteady: 0
+    )
+}
+
 private final class ProducerControl: @unchecked Sendable {
     private let lock = NSLock()
     private var stopped = false
     private var done = false
-    private var pushedFrames = 0
-    private var onDone: (() -> Void)?
+    private var metrics = ProducerMetrics.empty
+    private var onDone: ((ProducerMetrics) -> Void)?
     private let stopSem = DispatchSemaphore(value: 0)
 
     var isStopped: Bool { lock.withLock { stopped } }
     var isDone: Bool { lock.withLock { done } }
-    var pushed: Int { lock.withLock { pushedFrames } }
-    func incrementPushed() { lock.withLock { pushedFrames += 1 } }
 
     func requestStop() {
         let shouldSignal = lock.withLock { () -> Bool in
@@ -387,24 +520,25 @@ private final class ProducerControl: @unchecked Sendable {
         stopSem.wait(timeout: .now() + .nanoseconds(Int(min(nanoseconds, UInt64(Int.max))))) == .success
     }
 
-    func markDone() {
-        let callback = lock.withLock { () -> (() -> Void)? in
+    func markDone(_ result: ProducerMetrics) {
+        let callback = lock.withLock { () -> ((ProducerMetrics) -> Void)? in
             done = true
+            metrics = result
             let cb = onDone
             onDone = nil
             return cb
         }
-        callback?()
+        callback?(result)
     }
 
-    func waitUntilDone() async {
+    func waitUntilDone() async -> ProducerMetrics {
         await withCheckedContinuation { cont in
-            let alreadyDone = lock.withLock { () -> Bool in
-                if done { return true }
-                onDone = { cont.resume() }
-                return false
+            let existing = lock.withLock { () -> ProducerMetrics? in
+                if done { return metrics }
+                onDone = { cont.resume(returning: $0) }
+                return nil
             }
-            if alreadyDone { cont.resume() }
+            if let existing { cont.resume(returning: existing) }
         }
     }
 }
