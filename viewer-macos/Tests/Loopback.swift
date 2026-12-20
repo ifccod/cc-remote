@@ -260,6 +260,15 @@ import CryptoKit
             var frames = 0, sent = false, cursor = ""
             var actualSize = (width: 0, height: 0)
             let collector = Messages()
+            // 和正式会话一样串行接收输入；逐条转给独立的 MainActor 任务会打乱按键顺序。
+            let inputQueue = SessionInputQueue()
+            sender.onInputDataChannelMessage = { data, release in
+                inputQueue.enqueue(release: release) { collector.add(data) }
+            }
+            defer {
+                sender.onInputDataChannelMessage = nil
+                inputQueue.close {}
+            }
             sender.onDataChannelMessage = { data in collector.add(data) }
             receiver.onFailure = { print($0) }
             receiver.onCursor = { cursor = $0 }

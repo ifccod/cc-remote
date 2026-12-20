@@ -19,6 +19,8 @@ if [[ $mode == --test-native ]]; then
         -Xcc -Itailrtc/include -Xcc -Itailrtc/src macos/Sources/TailRemote/Media/NativeVideoDecoder.swift viewer-macos/Tests/NativeVideo.swift \
         "$work/rtp_rtcp.o" "$work/video_depacketizer.o" -o "$work/native-video"
     "$work/native-video"
+    swiftc macos/Tests/MediaTransportTests/UDPImpairmentProxy.swift tests/macos/UDPProxyOrder.swift -o "$work/udp-order"
+    "$work/udp-order"
     exit 0
 fi
 mkdir "$work/download" "$work/sdk"
