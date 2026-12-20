@@ -194,6 +194,13 @@ import CryptoKit
             } catch let error as ViewerError { precondition(error.message.contains("IPv4")) }
             let options = MediaTransportOfferOptions(sdp: offer, fps: profile.fps, codec: codec, preferredCodec: codec, hostIPs: ["127.0.0.1"], direct: true)
             if !benchmark && codec == "H265" {
+                let capture = MediaCapture(transport: sender)
+                precondition(capture.metrics().captureFPS == 0)
+                capture.recordCapturedFrame(timestampNs: 0)
+                capture.recordCapturedFrame(timestampNs: 50_000_000)
+                precondition(capture.metrics().captureFPS == 0)
+                capture.recordCapturedFrame(timestampNs: 100_000_000)
+                precondition(capture.metrics().captureFPS == 20, "零时间戳的首帧也应计入采集帧率")
                 // 独立协商，不让限速测试影响后面的送帧和画质测量。
                 for fixed in [nil, 6_000_000] as [Int?] {
                     let probe = try backend.makeSession()
@@ -202,6 +209,15 @@ import CryptoKit
                     config.direct = false
                     config.fixedBenchmarkBitrateBps = fixed
                     _ = try await probe.negotiateOffer(config, onNegotiated: nil)
+                    probe.statsLock.withLock { stats in
+                        stats.framesEncoded = 3
+                        stats.firstFrameUptimeNs = 1_000_000_000
+                        stats.lastFrameUptimeNs = 1_100_000_000
+                        stats.totalEncodeNs = 9_000_000
+                    }
+                    let stats = await probe.stats(includeExtended: true)
+                    precondition(stats["framesPerSecond"] as? Double == capture.metrics().captureFPS)
+                    precondition(stats["avgEncodeMs"] as? Double == 3)
                     precondition(probe.updateStream(maxBitrateMbps: 3, updateBitrate: true, fps: nil))
                     precondition(probe.stateLock.withLock { $0.targetBitrateBps } == (fixed ?? 3_000_000))
                     precondition(probe.updateStream(maxBitrateMbps: nil, updateBitrate: true, fps: nil))

@@ -676,7 +676,8 @@ final class TailRTCSession {
             let elapsedSec = st.lastFrameUptimeNs > st.firstFrameUptimeNs
                 ? Double(st.lastFrameUptimeNs - st.firstFrameUptimeNs) / 1_000_000_000.0
                 : 0.0
-            let avgFps = elapsedSec > 0.05 ? Double(st.framesEncoded) / elapsedSec : 0.0
+            // 首帧至末帧只有 N−1 个帧间隔，与主机采集帧率口径一致。
+            let avgFps = elapsedSec > 0.05 && st.framesEncoded > 1 ? Double(st.framesEncoded - 1) / elapsedSec : 0.0
             let totalEncodeSec = Double(st.totalEncodeNs) / 1_000_000_000.0
             let avgEncodeMs = st.framesEncoded > 0
                 ? (Double(st.totalEncodeNs) / 1_000_000.0) / Double(st.framesEncoded)

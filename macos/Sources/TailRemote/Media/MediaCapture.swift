@@ -1,4 +1,5 @@
 import CoreMedia
+import os
 import ScreenCaptureKit
 import VideoToolbox
 
@@ -92,9 +93,8 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     private var dropRetryTimer: DispatchSourceTimer?
     private var inPostStopPhase = false
     private var activeStreamID: ObjectIdentifier?
-    private var capturedFrames = 0
-    private var firstCapturedTimestampNs: Int64 = 0
-    private var lastCapturedTimestampNs: Int64 = 0
+    // 主线程查询会话列表或性能面板时，不必排在同步编码任务之后。
+    private let captureStats = OSAllocatedUnfairLock(initialState: (count: 0, first: Int64(0), last: Int64(0)))
 
     deinit {
         settleTimer?.cancel()
@@ -266,9 +266,7 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         queue.sync {
             self.queueFps = max(1, fps)
             self.recentMotionIntervalMs = 0
-            self.capturedFrames = 0
-            self.firstCapturedTimestampNs = 0
-            self.lastCapturedTimestampNs = 0
+            self.captureStats.withLock { $0 = (0, 0, 0) }
         }
         self.limits = limits
         self.maxSize = maxSize
@@ -635,19 +633,19 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         #endif
     }
 
-    private func recordCapturedFrame(timestampNs: Int64) {
-        capturedFrames += 1
-        if firstCapturedTimestampNs == 0 { firstCapturedTimestampNs = timestampNs }
-        lastCapturedTimestampNs = timestampNs
+    func recordCapturedFrame(timestampNs: Int64) {
+        captureStats.withLock { stats in
+            if stats.count == 0 { stats.first = timestampNs }
+            stats.count += 1
+            stats.last = timestampNs
+        }
     }
 
     @MainActor
     func metrics() -> (requestedFPS: Int, captureFPS: Double, width: Int, height: Int) {
-        let snapshot = queue.sync {
-            (capturedFrames, firstCapturedTimestampNs, lastCapturedTimestampNs)
-        }
-        let elapsed = snapshot.2 > snapshot.1 ? Double(snapshot.2 - snapshot.1) / 1_000_000_000.0 : 0
-        let actual = elapsed > 0.05 ? Double(snapshot.0 - 1) / elapsed : 0
+        let snapshot = captureStats.withLock { $0 }
+        let elapsed = snapshot.last > snapshot.first ? Double(snapshot.last - snapshot.first) / 1_000_000_000.0 : 0
+        let actual = elapsed > 0.05 ? Double(snapshot.count - 1) / elapsed : 0
         return (fps, actual, nativePixelSize.width, nativePixelSize.height)
     }
 
