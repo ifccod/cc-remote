@@ -582,6 +582,7 @@ import CryptoKit
             }
             if !benchmark { collector.checkChannelOrdering() }
         }
+        if !benchmark && !native { try await checkDualSessions(backend) }
     }
 }
 

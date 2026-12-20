@@ -78,7 +78,7 @@ if [[ $mode == --test ]]; then
     # 测延迟时按发布模式优化控制端，避免调试版逐字节扫描开销影响 WebRTC 的渲染时序。
     if [[ ${CC_BENCHMARK:-0} == 1 ]]; then common+=(-Osize); fi
     swiftc "${common[@]}" -D LOOPBACK_TEST -D DECODER_PROBE -Xlinker -rpath -Xlinker "$sdk" -I "$b" -I "$b/CTailRTC.build" \
-        -I "$b/VirtualDisplay.build" -I "$b/Modules" viewer-macos/App.swift viewer-macos/Tests/Loopback.swift \
+        -I "$b/VirtualDisplay.build" -I "$b/Modules" viewer-macos/App.swift viewer-macos/Tests/{Loopback,DualSessions}.swift \
         macos/Tests/MediaTransportTests/SyntheticMediaGenerator.swift @"$b/TailRemote.product/Objects.LinkFileList" \
         tailrtc/.deps/mbedtls-min/lib/lib{mbedtls_srv,mbedx509,mbedcrypto}.a -o "$work/loopback"
     CC_NATIVE_H264=0 "$work/loopback"
