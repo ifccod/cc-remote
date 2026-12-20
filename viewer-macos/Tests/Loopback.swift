@@ -462,7 +462,10 @@ import CryptoKit
                     print("发送编码网络统计 \(codec) \(profile.name) [总量:首推至结束 | 稳态:第\(coldFrames)回调至结束] 编码帧数=\(totalEncoded)(稳态=\(steadyEncodedStr)) 发送帧数=\(totalFramesSent) avgEncodeMs=\(fmt2(totalAvgEncodeMs))(稳态=\(fmt2(steadyAvgEncodeMs))) 实际发送Mbps=\(fmt2(totalSentMbps))(稳态=\(fmt2(steadySentMbps))) 目标码率Mbps=\(fmt2(endTargetMbps))(稳态起=\(fmt2(startTargetMbps)),可用=\(fmt2(endAvailMbps))) PLI=\(pliCount) NACK=\(nackCount) 重传包=\(rtxPackets)")
                 }
             }
-            guard frames >= targetFrames, collector.valid, cursor == "text" else { throw ViewerError("回环检查未通过，光标 \(cursor)") }
+            guard frames >= targetFrames, collector.valid, cursor == "text" else {
+                throw ViewerError("回环检查未通过：\(codec) 收帧 \(frames)/\(targetFrames)，输入 \(collector.valid)，光标 \(cursor == "text")")
+            }
+            if !benchmark { collector.checkChannelOrdering() }
         }
     }
 }
@@ -696,6 +699,30 @@ private final class Messages: @unchecked Sendable {
             if let event = BinaryInputFrame.decode(data) { events.append(event) }
         }
     }
+    func checkChannelOrdering() {
+        var sample = lock.withLock { events }
+        guard let index = sample.firstIndex(where: { if case .wheelExtended = $0 { return true }; return false }) else {
+            preconditionFailure("缺少滚轮事件")
+        }
+        let wheel = sample.remove(at: index)
+        let replay = Messages()
+        replay.ack = true
+        for i in 0...sample.count {
+            replay.events = sample
+            replay.events.insert(wheel, at: i)
+            precondition(replay.valid, "滚轮到达顺序不应影响桌面快捷键校验")
+        }
+        replay.events = sample
+        precondition(!replay.valid)
+        replay.events = sample + [wheel, wheel]
+        precondition(!replay.valid)
+        replay.events = sample + [wheel]
+        replay.events.swapAt(sample.count - 2, sample.count - 1)
+        precondition(!replay.valid)
+        replay.events = sample.dropLast() + [wheel]
+        precondition(!replay.valid)
+    }
+
     var valid: Bool {
         lock.withLock {
             let actions: [BinaryInputFrame] = [
@@ -706,7 +733,10 @@ private final class Messages: @unchecked Sendable {
                 .key(down: true, modifiers: 0, isRepeat: false, code: "F11"),
                 .key(down: false, modifiers: 0, isRepeat: false, code: "F11")
             ]
-            return ack && events.count == 7 + actions.count && events.suffix(actions.count).elementsEqual(actions) &&
+            // 滚轮走无序通道，不能要求它先于可靠通道上的桌面快捷键抵达。
+            let ordered = events.filter { if case .wheelExtended = $0 { return false }; return true }
+            return ack && events.count == 7 + actions.count && ordered.count == 6 + actions.count &&
+            ordered.suffix(actions.count).elementsEqual(actions) &&
             events.contains(.key(down: true, modifiers: 8, isRepeat: false, code: "KeyC")) &&
             events.contains(.key(down: false, modifiers: 0, isRepeat: false, code: "KeyC")) &&
             events.contains(.key(down: false, modifiers: 0, isRepeat: false, code: "MetaLeft")) &&
