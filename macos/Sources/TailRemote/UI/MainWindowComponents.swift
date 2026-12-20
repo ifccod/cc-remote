@@ -22,10 +22,57 @@ enum HubTheme {
     #endif
 
     static let successGreen = NSColor(srgbRed: 0.11, green: 0.66, blue: 0.33, alpha: 1.0)
-    static let lightWindowBg = NSColor(srgbRed: 250.0 / 255.0, green: 250.0 / 255.0, blue: 252.0 / 255.0, alpha: 1.0)
+
+    // 墨与纸：暖白纸面、墨青主色、低饱和灰青点缀。深色下反转为墨底、灰青字。
+    static let lightWindowBg = NSColor(srgbRed: 0.975, green: 0.972, blue: 0.956, alpha: 1)
+    static let ink = NSColor(srgbRed: 0.095, green: 0.19, blue: 0.20, alpha: 1)
+    static let jade = NSColor(srgbRed: 0.69, green: 0.86, blue: 0.81, alpha: 1)
+    static let accent = NSColor(name: nil) { isDark($0) ? jade : ink }
+    /// 主按钮上的文字：浅色下是纸色，深色下（灰青底）是墨色。
+    static let onAccent = NSColor(name: nil) { isDark($0) ? ink : lightWindowBg }
+    /// 主窗口纸面与略深一档的侧栏纸面。
+    static let paper = NSColor(name: nil) {
+        isDark($0) ? NSColor(srgbRed: 0.118, green: 0.127, blue: 0.127, alpha: 1) : lightWindowBg
+    }
+    static let sidebarPaper = NSColor(name: nil) {
+        isDark($0) ? NSColor(srgbRed: 0.090, green: 0.098, blue: 0.098, alpha: 1)
+            : NSColor(srgbRed: 0.944, green: 0.940, blue: 0.918, alpha: 1)
+    }
+    /// 选中卡片、次按钮所用的“纸片”：浅色为白纸，深色为略亮的墨面。
+    static let sheet = NSColor(name: nil) {
+        isDark($0) ? NSColor.white.withAlphaComponent(0.075) : NSColor(srgbRed: 1, green: 0.998, blue: 0.992, alpha: 1)
+    }
 
     static func isDark(_ appearance: NSAppearance) -> Bool {
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    }
+
+    static var increaseContrast: Bool { NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast }
+
+    /// 统一发丝线：提高对比度时加深。
+    static func hairline(dark: Bool, emphasized: Bool = false) -> NSColor {
+        if increaseContrast { return NSColor.labelColor.withAlphaComponent(0.6) }
+        return dark ? NSColor.white.withAlphaComponent(emphasized ? 0.20 : 0.11)
+            : ink.withAlphaComponent(emphasized ? 0.20 : 0.10)
+    }
+
+    /// 悬停、松开、选中切换共用的短过渡（0.14 s，缓出）。
+    /// 未上屏、按下瞬间或开启“减少动态效果”时立即生效；不产生任何常驻动画。
+    @MainActor
+    static func transition(_ view: NSView, animated: Bool = true, _ changes: () -> Void) {
+        guard animated, view.window != nil, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            changes()
+            CATransaction.commit()
+            return
+        }
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.14
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            context.allowsImplicitAnimation = true
+            changes()
+        }
     }
 
     static func makeLabel(
@@ -304,6 +351,21 @@ final class HubHoverRowView: NSView {
 }
 
 extension NSView {
+    /// 系统显示选项（提高对比度等）变化后，立即按新设置重绘整棵视图树，不做过渡。
+    @MainActor
+    func refreshThemeTree() {
+        switch self {
+        case let control as HubActionControl: control.applyAppearance(animated: false)
+        case let themed as ThemedView: themed.refreshAppearance()
+        case let drawn as CustomDrawView: drawn.needsDisplay = true
+        default: break
+        }
+        #if CC_UNIFIED
+        (self as? HubDevicePreview)?.refreshColors()
+        #endif
+        subviews.forEach { $0.refreshThemeTree() }
+    }
+
     func pinEdges(
         to other: NSView,
         top: CGFloat = 0,
@@ -390,11 +452,12 @@ struct ShareTabButton {
 
         control.onAppearance = { ctrl, dark, _ in
             guard let layer = ctrl.layer else { return }
+            // 与侧栏选中项同一语言：纸片 + 发丝线 + 极浅墨影。
             if (ctrl.customAccessibilityValue as? Int) == 1 {
-                layer.backgroundColor = (dark ? NSColor.white.withAlphaComponent(0.14) : NSColor.controlBackgroundColor).cgColor
-                layer.borderWidth = dark ? 0.75 : 0
-                layer.borderColor = (dark ? NSColor.white.withAlphaComponent(0.10) : NSColor.clear).cgColor
-                layer.shadowColor = NSColor.black.withAlphaComponent(dark ? 0.25 : 0.08).cgColor
+                layer.backgroundColor = HubTheme.sheet.cgColor
+                layer.borderWidth = dark || HubTheme.increaseContrast ? 0.75 : 0.5
+                layer.borderColor = HubTheme.hairline(dark: dark).cgColor
+                layer.shadowColor = HubTheme.ink.withAlphaComponent(dark ? 0 : 0.10).cgColor
                 layer.shadowRadius = 1.5
                 layer.shadowOffset = CGSize(width: 0, height: -0.5)
                 layer.shadowOpacity = 1

@@ -38,7 +38,7 @@ final class HubViewController: NSViewController {
     // Two-column workbench
     enum WorkbenchSelection: Equatable { case peer(String), nearby(String), share }
     private var selection: WorkbenchSelection?
-    private let sidebar = ThemedView(style: .fill(.labelColor, lightAlpha: 0.045, darkAlpha: 0.06))
+    private let sidebar = ThemedView(style: .fill(HubTheme.sidebarPaper))
     private lazy var shareItem = HubSidebarItem { [weak self] in self?.select(.share) }
     private var peerItems: [String: HubSidebarItem] = [:]
     private var nearbyItems: [String: HubSidebarItem] = [:]
@@ -96,6 +96,7 @@ final class HubViewController: NSViewController {
     deinit {
         for observer in observers {
             NotificationCenter.default.removeObserver(observer)
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
         }
     }
 
@@ -118,7 +119,7 @@ final class HubViewController: NSViewController {
 
         #if CC_UNIFIED
         // Left column first so the right pane can hang off its trailing edge.
-        rootView.style = .fill(.textBackgroundColor)
+        rootView.style = .fill(HubTheme.paper)
         footerBar.style = .fill(.clear)
         let sidebarView = makeSidebar()
         rootView.addSubview(sidebarView)
@@ -152,6 +153,11 @@ final class HubViewController: NSViewController {
         // Status pill
         #if CC_UNIFIED
         let localLabel = HubTheme.makeLabel("本机", size: 12, weight: .medium, color: .secondaryLabelColor)
+        // 本机状态优先完整显示，长设备名只在标题里省略，不挤占状态。
+        for label in [localLabel, statusLabel] {
+            label.setContentCompressionResistancePriority(.required, for: .horizontal)
+            label.setContentHuggingPriority(.required, for: .horizontal)
+        }
         let statusStack = HubTheme.makeStack([statusDot, localLabel, statusLabel], orientation: .horizontal, alignment: .centerY, spacing: 5)
         #else
         let statusStack = HubTheme.makeStack([statusDot, statusLabel], orientation: .horizontal, alignment: .centerY, spacing: 6)
@@ -160,6 +166,7 @@ final class HubViewController: NSViewController {
         statusStack.pinEdges(to: statusPill, horizontal: 10, vertical: 5)
 
         #if CC_UNIFIED
+        headerTitle.lineBreakMode = .byTruncatingMiddle
         let titlebarCenter = HubTheme.makeStack([headerTitle, headerDetail], orientation: .vertical, alignment: .leading, spacing: 1)
         statusPill.toolTip = "本机共享状态"
         #else
@@ -368,11 +375,14 @@ final class HubViewController: NSViewController {
         remoteInputBox.onAppearance = { [weak self] box, dark in
             guard let layer = box.layer else { return }
             let editing = self?.remoteEditing == true
-            layer.backgroundColor = (dark ? NSColor.white.withAlphaComponent(0.06) : NSColor.textBackgroundColor).cgColor
-            layer.borderColor = editing
-                ? NSColor.controlAccentColor.withAlphaComponent(0.85).cgColor
-                : (dark ? NSColor.white.withAlphaComponent(0.14) : NSColor.labelColor.withAlphaComponent(0.13)).cgColor
-            layer.borderWidth = editing ? 1.5 : 1
+            HubTheme.transition(box) {
+                layer.backgroundColor = HubTheme.sheet.cgColor
+                layer.borderColor = editing
+                    ? HubTheme.accent.withAlphaComponent(dark ? 0.75 : 0.65).cgColor
+                    : HubTheme.hairline(dark: dark, emphasized: true).cgColor
+                layer.borderWidth = editing ? 1.5 : 1
+            }
+            linkIcon.contentTintColor = editing ? HubTheme.accent : .tertiaryLabelColor
         }
 
         remoteConnectButton.onClick = { [weak self] in self?.connectToRemote() }
@@ -386,7 +396,7 @@ final class HubViewController: NSViewController {
 
     private func makeSidebar() -> NSView {
         sidebar.translatesAutoresizingMaskIntoConstraints = false
-        let edge = ThemedView(style: .fill(.labelColor, lightAlpha: 0.11, darkAlpha: 0.13))
+        let edge = ThemedView { line, dark in line.layer?.backgroundColor = HubTheme.hairline(dark: dark).cgColor }
         sidebar.addSubview(edge)
         edge.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
@@ -396,11 +406,18 @@ final class HubViewController: NSViewController {
             edge.widthAnchor.constraint(equalToConstant: 1)
         ])
 
-        // Brand sits below the traffic lights.
-        let brandIcon = HubTheme.makeSymbolView("rectangle.connected.to.line.below", size: 13, weight: .semibold, tint: .controlAccentColor)
-        let brandName = HubTheme.makeLabel("CC 远程", size: 14, weight: .semibold)
+        // 品牌位于红绿灯下方：墨色方印 + 字标，沿用 CC 远程原有图形。
+        let brandSeal = ThemedView(style: .fill(HubTheme.accent))
+        brandSeal.layer?.cornerRadius = 7
+        brandSeal.layer?.cornerCurve = .continuous
+        brandSeal.pinSize(width: 26, height: 26)
+        brandSeal.setAccessibilityElement(false)
+        let brandIcon = HubTheme.makeSymbolView("rectangle.connected.to.line.below", size: 13, weight: .semibold, tint: HubTheme.onAccent)
+        brandSeal.addSubview(brandIcon)
+        brandIcon.pinCenter(in: brandSeal)
+        let brandName = HubTheme.makeLabel("CC 远程", size: 15, weight: .semibold, color: HubTheme.accent)
         brandName.setContentCompressionResistancePriority(.required, for: .horizontal)
-        let brand = HubTheme.makeStack([brandIcon, brandName], orientation: .horizontal, alignment: .centerY, spacing: 7)
+        let brand = HubTheme.makeStack([brandSeal, brandName], orientation: .horizontal, alignment: .centerY, spacing: 9)
         brand.edgeInsets = NSEdgeInsets(top: 0, left: 4, bottom: 0, right: 0)
 
         // 我的设备
@@ -738,7 +755,13 @@ final class HubViewController: NSViewController {
                 self.render(self.model.makeState())
             }
         }
-        observers = [langObs, updObs]
+        // 系统“提高对比度”等显示选项改变时立即重绘，不等下一次悬停或数据刷新。
+        let a11yObs = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.rootView.refreshThemeTree() }
+        }
+        observers = [langObs, updObs, a11yObs]
     }
 
     func render(_ state: HubState, force: Bool = false) {
@@ -925,7 +948,7 @@ final class HubViewController: NSViewController {
         switch state.updaterState {
         case .available(let release):
             let text = lang.t("menu.updateAvailable", ["version": release.version])
-            next = makeFooterIconButton(symbol: "arrow.up.circle.fill", size: 16, tint: .controlAccentColor, tooltip: text, a11y: text) {
+            next = makeFooterIconButton(symbol: "arrow.up.circle.fill", size: 16, tint: HubTheme.accent, tooltip: text, a11y: text) {
                 updater.presentAvailableUpdate(release)
             }
         case .downloading(let version, let progress):
