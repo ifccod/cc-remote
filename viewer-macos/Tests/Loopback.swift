@@ -236,6 +236,8 @@ import CryptoKit
         precondition(p1440.profile.width == 2560 && p1440.profile.height == 1440 && p1440.profile.fps == 60)
         let p4k = try BenchmarkProfile.resolve(env: ["CC_BENCHMARK": "1", "CC_BENCHMARK_PRESET": "4k60", "CC_BENCHMARK_FRAMES": "90"])
         precondition(p4k.profile.width == 3840 && p4k.profile.height == 2160 && p4k.profile.targetFrames == 90 && p4k.profile.maxPushFrames >= 180)
+        let retina = try BenchmarkProfile.resolve(env: ["CC_BENCHMARK": "1", "CC_BENCHMARK_PRESET": "3600x2338p30"])
+        precondition(retina.profile.width == 3600 && retina.profile.height == 2338 && retina.profile.fps == 30)
         precondition((try? BenchmarkProfile.resolve(env: ["CC_BENCHMARK": "1", "CC_BENCHMARK_PRESET": "8k60"])) == nil)
         let backend = TailRTCBackend(useSystemAudioCapture: false)
         let env = ProcessInfo.processInfo.environment
@@ -601,8 +603,11 @@ private struct BenchmarkProfile {
         case "4k", "4k60", "2160p", "2160p60":
             base = BenchmarkProfile(name: "4K60", width: 3840, height: 2160, fps: 60,
                                     targetFrames: 150, maxPushFrames: 330, psnrStride: 4)
+        case "3600x2338p30":
+            base = BenchmarkProfile(name: "3600x2338p30", width: 3600, height: 2338, fps: 30,
+                                    targetFrames: 150, maxPushFrames: 330, psnrStride: 4)
         default:
-            throw ViewerError("不支持的基准档位 \(token)，可选 720p60、1080p60、1440p60、4K60")
+            throw ViewerError("不支持的基准档位 \(token)，可选 720p60、1080p60、1440p60、4K60、3600x2338p30")
         }
         if let rawFrames = env["CC_BENCHMARK_FRAMES"], let parsed = Int(rawFrames) {
             let clamped = min(max(parsed, 60), 600)
