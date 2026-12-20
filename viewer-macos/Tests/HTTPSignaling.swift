@@ -104,7 +104,10 @@ private final class MockHost {
         precondition(!filtered.contains("IP6") && !filtered.contains("2001:db8") && !filtered.contains("::1"))
         precondition(filtered.contains("192.0.2.10 5000 typ host") && filtered.hasSuffix("AA:BB:CC\r\n"))
         precondition(Receiver.ipv4SDP(filtered) == filtered)
-        precondition(Receiver.hasIPv4HostCandidate("a=candidate:1 1 UDP 1 192.0.2.1 5000 typ host"))
+        let candidateSDP = "a=candidate:1 1 UDP 1 192.0.2.1 5000 typ host"
+        precondition(Receiver.hasIPv4HostCandidate(candidateSDP))
+        precondition(Receiver.hasIPv4HostCandidate(candidateSDP, matching: 0xc0000201))
+        precondition(!Receiver.hasIPv4HostCandidate(candidateSDP, matching: 0xc0000202))
         for candidate in ["udp 1 2001:db8::1 5000 typ host", "tcp 1 192.0.2.1 5000 typ host", "udp 1 192.0.2.1 5000 typ srflx", "udp 1 mac.local 5000 typ host"] {
             precondition(!Receiver.hasIPv4HostCandidate("a=candidate:1 1 " + candidate))
         }

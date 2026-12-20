@@ -592,7 +592,7 @@ final class Receiver: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegat
     private var latest: CVPixelBuffer?
     private var frames = 0
 
-    @MainActor func offer(codec: String, audio: Bool) async throws -> String {
+    @MainActor func offer(codec: String, audio: Bool, lanInterfaceIP: UInt32? = nil) async throws -> String {
         try Task.checkCancellation()
         let config = RTCConfiguration()
         config.sdpSemantics = .unifiedPlan
@@ -625,6 +625,8 @@ final class Receiver: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegat
         // 慢网卡和仅有 IPv6 的场景保留原来的 500 ms 上限。
         for attempt in 0..<50 {
             if pc.iceGatheringState == .complete { break }
+            if attempt == 1, let lanInterfaceIP, let sdp = pc.localDescription?.sdp,
+               Self.hasIPv4HostCandidate(sdp, matching: lanInterfaceIP) { break }
             if attempt >= 3, attempt.isMultiple(of: 3), let sdp = pc.localDescription?.sdp,
                Self.hasIPv4HostCandidate(sdp) { break }
             try await Task.sleep(nanoseconds: 10_000_000)
@@ -634,12 +636,13 @@ final class Receiver: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegat
         return Self.ipv4SDP(sdp)
     }
 
-    static func hasIPv4HostCandidate(_ sdp: String) -> Bool {
+    static func hasIPv4HostCandidate(_ sdp: String, matching localIP: UInt32? = nil) -> Bool {
         for line in sdp.split(whereSeparator: \.isNewline) where line.hasPrefix("a=candidate:") {
             let fields = line.split(whereSeparator: \.isWhitespace)
             var ip = in_addr()
             if fields.count >= 8, fields[2].lowercased() == "udp", fields[7] == "host",
-               inet_pton(AF_INET, String(fields[4]), &ip) == 1, ip.s_addr != 0 { return true }
+               inet_pton(AF_INET, String(fields[4]), &ip) == 1, ip.s_addr != 0,
+               localIP == nil || localIP == ip.s_addr.bigEndian { return true }
         }
         return false
     }

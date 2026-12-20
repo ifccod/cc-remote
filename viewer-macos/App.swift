@@ -4,8 +4,9 @@ import VideoToolbox
 @MainActor public final class Viewer: NSObject {
     private var sessions = [SessionWindow]()
     public override init() { super.init() }
-    // 一体版由主机侧注入，用于防止两台 Mac 互相控制形成画面无限嵌套。
+    public var lanInterfaceIP: (String) -> UInt32? = { _ in nil }
     public var chooseNearby: @MainActor (NSWindow) async throws -> String? = { _ in nil }
+    // 一体版由主机侧注入，用于防止两台 Mac 互相控制形成画面无限嵌套。
     public var localHostID: () -> String? = { nil }
     public var isControlledBy: (String) -> Bool = { _ in false }
     public func isViewing(hostID: String) -> Bool { sessions.contains { $0.connectedToHost && $0.hostID == hostID } }
@@ -977,7 +978,8 @@ import VideoToolbox
         peer.display(on: desktop)
         peer.onFailure = { [weak self] error in self?.failed(error) }
         peer.onCursor = { [weak self] name in self?.desktop.remoteCursor = name }
-        let sdp = try await peer.offer(codec: preferred, audio: audio)
+        let localIP = signalingOrigin?.scheme == "http" ? owner?.lanInterfaceIP(signalingOrigin?.host ?? "") : nil
+        let sdp = try await peer.offer(codec: preferred, audio: audio, lanInterfaceIP: localIP)
         try Task.checkCancellation()
         var request: [String: Any] = ["displayID": target.id, "sdp": sdp, "fps": rate, "showCursor": false,
             "audio": audio, "clientId": api.clientID, "preferredCodec": preferred]

@@ -33,6 +33,16 @@ struct BonjourInterface: Equatable {
         ip >> 24 == 10 || ip >> 20 == 0xac1 || ip >> 16 == 0xc0a8 || ip >> 16 == 0xa9fe
     }
 
+    // 只有目标明确属于唯一的本机局域网接口时，才允许提前结束候选收集。
+    static func localIP(for host: String, on interfaces: [Self]) -> UInt32? {
+        var ip = in_addr()
+        guard inet_pton(AF_INET, host, &ip) == 1 else { return nil }
+        let target = ip.s_addr.bigEndian
+        guard !interfaces.contains(where: { $0.ip == target }) else { return nil }
+        let matches = interfaces.filter { $0.contains(target) }
+        return matches.count == 1 ? matches[0].ip : nil
+    }
+
     var usable: Bool { mask != 0 && Self.isLocal(ip) }
 
     func contains(_ address: UInt32) -> Bool {

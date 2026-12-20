@@ -120,6 +120,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         _ = pairingPrompt
         #if CC_UNIFIED
         updater.hasActiveSessions = { [weak self] in (self?.host.media.sessionCount ?? 0) > 0 || self?.viewer.isConnected == true }
+        viewer.lanInterfaceIP = { BonjourInterface.localIP(for: $0, on: BonjourInterface.current()) }
         viewer.chooseNearby = { window in
             try await BonjourDiscovery().chooseAddress { await BonjourDiscovery.confirm($0, in: window) }
         }

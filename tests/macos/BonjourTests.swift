@@ -68,6 +68,12 @@ private final class Service: NetService {
             return withUnsafeBytes(of: addr) { Data($0) }
         }
         links = [BonjourInterface(ip: 0xc0a80102, mask: 0xffffff00), BonjourInterface(ip: 0x0a000002, mask: 0)]
+        precondition(BonjourInterface.localIP(for: "192.168.1.3", on: links) == links[0].ip)
+        let overlap = links + [BonjourInterface(ip: 0xc0a80104, mask: 0xffffff00)]
+        precondition(BonjourInterface.localIP(for: "192.168.1.3", on: overlap) == nil)
+        for host in ["192.168.1.2", "192.168.2.3", "10.0.0.3", "100.64.0.1", "host.local", "::1"] {
+            precondition(BonjourInterface.localIP(for: host, on: links) == nil)
+        }
         func device(_ ips: [String], port: Int = 7444) -> NearbyMac? {
             NearbyMac(name: "Test", addresses: [Data([1])] + ips.map(address), port: port, interfaces: links)
         }
