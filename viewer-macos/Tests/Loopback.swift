@@ -138,14 +138,25 @@ import CryptoKit
         try await screens.restoreVirtual()
         precondition(attempts == 2)
         print("离屏窗口布局、缩放、临时虚拟屏配置与恢复重试通过")
+        let pDefault = try BenchmarkProfile.resolve(env: ["CC_BENCHMARK": "1"])
+        precondition(pDefault.enabled && pDefault.profile.width == 1280 && pDefault.profile.height == 720 && pDefault.profile.fps == 60)
+        let p1080 = try BenchmarkProfile.resolve(env: ["CC_BENCHMARK": "1", "CC_BENCHMARK_PRESET": "1080p60"])
+        precondition(p1080.profile.width == 1920 && p1080.profile.height == 1080 && p1080.profile.fps == 60)
+        let p1440 = try BenchmarkProfile.resolve(env: ["CC_BENCHMARK": "1", "CC_BENCHMARK_PRESET": "1440p60"])
+        precondition(p1440.profile.width == 2560 && p1440.profile.height == 1440 && p1440.profile.fps == 60)
+        let p4k = try BenchmarkProfile.resolve(env: ["CC_BENCHMARK": "1", "CC_BENCHMARK_PRESET": "4k60", "CC_BENCHMARK_FRAMES": "90"])
+        precondition(p4k.profile.width == 3840 && p4k.profile.height == 2160 && p4k.profile.targetFrames == 90 && p4k.profile.maxPushFrames >= 180)
+        precondition((try? BenchmarkProfile.resolve(env: ["CC_BENCHMARK": "1", "CC_BENCHMARK_PRESET": "8k60"])) == nil)
         let backend = TailRTCBackend(useSystemAudioCapture: false)
-        let native = ProcessInfo.processInfo.environment["CC_NATIVE_H264"] == "1"
-        let benchmark = ProcessInfo.processInfo.environment["CC_BENCHMARK"] == "1"
-        let targetFrames = benchmark ? 180 : 30
+        let env = ProcessInfo.processInfo.environment
+        let native = env["CC_NATIVE_H264"] == "1"
+        let (benchmark, profile) = try BenchmarkProfile.resolve(env: env)
+        let targetFrames = profile.targetFrames
+        let maxPushFrames = profile.maxPushFrames
         for codec in (native ? ["H264"] : ["H265", "H264"]) {
             let start = DispatchTime.now().uptimeNanoseconds
-            var captures = [UInt16: (UInt64, [UInt8])](), latencies = [Double](), arrivals = [UInt64]()
-            var squaredError = 0.0, sampleCount = 0, pushed = 0
+            var arrivals = [UInt64]()
+            if benchmark { arrivals.reserveCapacity(targetFrames + 64) }
             let sender = try backend.makeSession()
             let receiver = Receiver()
             defer { receiver.close(); sender.close() }
@@ -153,27 +164,9 @@ import CryptoKit
             input.inputFeatures = ["wheel-phase", "rotate", "smart-zoom"]
             input.send = { receiver.send($0, hover: $1) }
             var frames = 0, sent = false, cursor = ""
+            var actualSize = (width: 0, height: 0)
             let collector = Messages()
             sender.onDataChannelMessage = { data in collector.add(data) }
-            let trace = benchmark ? Receiver.CadenceTrace(capacity: targetFrames + 64) : nil
-            receiver.display(on: view, trace: trace) { image in
-                precondition(CVPixelBufferGetWidth(image) == 1280 && CVPixelBufferGetHeight(image) == 720)
-                if benchmark {
-                    let now = DispatchTime.now().uptimeNanoseconds
-                    arrivals.append(now)
-                    if let id = SyntheticVideoGenerator.frameID(in: image), let (sentAt, source) = captures.removeValue(forKey: id) {
-                        latencies.append(Double(now - sentAt) / 1e6)
-                        let decoded = Self.sampleLuma(image)
-                        precondition(decoded.count == source.count)
-                        for (a, b) in zip(source, decoded) {
-                            let delta = Double(a) - Double(b)
-                            squaredError += delta * delta
-                        }
-                        sampleCount += decoded.count
-                    }
-                }
-                frames += 1
-            }
             receiver.onFailure = { print($0) }
             receiver.onCursor = { cursor = $0 }
             let offer = try await receiver.offer(codec: codec, audio: false)
@@ -183,22 +176,55 @@ import CryptoKit
                 try await receiver.apply("v=0\r\na=candidate:1 1 udp 1 2001:db8::1 54321 typ host\r\n")
                 preconditionFailure("只有 IPv6 候选时应拒绝连接")
             } catch let error as ViewerError { precondition(error.message.contains("IPv4")) }
-            let options = MediaTransportOfferOptions(sdp: offer, fps: 60, codec: codec, preferredCodec: codec, hostIPs: ["127.0.0.1"], direct: true)
+            let options = MediaTransportOfferOptions(sdp: offer, fps: profile.fps, codec: codec, preferredCodec: codec, hostIPs: ["127.0.0.1"], direct: true)
             let answer = try await sender.negotiateOffer(options, onNegotiated: nil)
             guard answer.sdp.contains(" \(codec)/90000") else { throw ViewerError("协商失败 \(codec)") }
-            try await receiver.apply(answer.sdp)
-            let generator = SyntheticVideoGenerator(width: 1280, height: 720)
-            var nextFrame = DispatchTime.now().uptimeNanoseconds
-            for n in 0..<360 {
-                if let frame = generator.nextTaggedFrame(highEntropy: benchmark) {
-                    let now = CMTimeConvertScale(CMClockGetTime(CMClockGetHostTimeClock()), timescale: 1_000_000_000, method: .default).value
-                    if benchmark {
-                        pushed += 1
-                        let luma = Self.sampleLuma(frame.pixelBuffer)
-                        captures[frame.frameID] = (DispatchTime.now().uptimeNanoseconds, luma)
-                    }
-                    sender.pushVideoFrame(frame.pixelBuffer, timestampNs: now, forceKeyFrame: n % 30 == 0)
+            let (captureWidth, captureHeight) = MediaCapture.fittedPixelSize(
+                width: profile.width, height: profile.height, fps: profile.fps, limits: answer.captureLimits)
+            precondition(captureWidth >= 512 && captureHeight >= 16, "协商尺寸过小 \(captureWidth)×\(captureHeight)")
+            let expectedRes = "\(captureWidth)×\(captureHeight)"
+            let trace = benchmark ? Receiver.CadenceTrace(capacity: targetFrames + 64) : nil
+            let sampler = benchmark ? BenchmarkSampler(width: captureWidth, psnrStride: profile.psnrStride) : nil
+            receiver.display(on: view, trace: trace) { image in
+                let w = CVPixelBufferGetWidth(image), h = CVPixelBufferGetHeight(image)
+                precondition(w == captureWidth && h == captureHeight, "解码分辨率 \(w)×\(h) 与协商尺寸 \(expectedRes) 不一致")
+                actualSize = (w, h)
+                if let sampler {
+                    let now = DispatchTime.now().uptimeNanoseconds
+                    arrivals.append(now)
+                    sampler.enqueueDecoded(image, arrivedAt: now)
                 }
+                frames += 1
+            }
+            try await receiver.apply(answer.sdp)
+            let control = ProducerControl()
+            let senderBox = UncheckedBox(sender)
+            let producerQueue = DispatchQueue(label: "cc.loopback.producer", qos: .userInitiated)
+            let intervalNs = UInt64(1_000_000_000 / max(1, profile.fps))
+            producerQueue.async {
+                let generator = SyntheticVideoGenerator(width: captureWidth, height: captureHeight)
+                var nextFrame = DispatchTime.now().uptimeNanoseconds
+                for n in 0..<maxPushFrames {
+                    if control.isStopped { break }
+                    if let frame = generator.nextTaggedFrame(highEntropy: benchmark) {
+                        let ts = CMTimeConvertScale(CMClockGetTime(CMClockGetHostTimeClock()), timescale: 1_000_000_000, method: .default).value
+                        sampler?.recordPushed(frameID: frame.frameID, pixelBuffer: frame.pixelBuffer)
+                        control.incrementPushed()
+                        senderBox.value.pushVideoFrame(frame.pixelBuffer, timestampNs: ts, forceKeyFrame: n % 30 == 0)
+                    }
+                    // 固定目标帧率输入；在独立后台队列造帧与抽样，避免占用主线程。
+                    if benchmark {
+                        let now = DispatchTime.now().uptimeNanoseconds
+                        nextFrame = max(now, nextFrame + intervalNs)
+                        if nextFrame > now, control.waitNextFrame(nanoseconds: nextFrame - now) { break }
+                    } else if control.waitNextFrame(nanoseconds: intervalNs) { break }
+                }
+                control.markDone()
+            }
+            let loopStart = DispatchTime.now().uptimeNanoseconds
+            let maxWaitNs: UInt64 = benchmark ? max(15_000_000_000, UInt64(maxPushFrames) * intervalNs + 5_000_000_000) : 12_000_000_000
+            var drainDeadline: UInt64?
+            while true {
                 if receiver.ready && !sent {
                     input.key(55, down: true, mods: 8)
                     input.key(8, down: true, mods: 8)
@@ -212,27 +238,33 @@ import CryptoKit
                     sent = true
                 }
                 if frames >= targetFrames && collector.valid && cursor == "text" { break }
-                // 固定 60 Hz 输入；生成图案、抽样和编码提交不额外占用下一帧的周期。
-                if benchmark {
-                    let now = DispatchTime.now().uptimeNanoseconds
-                    nextFrame = max(now, nextFrame + 16_666_667)
-                    if nextFrame > now { try await Task.sleep(nanoseconds: nextFrame - now) }
-                } else { try await Task.sleep(nanoseconds: 16_666_667) }
+                let now = DispatchTime.now().uptimeNanoseconds
+                if now - loopStart >= maxWaitNs { break }
+                if control.isDone {
+                    if drainDeadline == nil { drainDeadline = now + 250_000_000 }
+                    if now >= drainDeadline! { break }
+                }
+                try await Task.sleep(nanoseconds: 5_000_000)
             }
+            control.requestStop()
+            await control.waitUntilDone()
+            let pushed = control.pushed
             #if DECODER_PROBE
             let decoded = ReceiverVideoDecoderFactory.nativeH264Frames
             print("自研 H.264 路径解码 \(decoded) 帧")
             precondition(native ? decoded >= 30 : decoded == 0)
             #endif
-            precondition(view.resolution == "1280×720")
+            precondition(view.resolution == expectedRes, "视图分辨率 \(view.resolution) 与协商尺寸 \(expectedRes) 不一致")
+            let actualRes = actualSize.width > 0 ? "\(actualSize.width)×\(actualSize.height)" : view.resolution
             let sample = await receiver.linkStats(previous: nil)
             let later = await receiver.linkStats(previous: sample)
             print("\(codec) 媒体路径 \(later?.path ?? "无")，RTT \(later?.rttMs.map(String.init) ?? "无") ms")
             precondition(later?.path == "本机回环" && later?.mbps != nil, "回环链路统计不可用")
             receiver.stopRendering()
+            let sampleStats = sampler?.finish()
             view.stop()
-            print("\(codec) 1280×720，收到 \(frames) 帧，输入及释放校验 \(collector.valid)")
-            if benchmark, let first = arrivals.first {
+            print("\(codec) 档位=\(profile.name) 请求=\(profile.width)×\(profile.height) 协商=\(expectedRes) 实测=\(actualRes)，收到 \(frames) 帧，输入及释放校验 \(collector.valid)")
+            if benchmark, let first = arrivals.first, let sampleStats {
                 let totalDecoded = receiver.takeFrameCount()
                 let coldFrames = 30
                 let decodeStamps = trace?.decodeTimestamps ?? []
@@ -254,37 +286,225 @@ import CryptoKit
                     let sorted = zip(stamps, stamps.dropFirst()).map { $1 >= $0 ? Double($1 - $0) / 1e6 : 0 }.sorted()
                     return percentile(sorted, 0.95)
                 }
+                func steadyFps(_ stamps: ArraySlice<UInt64>) -> Double? {
+                    guard stamps.count >= 2, let head = stamps.first, let tail = stamps.last, tail > head else { return nil }
+                    return Double(stamps.count - 1) / (Double(tail - head) / 1e9)
+                }
                 func fmt1(_ value: Double?) -> String {
                     value.map { String(format: "%.1f", $0) } ?? "无"
                 }
-                print("送入编码 \(pushed) 帧，解码入口 \(decodeStamps.count) 帧，后台入队 \(enqueueStamps.count) 帧，渲染忙丢弃 \(busyDrops) 帧，采样失败 \(sampleFails) 帧，主线程合并 \(coalesced) 帧，主线程回调 \(arrivals.count) 帧（离屏视图无物理显示扫描，以上入队/回调均不代表物理上屏）")
-                precondition(latencies.count >= targetFrames / 2, "有效帧编号样本不足")
-                precondition(sampleCount > 0)
-                let psnr = 10 * log10(255.0 * 255.0 * Double(sampleCount) / max(1, squaredError))
-                let allLat = latencies.sorted()
-                let coldLat = latencies.prefix(coldFrames).sorted()
-                let steadyLat = latencies.dropFirst(coldFrames).sorted()
+                print("送入编码 \(pushed) 帧，解码入口 \(decodeStamps.count) 帧，后台入队 \(enqueueStamps.count) 帧，渲染忙丢弃 \(busyDrops) 帧，采样失败 \(sampleFails) 帧，主线程合并 \(coalesced) 帧，主线程回调 \(arrivals.count) 帧，采样背压跳过 \(sampleStats.skipped) 帧（离屏视图无物理显示扫描，以上入队/回调均不代表物理上屏）")
+                precondition(sampleStats.latencies.count >= targetFrames / 2, "有效帧编号样本不足")
+                precondition(sampleStats.sampleCount > 0)
+                let psnr = 10 * log10(255.0 * 255.0 * Double(sampleStats.sampleCount) / max(1, sampleStats.squaredError))
+                let allLat = sampleStats.latencies.sorted()
+                let coldLat = sampleStats.latencies.prefix(coldFrames).sorted()
+                let steadyLat = sampleStats.latencies.dropFirst(coldFrames).sorted()
                 let offerMs = String(format: "%.1f", Double(offerDone - start) / 1e6)
                 let firstMs = String(format: "%.1f", Double(first - start) / 1e6)
                 let psnrStr = String(format: "%.2f", psnr)
-                print("回环测量 \(codec) offer=\(offerMs) 首帧=\(firstMs) 主线程回调时延 p50/p95/p99 全量=\(fmt1(percentile(allLat, 0.50)))/\(fmt1(percentile(allLat, 0.95)))/\(fmt1(percentile(allLat, 0.99))) 前\(coldFrames)=\(fmt1(percentile(coldLat, 0.50)))/\(fmt1(percentile(coldLat, 0.95)))/\(fmt1(percentile(coldLat, 0.99))) 稳态=\(fmt1(percentile(steadyLat, 0.50)))/\(fmt1(percentile(steadyLat, 0.95)))/\(fmt1(percentile(steadyLat, 0.99))) ms Y-PSNR=\(psnrStr) dB 样本=\(latencies.count)")
-                print("分阶段间隔 p95(全量/前\(coldFrames)/稳态) \(codec) 解码入口=\(fmt1(gapP95(decodeStamps[...])))/\(fmt1(gapP95(decodeStamps.prefix(coldFrames))))/\(fmt1(gapP95(decodeStamps.dropFirst(coldFrames)))) ms 后台入队=\(fmt1(gapP95(enqueueStamps[...])))/\(fmt1(gapP95(enqueueStamps.prefix(coldFrames))))/\(fmt1(gapP95(enqueueStamps.dropFirst(coldFrames)))) ms 主线程回调=\(fmt1(gapP95(arrivals[...])))/\(fmt1(gapP95(arrivals.prefix(coldFrames))))/\(fmt1(gapP95(arrivals.dropFirst(coldFrames)))) ms")
+                print("回环测量 \(codec) \(profile.name) 实际=\(actualRes) offer=\(offerMs) 首帧=\(firstMs) 稳定期fps(前\(coldFrames)后) 解码/入队/回调=\(fmt1(steadyFps(decodeStamps.dropFirst(coldFrames))))/\(fmt1(steadyFps(enqueueStamps.dropFirst(coldFrames))))/\(fmt1(steadyFps(arrivals.dropFirst(coldFrames)))) 主线程回调时延 p50/p95/p99 全量=\(fmt1(percentile(allLat, 0.50)))/\(fmt1(percentile(allLat, 0.95)))/\(fmt1(percentile(allLat, 0.99))) 前\(coldFrames)=\(fmt1(percentile(coldLat, 0.50)))/\(fmt1(percentile(coldLat, 0.95)))/\(fmt1(percentile(coldLat, 0.99))) 稳态=\(fmt1(percentile(steadyLat, 0.50)))/\(fmt1(percentile(steadyLat, 0.95)))/\(fmt1(percentile(steadyLat, 0.99))) ms Y-PSNR=\(psnrStr) dB(PSNR帧=\(sampleStats.psnrFrames)) 样本=\(sampleStats.latencies.count)")
+                print("分阶段间隔 p95(全量/前\(coldFrames)/稳态) \(codec) \(profile.name) 解码入口=\(fmt1(gapP95(decodeStamps[...])))/\(fmt1(gapP95(decodeStamps.prefix(coldFrames))))/\(fmt1(gapP95(decodeStamps.dropFirst(coldFrames)))) ms 后台入队=\(fmt1(gapP95(enqueueStamps[...])))/\(fmt1(gapP95(enqueueStamps.prefix(coldFrames))))/\(fmt1(gapP95(enqueueStamps.dropFirst(coldFrames)))) ms 主线程回调=\(fmt1(gapP95(arrivals[...])))/\(fmt1(gapP95(arrivals.prefix(coldFrames))))/\(fmt1(gapP95(arrivals.dropFirst(coldFrames)))) ms")
             }
             guard frames >= targetFrames, collector.valid, cursor == "text" else { throw ViewerError("回环检查未通过，光标 \(cursor)") }
         }
     }
+}
 
-    // 使用固定的非整块步长采样亮度，避开顶端帧号区域，不持有编码器的缓冲区。
-    private static func sampleLuma(_ image: CVPixelBuffer) -> [UInt8] {
+private struct UncheckedBox<T>: @unchecked Sendable {
+    let value: T
+    init(_ value: T) { self.value = value }
+}
+
+private struct BenchmarkProfile {
+    let name: String
+    let width: Int
+    let height: Int
+    let fps: Int
+    let targetFrames: Int
+    let maxPushFrames: Int
+    let psnrStride: Int
+
+    static func resolve(env: [String: String]) throws -> (enabled: Bool, profile: BenchmarkProfile) {
+        let rawBench = (env["CC_BENCHMARK"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let rawPreset = (env["CC_BENCHMARK_PRESET"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let enabled = !rawBench.isEmpty && rawBench != "0" && rawBench != "false"
+        guard enabled else {
+            return (false, BenchmarkProfile(name: "720p60", width: 1280, height: 720, fps: 60,
+                                            targetFrames: 30, maxPushFrames: 360, psnrStride: 1))
+        }
+        let token = !rawPreset.isEmpty ? rawPreset : (["1", "true", "yes"].contains(rawBench) ? "720p60" : rawBench)
+        let base: BenchmarkProfile
+        switch token {
+        case "720p", "720p60":
+            base = BenchmarkProfile(name: "720p60", width: 1280, height: 720, fps: 60,
+                                    targetFrames: 180, maxPushFrames: 360, psnrStride: 1)
+        case "1080p", "1080p60":
+            base = BenchmarkProfile(name: "1080p60", width: 1920, height: 1080, fps: 60,
+                                    targetFrames: 180, maxPushFrames: 360, psnrStride: 2)
+        case "1440p", "1440p60":
+            base = BenchmarkProfile(name: "1440p60", width: 2560, height: 1440, fps: 60,
+                                    targetFrames: 180, maxPushFrames: 360, psnrStride: 3)
+        case "4k", "4k60", "2160p", "2160p60":
+            base = BenchmarkProfile(name: "4K60", width: 3840, height: 2160, fps: 60,
+                                    targetFrames: 150, maxPushFrames: 330, psnrStride: 4)
+        default:
+            throw ViewerError("不支持的基准档位 \(token)，可选 720p60、1080p60、1440p60、4K60")
+        }
+        if let rawFrames = env["CC_BENCHMARK_FRAMES"], let parsed = Int(rawFrames) {
+            let clamped = min(max(parsed, 60), 600)
+            return (true, BenchmarkProfile(name: base.name, width: base.width, height: base.height, fps: base.fps,
+                                           targetFrames: clamped, maxPushFrames: max(clamped * 2, clamped + 180),
+                                           psnrStride: base.psnrStride))
+        }
+        return (true, base)
+    }
+}
+
+private final class ProducerControl: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stopped = false
+    private var done = false
+    private var pushedFrames = 0
+    private var onDone: (() -> Void)?
+    private let stopSem = DispatchSemaphore(value: 0)
+
+    var isStopped: Bool { lock.withLock { stopped } }
+    var isDone: Bool { lock.withLock { done } }
+    var pushed: Int { lock.withLock { pushedFrames } }
+    func incrementPushed() { lock.withLock { pushedFrames += 1 } }
+
+    func requestStop() {
+        let shouldSignal = lock.withLock { () -> Bool in
+            if stopped { return false }
+            stopped = true
+            return true
+        }
+        if shouldSignal { stopSem.signal() }
+    }
+
+    func waitNextFrame(nanoseconds: UInt64) -> Bool {
+        stopSem.wait(timeout: .now() + .nanoseconds(Int(min(nanoseconds, UInt64(Int.max))))) == .success
+    }
+
+    func markDone() {
+        let callback = lock.withLock { () -> (() -> Void)? in
+            done = true
+            let cb = onDone
+            onDone = nil
+            return cb
+        }
+        callback?()
+    }
+
+    func waitUntilDone() async {
+        await withCheckedContinuation { cont in
+            let alreadyDone = lock.withLock { () -> Bool in
+                if done { return true }
+                onDone = { cont.resume() }
+                return false
+            }
+            if alreadyDone { cont.resume() }
+        }
+    }
+}
+
+private final class BenchmarkSampler: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "cc.loopback.sampler", qos: .userInitiated)
+    private let lock = NSLock()
+    private var captures = [UInt16: (sentAt: UInt64, luma: [UInt8]?)]()
+    private var latencies = [Double]()
+    private var squaredError = 0.0
+    private var sampleCount = 0
+    private var psnrFrames = 0
+    private var inFlight = 0
+    private var skippedForBackpressure = 0
+    private let step: Int
+    private let psnrStride: Int
+    private var pushCounter = 0
+
+    init(width: Int, psnrStride: Int) {
+        self.step = max(17, Int((Double(width) / 1280.0 * 17.0).rounded()) | 1)
+        self.psnrStride = max(1, psnrStride)
+    }
+
+    func recordPushed(frameID: UInt16, pixelBuffer: CVPixelBuffer) {
+        let wantPSNR = pushCounter % psnrStride == 0
+        pushCounter += 1
+        let luma = wantPSNR ? Self.sampleLuma(pixelBuffer, step: step) : nil
+        let sentAt = DispatchTime.now().uptimeNanoseconds
+        lock.withLock {
+            captures[frameID] = (sentAt, luma)
+        }
+    }
+
+    func enqueueDecoded(_ image: CVPixelBuffer, arrivedAt: UInt64) {
+        let accepted = lock.withLock { () -> Bool in
+            guard inFlight < 2 else {
+                skippedForBackpressure += 1
+                return false
+            }
+            inFlight += 1
+            return true
+        }
+        guard accepted else { return }
+        let step = self.step
+        let bufferBox = UncheckedBox(image)
+        queue.async { [weak self] in
+            guard let self else { return }
+            let img = bufferBox.value
+            let id = SyntheticVideoGenerator.frameID(in: img)
+            let entry: (sentAt: UInt64, luma: [UInt8]?)? = id.flatMap { key in
+                self.lock.withLock { self.captures.removeValue(forKey: key) }
+            }
+            var sqErr = 0.0
+            var count = 0
+            if let source = entry?.luma {
+                let decoded = Self.sampleLuma(img, step: step)
+                if decoded.count == source.count {
+                    for (a, b) in zip(source, decoded) {
+                        let delta = Double(a) - Double(b)
+                        sqErr += delta * delta
+                    }
+                    count = decoded.count
+                }
+            }
+            self.lock.withLock {
+                if let entry, arrivedAt >= entry.sentAt {
+                    self.latencies.append(Double(arrivedAt - entry.sentAt) / 1e6)
+                }
+                if count > 0 {
+                    self.squaredError += sqErr
+                    self.sampleCount += count
+                    self.psnrFrames += 1
+                }
+                self.inFlight -= 1
+            }
+        }
+    }
+
+    func finish() -> (latencies: [Double], squaredError: Double, sampleCount: Int, psnrFrames: Int, skipped: Int) {
+        queue.sync {}
+        return lock.withLock {
+            (latencies, squaredError, sampleCount, psnrFrames, skippedForBackpressure)
+        }
+    }
+
+    // 使用与分辨率成比例的非整块奇数步长采样亮度，避开顶端帧号区域，不持有编码器的缓冲区。
+    private static func sampleLuma(_ image: CVPixelBuffer, step: Int) -> [UInt8] {
         precondition(CVPixelBufferLockBaseAddress(image, .readOnly) == kCVReturnSuccess)
         defer { CVPixelBufferUnlockBaseAddress(image, .readOnly) }
         let base = CVPixelBufferGetBaseAddressOfPlane(image, 0)!.assumingMemoryBound(to: UInt8.self)
         let pitch = CVPixelBufferGetBytesPerRowOfPlane(image, 0)
+        let height = CVPixelBufferGetHeightOfPlane(image, 0)
+        let width = CVPixelBufferGetWidthOfPlane(image, 0)
         let full = CVPixelBufferGetPixelFormatType(image) == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
         var samples = [UInt8]()
-        for y in stride(from: 16, to: CVPixelBufferGetHeightOfPlane(image, 0), by: 17) {
-            for x in stride(from: 0, to: CVPixelBufferGetWidthOfPlane(image, 0), by: 17) {
-                let v = base[y * pitch + x]
+        samples.reserveCapacity(((max(0, height - 16) + step - 1) / step) * ((width + step - 1) / step))
+        for y in stride(from: 16, to: height, by: step) {
+            let row = base + y * pitch
+            for x in stride(from: 0, to: width, by: step) {
+                let v = row[x]
                 samples.append(full ? UInt8(16 + (Int(v) * 219 + 127) / 255) : v)
             }
         }
