@@ -8,8 +8,8 @@
     <key>CFBundleIdentifier</key><string>com.ifccod.lanremote.viewer</string>
     <key>CFBundleIconFile</key><string>Viewer.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleVersion</key><string>3.0.0</string>
-    <key>CFBundleShortVersionString</key><string>3.0.0</string>
+    <key>CFBundleVersion</key><string>3.1.0</string>
+    <key>CFBundleShortVersionString</key><string>3.1.0</string>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSLocalNetworkUsageDescription</key><string>连接你指定的局域网远程桌面主机。</string>
