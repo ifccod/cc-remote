@@ -155,7 +155,8 @@ import CryptoKit
             var frames = 0, sent = false, cursor = ""
             let collector = Messages()
             sender.onDataChannelMessage = { data in collector.add(data) }
-            receiver.display(on: view) { image in
+            let trace = benchmark ? Receiver.CadenceTrace(capacity: targetFrames + 64) : nil
+            receiver.display(on: view, trace: trace) { image in
                 precondition(CVPixelBufferGetWidth(image) == 1280 && CVPixelBufferGetHeight(image) == 720)
                 if benchmark {
                     let now = DispatchTime.now().uptimeNanoseconds
@@ -232,16 +233,42 @@ import CryptoKit
             view.stop()
             print("\(codec) 1280×720，收到 \(frames) 帧，输入及释放校验 \(collector.valid)")
             if benchmark, let first = arrivals.first {
-                print("送入编码 \(pushed) 帧，解码 \(receiver.takeFrameCount()) 帧，显示回调 \(arrivals.count) 帧")
+                let totalDecoded = receiver.takeFrameCount()
+                let coldFrames = 30
+                let decodeStamps = trace?.decodeTimestamps ?? []
+                let enqueueStamps = trace?.enqueueTimestamps ?? []
+                let busyDrops = trace?.rendererBusyDrops ?? 0
+                let sampleFails = trace?.sampleFailures ?? 0
+                let coalesced = trace?.mainThreadCoalesced ?? 0
+                precondition(decodeStamps.count <= totalDecoded, "解码入口时间戳数量超过总解码数")
+                if #available(macOS 14, *) {
+                    precondition(enqueueStamps.count + busyDrops + sampleFails == decodeStamps.count, "后台入队分流计数未守恒")
+                    precondition(arrivals.count + coalesced <= enqueueStamps.count, "主线程回调与合并计数超过后台入队数")
+                }
+                func percentile(_ sorted: [Double], _ p: Double) -> Double? {
+                    guard !sorted.isEmpty else { return nil }
+                    return sorted[Int((Double(sorted.count - 1) * p).rounded())]
+                }
+                func gapP95(_ stamps: ArraySlice<UInt64>) -> Double? {
+                    guard stamps.count >= 2 else { return nil }
+                    let sorted = zip(stamps, stamps.dropFirst()).map { $1 >= $0 ? Double($1 - $0) / 1e6 : 0 }.sorted()
+                    return percentile(sorted, 0.95)
+                }
+                func fmt1(_ value: Double?) -> String {
+                    value.map { String(format: "%.1f", $0) } ?? "无"
+                }
+                print("送入编码 \(pushed) 帧，解码入口 \(decodeStamps.count) 帧，后台入队 \(enqueueStamps.count) 帧，渲染忙丢弃 \(busyDrops) 帧，采样失败 \(sampleFails) 帧，主线程合并 \(coalesced) 帧，主线程回调 \(arrivals.count) 帧（离屏视图无物理显示扫描，以上入队/回调均不代表物理上屏）")
                 precondition(latencies.count >= targetFrames / 2, "有效帧编号样本不足")
                 precondition(sampleCount > 0)
                 let psnr = 10 * log10(255.0 * 255.0 * Double(sampleCount) / max(1, squaredError))
-                latencies.sort()
-                let gaps = zip(arrivals, arrivals.dropFirst()).map { Double($1 - $0) / 1e6 }.sorted()
-                func percentile(_ sorted: [Double], _ p: Double) -> Double { sorted[Int((Double(sorted.count - 1) * p).rounded())] }
-                print(String(format: "回环测量 %@ offer=%.1f 首帧=%.1f 送帧到显示队列 p50/p95/p99=%.1f/%.1f/%.1f 帧间隔 p95=%.1f ms Y-PSNR=%.2f dB 样本=%d",
-                             codec, Double(offerDone - start) / 1e6, Double(first - start) / 1e6,
-                             percentile(latencies, 0.50), percentile(latencies, 0.95), percentile(latencies, 0.99), percentile(gaps, 0.95), psnr, latencies.count))
+                let allLat = latencies.sorted()
+                let coldLat = latencies.prefix(coldFrames).sorted()
+                let steadyLat = latencies.dropFirst(coldFrames).sorted()
+                let offerMs = String(format: "%.1f", Double(offerDone - start) / 1e6)
+                let firstMs = String(format: "%.1f", Double(first - start) / 1e6)
+                let psnrStr = String(format: "%.2f", psnr)
+                print("回环测量 \(codec) offer=\(offerMs) 首帧=\(firstMs) 主线程回调时延 p50/p95/p99 全量=\(fmt1(percentile(allLat, 0.50)))/\(fmt1(percentile(allLat, 0.95)))/\(fmt1(percentile(allLat, 0.99))) 前\(coldFrames)=\(fmt1(percentile(coldLat, 0.50)))/\(fmt1(percentile(coldLat, 0.95)))/\(fmt1(percentile(coldLat, 0.99))) 稳态=\(fmt1(percentile(steadyLat, 0.50)))/\(fmt1(percentile(steadyLat, 0.95)))/\(fmt1(percentile(steadyLat, 0.99))) ms Y-PSNR=\(psnrStr) dB 样本=\(latencies.count)")
+                print("分阶段间隔 p95(全量/前\(coldFrames)/稳态) \(codec) 解码入口=\(fmt1(gapP95(decodeStamps[...])))/\(fmt1(gapP95(decodeStamps.prefix(coldFrames))))/\(fmt1(gapP95(decodeStamps.dropFirst(coldFrames)))) ms 后台入队=\(fmt1(gapP95(enqueueStamps[...])))/\(fmt1(gapP95(enqueueStamps.prefix(coldFrames))))/\(fmt1(gapP95(enqueueStamps.dropFirst(coldFrames)))) ms 主线程回调=\(fmt1(gapP95(arrivals[...])))/\(fmt1(gapP95(arrivals.prefix(coldFrames))))/\(fmt1(gapP95(arrivals.dropFirst(coldFrames)))) ms")
             }
             guard frames >= targetFrames, collector.valid, cursor == "text" else { throw ViewerError("回环检查未通过，光标 \(cursor)") }
         }

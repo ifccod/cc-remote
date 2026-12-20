@@ -98,16 +98,24 @@ final class Desktop: NSView {
         return sample
     }
 
+    enum EnqueueOutcome: Sendable {
+        case enqueued
+        case rendererBusy
+        case sampleFailed
+    }
+
     // 只捕获线程安全的渲染器，每个会话独享格式缓存，由 Receiver 串行调用。
-    func backgroundPresenter() -> ((CVPixelBuffer) -> Bool)? {
+    // 注意：离屏 AVSampleBufferDisplayLayer 无物理显示扫描，成功入队只表示渲染器接收，不代表物理上屏。
+    func backgroundPresenter() -> ((CVPixelBuffer) -> EnqueueOutcome)? {
         guard #available(macOS 14, *) else { return nil }
         let renderer = video.sampleBufferRenderer
         var cached: CMVideoFormatDescription?
         return { image in
             if renderer.status == .failed || renderer.requiresFlushToResumeDecoding { renderer.flush() }
-            guard renderer.isReadyForMoreMediaData, let sample = Desktop.sample(image, format: &cached) else { return false }
+            guard renderer.isReadyForMoreMediaData else { return .rendererBusy }
+            guard let sample = Desktop.sample(image, format: &cached) else { return .sampleFailed }
             renderer.enqueue(sample)
-            return true
+            return .enqueued
         }
     }
 

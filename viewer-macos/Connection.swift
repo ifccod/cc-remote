@@ -522,15 +522,48 @@ final class Receiver: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegat
     private(set) var closed = false
     private(set) var ready = false
     private var hasFrame = false
+    /// 仅基准测试传入的分阶段观测器；线上路径不创建实例，不分配数组也不打逐帧日志。
+    /// 后台入队时间仅反映渲染器接收，离屏场景不能代表物理屏幕扫描上屏。
+    final class CadenceTrace {
+        private(set) var decodeTimestamps = [UInt64]()
+        private(set) var enqueueTimestamps = [UInt64]()
+        private(set) var rendererBusyDrops = 0
+        private(set) var sampleFailures = 0
+        private(set) var mainThreadCoalesced = 0
+
+        init(capacity: Int = 256) {
+            decodeTimestamps.reserveCapacity(capacity)
+            enqueueTimestamps.reserveCapacity(capacity)
+        }
+
+        fileprivate func recordDecode(_ ns: UInt64) {
+            decodeTimestamps.append(ns)
+        }
+
+        fileprivate func recordPresent(_ outcome: Desktop.EnqueueOutcome, at ns: UInt64) {
+            switch outcome {
+            case .enqueued: enqueueTimestamps.append(ns)
+            case .rendererBusy: rendererBusyDrops += 1
+            case .sampleFailed: sampleFailures += 1
+            }
+        }
+
+        fileprivate func recordMainCoalesced() {
+            mainThreadCoalesced += 1
+        }
+    }
+
     private var onFrame: ((CVPixelBuffer) -> Void)?
-    private var present: ((CVPixelBuffer) -> Bool)?
+    private var present: ((CVPixelBuffer) -> Desktop.EnqueueOutcome)?
+    private var trace: CadenceTrace?
     private var presentedSize = CGSize.zero
     private var observeEveryFrame = false
 
-    @MainActor func display(on desktop: Desktop, observe: ((CVPixelBuffer) -> Void)? = nil) {
+    @MainActor func display(on desktop: Desktop, trace: CadenceTrace? = nil, observe: ((CVPixelBuffer) -> Void)? = nil) {
         let presenter = desktop.backgroundPresenter()
         frameLock.withLock {
             present = presenter
+            self.trace = trace
             observeEveryFrame = observe != nil
             presentedSize = .zero
         }
@@ -541,7 +574,7 @@ final class Receiver: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegat
     }
 
     func stopRendering() {
-        frameLock.withLock { present = nil; latest = nil }
+        frameLock.withLock { present = nil; trace = nil; latest = nil }
         onFrame = nil
     }
     var onReady: (() -> Void)?
@@ -677,8 +710,11 @@ final class Receiver: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegat
         // 新系统直接投递到显示队列。主线程只处理首帧和尺寸变化，旧系统仍只保留最新帧。
         let pending = frameLock.withLock { () -> Bool in
             frames += 1
+            if let trace { trace.recordDecode(DispatchTime.now().uptimeNanoseconds) }
             if let present {
-                guard present(buffer) else { return true }
+                let outcome = present(buffer)
+                if let trace { trace.recordPresent(outcome, at: DispatchTime.now().uptimeNanoseconds) }
+                guard outcome == .enqueued else { return true }
                 if !observeEveryFrame {
                     let size = CGSize(width: CVPixelBufferGetWidth(buffer), height: CVPixelBufferGetHeight(buffer))
                     if presentedSize == size { return true }
@@ -686,6 +722,7 @@ final class Receiver: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegat
                 }
             }
             let pending = latest != nil
+            if pending, let trace { trace.recordMainCoalesced() }
             latest = buffer
             return pending
         }
