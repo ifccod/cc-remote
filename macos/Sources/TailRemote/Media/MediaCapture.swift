@@ -451,6 +451,16 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
 
     @MainActor func clearPrivacyWindows() { privacyWindowIDs.removeAll() }
 
+    // 窗口已撤下，采集流可继续工作；移除过期的窗口 ID，避免系统复用时误排除其他窗口。
+    @MainActor
+    func restoreDisplayFilter() async throws {
+        guard privacyWindowIDs.isEmpty, let stream else { return }
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        guard self.stream === stream, privacyWindowIDs.isEmpty,
+              let display = content.displays.first(where: { $0.displayID == displayID }) else { return }
+        try await stream.updateContentFilter(makeDisplayFilter(display, content: content))
+    }
+
     @MainActor
     func refreshGeometry() async throws {
         guard let stream, let config, displayID != 0 else { return }

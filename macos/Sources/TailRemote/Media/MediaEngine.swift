@@ -444,6 +444,13 @@ final class MediaEngine {
                     }, cleanup: { [weak self, weak session] in
                         self?.curtain.dismiss()
                         session?.capture.clearPrivacyWindows()
+                        Task { @MainActor [weak self, weak session] in
+                            guard let self, let session, self.sessions[id] === session else { return }
+                            try? await session.serializedSwitch { [weak self] in
+                                guard let self, self.privacy.owner == nil, self.sessions[id] === session else { return }
+                                try await session.capture.restoreDisplayFilter()
+                            }
+                        }
                     }, report: { [weak session] in session?.sendMessage($0) })
             }
         default: break
