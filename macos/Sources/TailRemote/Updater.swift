@@ -94,7 +94,7 @@ final class AppUpdater {
     private func requireInstalledApp() throws -> InstalledAppBundle {
         guard let installed = resolveInstalledApp() else {
             throw NSError(domain: "TailRemoteUpdater", code: 10, userInfo: [
-                NSLocalizedDescriptionKey: "Automatic updates are only available when running from LanRemote.app."
+                NSLocalizedDescriptionKey: "Automatic updates are only available when running from CC远程.app."
             ])
         }
         return installed
@@ -156,7 +156,7 @@ final class AppUpdater {
         completion: (@MainActor (String?) -> Void)? = nil
     ) {
         guard updatesEnabled else {
-            completion?("Updates are disabled in this build of LanRemote.")
+            completion?("Updates are disabled in this build of CC 远程.")
             return
         }
         switch state {
@@ -168,7 +168,7 @@ final class AppUpdater {
         }
         guard let installed = resolveInstalledApp() else {
             if manual {
-                let message = "Automatic updates are only available when running from LanRemote.app."
+                let message = "Automatic updates are only available when running from CC远程.app."
                 state = .idle
                 if showAlerts {
                     showErrorAlert(
@@ -283,7 +283,7 @@ final class AppUpdater {
         }
         let opID = cancelActiveOperation()
         guard let installed = resolveInstalledApp() else {
-            state = .error("Automatic updates are only available when running from LanRemote.app.")
+            state = .error("Automatic updates are only available when running from CC远程.app.")
             return
         }
         lastCheckedAt = Date()
@@ -403,7 +403,7 @@ final class AppUpdater {
                                     let liveTarget = try self.requireInstalledApp()
                                     guard liveTarget.bundleURL == target.bundleURL else {
                                         throw NSError(domain: "TailRemoteUpdater", code: 12, userInfo: [
-                                            NSLocalizedDescriptionKey: "Installed LanRemote.app location changed during update verification."
+                                            NSLocalizedDescriptionKey: "Installed CC远程.app location changed during update verification."
                                         ])
                                     }
                                     try Self.checkInstallWritable(for: liveTarget)
@@ -687,12 +687,12 @@ extension AppUpdater {
         let items = try FileManager.default.contentsOfDirectory(at: stageDir, includingPropertiesForKeys: nil)
         guard let newApp = items.first(where: { $0.pathExtension == "app" }) else {
             throw NSError(domain: "TailRemoteUpdater", code: 6, userInfo: [
-                NSLocalizedDescriptionKey: "Update archive did not contain LanRemote.app."
+                NSLocalizedDescriptionKey: "Update archive did not contain CC远程.app."
             ])
         }
         guard let stagedBundle = InstalledAppBundle.validate(appBundleURL: newApp) else {
             throw NSError(domain: "TailRemoteUpdater", code: 6, userInfo: [
-                NSLocalizedDescriptionKey: "Update archive did not contain a valid LanRemote.app bundle."
+                NSLocalizedDescriptionKey: "Update archive did not contain a valid CC远程.app bundle."
             ])
         }
         guard SemVer.isNewer(stagedBundle.version, than: installedApp.version) else {
@@ -768,7 +768,7 @@ extension AppUpdater {
         let fm = FileManager.default
         guard fm.isWritableFile(atPath: parentDir.path) && fm.isWritableFile(atPath: targetApp.path) else {
             throw NSError(domain: "TailRemoteUpdater", code: 9, userInfo: [
-                NSLocalizedDescriptionKey: "Cannot update \(targetApp.lastPathComponent) in \(parentDir.path) without write permission. Move LanRemote.app to ~/Applications or install the update manually."
+                NSLocalizedDescriptionKey: "Cannot update \(targetApp.lastPathComponent) in \(parentDir.path) without write permission. Move CC远程.app to ~/Applications or install the update manually."
             ])
         }
     }

@@ -2,7 +2,7 @@ import AppKit
 import Foundation
 
 enum TailRemoteCLI {
-    private static let notRunningMsg = "LanRemote is not running. Run `lanremote start` first."
+    private static let notRunningMsg = "CC 远程 is not running. Run `lanremote start` first."
 
     static func shouldHandle(_ args: [String]) -> Bool {
         guard args.count >= 2 else { return false }
@@ -59,15 +59,15 @@ enum TailRemoteCLI {
     @inline(never)
     private static func printHelp() {
         puts("""
-        LanRemote - Remote desktop over Tailscale
+        CC 远程 - Remote desktop over Tailscale
 
         Usage:
-          lanremote                         Open the LanRemote desktop window
+          lanremote                         Open the CC 远程 desktop window
           lanremote start [--headless]      Launch host in background and wait until ready
-          lanremote stop                    Stop the running LanRemote host
+          lanremote stop                    Stop the running CC 远程 host
           lanremote status                  Show host status, URL, displays, and online peers
           lanremote url                     Print this device's HTTPS remote desktop URL
-          lanremote update                  Check for LanRemote updates on GitHub
+          lanremote update                  Check for CC 远程 updates on GitHub
           lanremote display add --width W --height H [--hidpi]
                                              Create a virtual display
           lanremote display remove          Remove the virtual display
@@ -93,7 +93,7 @@ enum TailRemoteCLI {
         do {
             _ = try runOpen(["-g", "-a", appURL.path, "--args", "--headless"])
         } catch {
-            return fail("Could not launch LanRemote: " + error.localizedDescription)
+            return fail("Could not launch CC 远程: " + error.localizedDescription)
         }
 
         var lastStatus: NSDictionary?
@@ -112,7 +112,7 @@ enum TailRemoteCLI {
         if let lastStatus {
             return emitStatus(lastStatus, includePeers: false)
         }
-        return failC("Timed out waiting for LanRemote host on 127.0.0.1:17581.")
+        return failC("Timed out waiting for CC 远程 host on 127.0.0.1:17581.")
     }
 
     @inline(never)
@@ -123,7 +123,7 @@ enum TailRemoteCLI {
         for app in running where app.processIdentifier != myPID {
             if app.terminate() { stopped += 1 }
         }
-        puts(stopped > 0 ? "Stopped LanRemote." : "LanRemote is not running.")
+        puts(stopped > 0 ? "Stopped CC 远程." : "CC 远程 is not running.")
         return 0
     }
 
@@ -144,7 +144,7 @@ enum TailRemoteCLI {
         guard let status = fetchStatus() else {
             fputs("Status:   Not running\n", stderr)
             emitPeers(stream: stderr)
-            fputs("\nAction required:\n  - LanRemote is not running. Run `lanremote start`.\n", stderr)
+            fputs("\nAction required:\n  - CC 远程 is not running. Run `lanremote start`.\n", stderr)
             return 1
         }
         return emitStatus(status, includePeers: true)
@@ -434,10 +434,10 @@ enum TailRemoteCLI {
 
         var actions: [String] = []
         if !screenRecording {
-            actions.append("Enable Screen Recording for LanRemote in System Settings -> Privacy & Security -> Screen Recording.")
+            actions.append("Enable Screen Recording for CC 远程 in System Settings -> Privacy & Security -> Screen Recording.")
         }
         if !accessibility {
-            actions.append("Enable Accessibility for LanRemote in System Settings -> Privacy & Security -> Accessibility.")
+            actions.append("Enable Accessibility for CC 远程 in System Settings -> Privacy & Security -> Accessibility.")
         }
         let tailscaleReady = url?.isEmpty == false && networkError == nil
         let directReady = directEnabled && boolVal(direct, "listening") && !directURLs.isEmpty && direct?["error"] == nil
@@ -691,14 +691,14 @@ enum TailRemoteCLI {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
         let sem = DispatchSemaphore(value: 0)
-        var result: LocalRequestResult = .transportError("Could not reach local LanRemote host.")
+        var result: LocalRequestResult = .transportError("Could not reach local CC 远程 host.")
         URLSession.shared.dataTask(with: req) { data, response, error in
             if let http = response as? HTTPURLResponse {
                 result = .response(http.statusCode, data)
             } else if let urlErr = error as? URLError, urlErr.code == .cannotConnectToHost {
                 result = .notRunning
             } else {
-                result = .transportError(error?.localizedDescription ?? "Could not reach local LanRemote host.")
+                result = .transportError(error?.localizedDescription ?? "Could not reach local CC 远程 host.")
             }
             sem.signal()
         }.resume()

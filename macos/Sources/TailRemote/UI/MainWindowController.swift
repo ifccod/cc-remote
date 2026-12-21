@@ -64,11 +64,7 @@ final class MainWindowController: NSObject {
                 self?.fitWindowHeight(to: desiredHeight)
             }
             let win = HubWindow(contentViewController: controller)
-            #if CC_UNIFIED
             win.title = "CC 远程"
-            #else
-            win.title = "LanRemote"
-            #endif
             win.titleVisibility = .hidden
             win.titlebarAppearsTransparent = true
             win.titlebarSeparatorStyle = .none

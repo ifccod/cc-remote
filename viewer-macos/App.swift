@@ -988,7 +988,7 @@ import VideoToolbox
             guard target.isVirtual == true, target.usable else { throw ViewerError("主机未能创建虚拟屏。") }
             try Task.checkCancellation()
             if selectedRate > 60 && (target.refreshRate ?? 0) < Double(selectedRate) - 0.5 {
-                throw ViewerError("主机未确认高刷新率，请更新 LanRemote 主机或改选 60 fps。")
+                throw ViewerError("主机未确认高刷新率，请更新 CC 远程主机或改选 60 fps。")
             }
             smartSize = size
         } else {

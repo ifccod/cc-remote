@@ -10,7 +10,7 @@ def check_bundle(app, version):
     info = plistlib.loads((contents / 'Info.plist').read_bytes())
     expected = {
         'CFBundleIdentifier': 'com.ifccod.lanremote',
-        'CFBundleName': 'LanRemote',
+        'CFBundleName': 'CCRemote',
         'CFBundleDisplayName': 'CC 远程',
         'CFBundleExecutable': 'LanRemote',
         'CFBundleShortVersionString': version,

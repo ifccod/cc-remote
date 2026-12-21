@@ -921,7 +921,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return true
         }
         image.isTemplate = true
-        image.accessibilityDescription = "LanRemote"
+        image.accessibilityDescription = "CC 远程"
         return image
     }
 }

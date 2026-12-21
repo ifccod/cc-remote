@@ -7,7 +7,7 @@
     <key>CFBundleExecutable</key>
     <string>LanRemote</string>
     <key>CFBundleName</key>
-    <string>LanRemote</string>
+    <string>CCRemote</string>
     <key>CFBundleDisplayName</key>
     <string>CC 远程</string>
     <key>NSAppTransportSecurity</key>
