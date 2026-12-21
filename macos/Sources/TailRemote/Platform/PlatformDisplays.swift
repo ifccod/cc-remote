@@ -58,6 +58,8 @@ final class PlatformDisplays {
     private let file: URL
     private var monitor: TVVirtualMonitor?
     private var configuringVirtual = false
+    private(set) var virtualRevision: UInt64 = 0
+    var hasVirtualDisplay: Bool { activeVirtualDisplayID != nil || settings.virtualDisplay != nil }
     private var settings = Settings()
     private var temporarySpec: VirtualSpec?
     var temporaryVirtualID: CGDirectDisplayID? { temporarySpec == nil ? nil : activeVirtualDisplayID }
@@ -80,6 +82,7 @@ final class PlatformDisplays {
         guard !configuringVirtual else {
             throw PlatformError("A virtual display change is in progress.", status: 409)
         }
+        virtualRevision &+= 1
         configuringVirtual = true
         defer { configuringVirtual = false }
         do {
@@ -211,6 +214,7 @@ final class PlatformDisplays {
             next.appliedModes?["virtual"] = nil
             try save(next)
         }
+        virtualRevision &+= 1
         temporarySpec = nil
         removeVirtualHook?()
         monitor = nil

@@ -374,6 +374,52 @@ final class PlatformDisplaysTests: SettingsIsolatedTestCase {
     }
 
     @MainActor
+    func testLocalRemovalRechecksSessionAndDisplayBeforeDeleting() async throws {
+        let (displays, fake, url, dir) = try makeTempDisplays()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let host = HostController(displays: displays)
+        try await displays.setVirtual(width: 1440, height: 900, hiDPI: true)
+        let old = displays.virtualRevision
+        try displays.removeVirtual()
+        try await displays.setVirtual(width: 1920, height: 1080, hiDPI: false)
+        let current = displays.virtualRevision
+        let saved = try Data(contentsOf: url)
+        for (revision, allowed) in [(old, true), (current, false)] {
+            do {
+                try await host.removeVirtualDisplayLocally(revision: revision) { allowed }
+                XCTFail("屏幕已替换或新会话已接入，不应继续移除")
+            } catch let error as PlatformError { XCTAssertEqual(error.status, 409) }
+            XCTAssertEqual(fake.currentMode?.pixelWidth, 1920)
+            XCTAssertEqual(try Data(contentsOf: url), saved)
+            XCTAssertEqual(host.displayBusy, false)
+        }
+        try await host.removeVirtualDisplayLocally(revision: current) { true }
+        XCTAssertEqual(displays.hasVirtualDisplay, false)
+        try await displays.restoreVirtual()
+        XCTAssertNil(displays.resolve("virtual"))
+        XCTAssertNil(SettingsStore.readDictionary(from: url)["virtualDisplay"])
+    }
+
+    @MainActor
+    func testLocalRemovalCanClearSavedDisplayAfterActivationFailure() async throws {
+        let (displays, fake, _, dir) = try makeTempDisplays()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let host = HostController(displays: displays)
+        try await displays.setVirtual(width: 1440, height: 900, hiDPI: true)
+        fake.active = false
+        displays.applyVirtualHook = { _, _, _ in throw PlatformError.virtualActivationFailed }
+        do {
+            try await displays.restoreVirtual(canRetry: { false })
+            XCTFail("应报告激活失败")
+        } catch let error as PlatformError { XCTAssertEqual(error, .virtualActivationFailed) }
+        XCTAssertTrue(displays.hasVirtualDisplay)
+        try await host.removeVirtualDisplayLocally(revision: displays.virtualRevision) { true }
+        XCTAssertNil(displays.virtualModeError)
+        try await displays.restoreVirtual()
+        XCTAssertEqual(displays.hasVirtualDisplay, false)
+    }
+
+    @MainActor
     func testHostControllerScheduleDisplayRestoreAndCancellation() async throws {
         let (displays, fake, _, dir) = try makeTempDisplays()
         defer { try? FileManager.default.removeItem(at: dir) }

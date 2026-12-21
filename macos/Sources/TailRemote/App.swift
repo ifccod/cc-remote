@@ -488,6 +488,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         menu.addItem(withTitle: AppLanguage.t("menu.open"), action: #selector(openMainWindow), keyEquivalent: ",").target = self
         menu.addItem(pairingPrompt.menuItem())
+        if let item = virtualDisplayMenuItem() { menu.addItem(item) }
         if host.networkError != nil {
             menu.addItem(withTitle: AppLanguage.t("menu.connectTailscale"), action: #selector(connectAgain), keyEquivalent: "").target = self
         }
@@ -518,6 +519,97 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         menu.addItem(.separator())
         menu.addItem(withTitle: AppLanguage.t("menu.quit"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+    }
+
+    // MARK: 移除本机虚拟显示器
+
+    private var removingVirtualDisplay = false
+
+    private func virtualDisplayRemovalBlocker(executing: Bool = false) -> String? {
+        if !executing && removingVirtualDisplay { return "removing" }
+        if hasActiveSessions { return "sessions" }
+        switch updater.state {
+        case .downloading, .verifying, .installing: return "update"
+        case .idle, .checking, .available, .error: break
+        }
+        if virtualRestoreTask != nil || (!executing && host.displayBusy) { return "config" }
+        return nil
+    }
+
+    /// 只在本机确有虚拟屏时出现。不可用时禁用并在标题里写明原因，读屏也能读到。
+    private func virtualDisplayMenuItem() -> NSMenuItem? {
+        guard removingVirtualDisplay || host.displays.hasVirtualDisplay else { return nil }
+        let blocker = virtualDisplayRemovalBlocker()
+        let title = blocker.map { AppLanguage.t("menu.removeVirtualBlocked", ["reason": AppLanguage.t("virtual.short.\($0)")]) }
+            ?? AppLanguage.t("menu.removeVirtual")
+        let item = NSMenuItem(title: title, action: blocker == nil ? #selector(confirmRemoveVirtualDisplay) : nil, keyEquivalent: "")
+        item.target = self
+        item.isEnabled = blocker == nil
+        item.toolTip = AppLanguage.t("virtual.confirmInfo")
+        return item
+    }
+
+    private func presentVirtualDisplayNotice(title: String, info: String) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = title
+        alert.informativeText = info
+        alert.addButton(withTitle: AppLanguage.t("update.ok")).keyEquivalent = "\r"
+        NonModalAlert.present(alert, tag: "virtual-display-notice")
+    }
+
+    @objc private func confirmRemoveVirtualDisplay() {
+        // 菜单打开后状态可能已变，弹窗前再核对一次。
+        if let blocker = virtualDisplayRemovalBlocker() {
+            presentVirtualDisplayNotice(title: AppLanguage.t("virtual.blockedTitle"), info: AppLanguage.t("virtual.busy.\(blocker)"))
+            return
+        }
+        guard host.displays.hasVirtualDisplay else { return }
+        let revision = host.displays.virtualRevision
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = AppLanguage.t("virtual.confirmTitle")
+        alert.informativeText = AppLanguage.t("virtual.confirmInfo")
+        // 取消是默认按钮（回车），移除需明确点击。
+        alert.addButton(withTitle: AppLanguage.t("virtual.cancel")).keyEquivalent = "\r"
+        let remove = alert.addButton(withTitle: AppLanguage.t("virtual.remove"))
+        remove.hasDestructiveAction = true
+        remove.keyEquivalent = ""
+        NonModalAlert.present(alert, tag: "virtual-display-remove", onResponse: { [weak self] response in
+            guard response == .alertSecondButtonReturn else { return }
+            self?.removeVirtualDisplay(revision: revision)
+        })
+    }
+
+    private func removeVirtualDisplay(revision: UInt64) {
+        // 确认框停留期间可能有会话接入、更新开始或配置开始。
+        if let blocker = virtualDisplayRemovalBlocker() {
+            presentVirtualDisplayNotice(title: AppLanguage.t("virtual.blockedTitle"), info: AppLanguage.t("virtual.busy.\(blocker)"))
+            return
+        }
+        guard host.displays.hasVirtualDisplay else { return }
+        removingVirtualDisplay = true
+        Task { [weak self] in
+            guard let self else { return }
+            var failure: String?
+            do {
+                try await self.host.removeVirtualDisplayLocally(revision: revision) {
+                    self.virtualDisplayRemovalBlocker(executing: true) == nil
+                }
+                if self.host.displays.hasVirtualDisplay { failure = AppLanguage.t("virtual.stillPresent") }
+            } catch let error as PlatformError where error.status == 409 {
+                let reason = self.virtualDisplayRemovalBlocker(executing: true) ?? "config"
+                failure = AppLanguage.t("virtual.busy.\(reason)")
+            } catch {
+                failure = error.localizedDescription
+            }
+            self.removingVirtualDisplay = false
+            self.mainWindow?.model.refreshLocal()
+            if let menu = self.openMenu { self.menuNeedsUpdate(menu) }
+            if let failure {
+                self.presentVirtualDisplayNotice(title: AppLanguage.t("virtual.failedTitle"), info: failure)
+            }
+        }
     }
 
     @objc private func changeLanguage(_ sender: NSMenuItem) {

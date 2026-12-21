@@ -848,7 +848,27 @@ final class HostController {
         return [:] as [String: String]
     }
 
+    private var displayMutationsInFlight = 0
+    var displayBusy: Bool { displayMutationsInFlight > 0 || pendingVirtualUsers > 0 }
+
+    func removeVirtualDisplayLocally(revision: UInt64, canRemove: () -> Bool) async throws {
+        try await runDisplayMutation {
+            // 等待断开还原结束后再复核。旧确认框不能移除后来创建的同名屏幕。
+            guard displayMutationsInFlight == 1, pendingVirtualUsers == 0,
+                  displays.hasVirtualDisplay, displays.virtualRevision == revision,
+                  media.sessionCount == 0, canRemove() else {
+                throw PlatformError("Display state changed. Try again.", status: 409)
+            }
+            try displays.removeVirtual()
+            temporaryCleanup?.cancel()
+            temporaryCleanup = nil
+        }
+        displayError = nil
+    }
+
     private func runDisplayMutation(_ body: () async throws -> Void) async throws {
+        displayMutationsInFlight += 1
+        defer { displayMutationsInFlight -= 1 }
         let hadPendingRestore = restoreTask != nil
         await waitForCancelledDisplayRestore()
         do {
