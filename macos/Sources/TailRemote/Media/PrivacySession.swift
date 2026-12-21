@@ -1,6 +1,31 @@
 import CoreGraphics
 import Foundation
 
+/// 编号只在当前媒体连接内有效。关闭先到时也记住编号，防止排队的旧请求重新遮屏。
+struct PrivacyCommands {
+    enum Action { case on, off, ping }
+    private(set) var number: UInt64 = 0
+    private var open = false
+
+    mutating func accept(_ message: String) -> Action? {
+        let parts = message.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 3, parts[0] == "privacy", let n = UInt64(parts[2]), n > 0,
+              String(n) == parts[2] else { return nil }
+        switch parts[1] {
+        case "on" where n > number:
+            number = n
+            open = true
+            return .on
+        case "off" where n > number || (n == number && open):
+            number = n
+            open = false
+            return .off
+        case "ping" where n == number && open: return .ping
+        default: return nil
+        }
+    }
+}
+
 /// 仅由已出画的媒体会话申请。准备期间窗口透明，关闭和超时不等待采集队列。
 @MainActor
 final class PrivacySession {

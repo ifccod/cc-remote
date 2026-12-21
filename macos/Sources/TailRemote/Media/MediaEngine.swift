@@ -415,16 +415,19 @@ final class MediaEngine {
     }
 
     private func handlePrivacy(_ command: String, id: String) {
-        guard let session = sessions[id] else { return }
-        switch command {
-        case "privacy:off":
+        guard let session = sessions[id], let action = session.privacyCommands.accept(command) else { return }
+        let number = session.privacyCommands.number
+        switch action {
+        case .off:
             session.privacySetup?.cancel()
             session.privacySetup = nil
-            if privacy.owner == id { privacy.stop(id: id) } else { session.sendMessage("privacy:off") }
-        case "privacy:ping":
+            privacy.stop(id: id)
+        case .ping:
             privacy.heartbeat(id: id)
-        case "privacy:on":
-            guard session.privacySetup == nil, privacy.owner == nil else { return }
+        case .on:
+            // 快速重开时先收回本会话上一轮的遮罩，旧轮回复由控制端按编号丢弃。
+            session.privacySetup?.cancel()
+            privacy.stop(id: id)
             session.privacySetup = Task { @MainActor [weak self, weak session] in
                 guard !Task.isCancelled, let self, let session, self.sessions[id] === session else { return }
                 defer { if !Task.isCancelled { session.privacySetup = nil } }
@@ -435,7 +438,7 @@ final class MediaEngine {
                         }
                     }, exclude: { ids in
                         try await session.serializedSwitch { [weak self] in
-                            guard let self, self.privacy.owner == id, self.sessions[id] === session else { throw CancellationError() }
+                            guard let self, self.privacy.owner == id, session.privacyCommands.number == number, self.sessions[id] === session else { throw CancellationError() }
                             try await session.capture.excludePrivacyWindows(ids)
                         }
                     }, reveal: {
@@ -451,9 +454,8 @@ final class MediaEngine {
                                 try await session.capture.restoreDisplayFilter()
                             }
                         }
-                    }, report: { [weak session] in session?.sendMessage($0) })
+                    }, report: { [weak session] in session?.sendMessage("\($0):\(number)") })
             }
-        default: break
         }
     }
 
@@ -529,6 +531,7 @@ private final class ActiveSession {
     var didStart: (() -> Void)?
     var didFail: ((Error) -> Void)?
 
+    var privacyCommands = PrivacyCommands()
     var privacySetup: Task<Void, Never>?
     var privacyCommand: ((String) -> Void)?
     private var viewerReady = false
@@ -719,7 +722,7 @@ private final class ActiveSession {
                 self.capture.viewerHasPicture()
             } else if data == Self.requestKeyframe {
                 self.capture.requestKeyframe()
-            } else if data.count <= 16, let command = String(data: data, encoding: .utf8), command.hasPrefix("privacy:") {
+            } else if data.count <= 33, let command = String(data: data, encoding: .utf8), command.hasPrefix("privacy:") {
                 self.privacyCommand?(command)
             }
         }

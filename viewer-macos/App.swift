@@ -200,6 +200,7 @@ import VideoToolbox
     private var fitStarted = false
     private var smart: Bool { host?.platform == "macos" && display.indexOfSelectedItem == host?.displays.count }
 
+    private var privacyNumber: UInt64 = 0
     private var privacyRequested = false
     private var privacyConfirmed = false
     private var privacyTimer: Timer?
@@ -302,11 +303,16 @@ import VideoToolbox
         viewer.host = try! JSONDecoder().decode(Host.self, from: capable)
         let privacyAction = #selector(togglePrivacy)
         precondition(viewer.moreMenu().items.first { $0.action == privacyAction }?.title == "开启主机防窥…")
+        viewer.privacyNumber = 2
         viewer.privacyRequested = true
+        viewer.privacyReply("privacy:on:1")
         viewer.privacyReply("privacy:on")
+        precondition(!viewer.privacyConfirmed, "上一轮或无编号的回执不能确认防窥")
+        viewer.privacyReply("privacy:on:2")
+        viewer.privacyReply("privacy:off:1")
         precondition(viewer.privacyConfirmed && viewer.moreMenu().items.first { $0.action == privacyAction }?.title == "关闭防窥，恢复主机显示")
-        viewer.privacyReply("privacy:local")
-        viewer.privacyReply("privacy:on") // 过期确认不能恢复开启状态。
+        viewer.privacyReply("privacy:local:2")
+        viewer.privacyReply("privacy:on:2") // 过期确认不能恢复开启状态。
         precondition(!viewer.privacyConfirmed && !viewer.privacyRequested)
         viewer.endPrivacy()
         viewer.host = nil
@@ -815,17 +821,19 @@ import VideoToolbox
         alert.addButton(withTitle: "开启防窥").keyEquivalent = ""
         alert.beginSheetModal(for: window) { [weak self, weak peer] result in
             guard result == .alertSecondButtonReturn, let self, let peer, self.receiver === peer, peer.ready else { return }
+            self.privacyNumber += 1
+            let number = self.privacyNumber
             self.privacyRequested = true
             self.privacyNotice = "防窥等待确认"
             self.lastPrivacyReply = ProcessInfo.processInfo.systemUptime
             self.renderStats()
-            guard peer.sendPrivacy("privacy:on") else { self.endPrivacy("防窥请求未送达"); return }
+            guard peer.sendPrivacy("privacy:on:\(number)") else { self.endPrivacy("防窥请求未送达"); return }
             let timer = Timer(timeInterval: 2, repeats: true) { [weak self, weak peer] _ in
                 Task { @MainActor [weak self, weak peer] in
-                    guard let self, let peer, self.receiver === peer, self.privacyRequested else { return }
+                    guard let self, let peer, self.receiver === peer, self.privacyRequested, self.privacyNumber == number else { return }
                     if ProcessInfo.processInfo.systemUptime - self.lastPrivacyReply > 7 {
                         self.endPrivacy("防窥未确认，已请求恢复")
-                    } else if self.privacyConfirmed { peer.sendPrivacy("privacy:ping") }
+                    } else if self.privacyConfirmed { peer.sendPrivacy("privacy:ping:\(number)") }
                 }
             }
             self.privacyTimer = timer
@@ -834,7 +842,7 @@ import VideoToolbox
     }
 
     private func endPrivacy(_ notice: String? = nil) {
-        if privacyRequested { receiver?.sendPrivacy("privacy:off") }
+        if privacyRequested { receiver?.sendPrivacy("privacy:off:\(privacyNumber)") }
         privacyTimer?.invalidate()
         privacyTimer = nil
         privacyRequested = false
@@ -844,11 +852,9 @@ import VideoToolbox
     }
 
     private func privacyReply(_ text: String) {
-        guard privacyRequested else {
-            if text == "privacy:on" { receiver?.sendPrivacy("privacy:off") }
-            return
-        }
-        switch text {
+        let suffix = ":\(privacyNumber)"
+        guard privacyRequested, text.hasSuffix(suffix) else { return }
+        switch text.dropLast(suffix.count) {
         case "privacy:on":
             lastPrivacyReply = ProcessInfo.processInfo.systemUptime
             privacyConfirmed = true

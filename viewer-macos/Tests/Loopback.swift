@@ -448,7 +448,7 @@ import CryptoKit
             var steadyStartStats: (atNs: UInt64, stats: [String: Any])?
             while true {
                 if receiver.ready && !sent {
-                    if !benchmark { precondition(receiver.sendPrivacy("privacy:on")) }
+                    if !benchmark { precondition(receiver.sendPrivacy("privacy:on:1")) }
                     input.key(55, down: true, mods: 8)
                     input.key(8, down: true, mods: 8)
                     input.pointer(CGPoint(x: 0.5, y: 1), mods: 0, button: 2, down: true)
@@ -457,7 +457,7 @@ import CryptoKit
                     input.release()
                     input.perform(.missionControl)
                     input.perform(.showDesktop)
-                    if !benchmark { precondition(receiver.sendPrivacy("privacy:off")) }
+                    if !benchmark { precondition(receiver.sendPrivacy("privacy:off:1")) }
                     _ = sender.sendDataChannelText(#"{"type":"cursor-shape","cursor":"text"}"#)
                     sent = true
                 }
@@ -604,7 +604,7 @@ import CryptoKit
             }
             if !benchmark {
                 collector.checkChannelOrdering()
-                precondition(privacyReplies.sorted() == ["privacy:off", "privacy:on"], "防窥控制消息回环失败")
+                precondition(privacyReplies.sorted() == ["privacy:off:1", "privacy:on:1"], "防窥控制消息回环失败")
                 print("防窥开关和键鼠释放同通道回环通过")
             }
         }

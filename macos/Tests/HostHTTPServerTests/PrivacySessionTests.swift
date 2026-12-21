@@ -3,6 +3,24 @@ import XCTest
 
 // 不创建屏幕遮罩、不注册热键、不采集桌面。
 final class PrivacySessionTests: XCTestCase {
+    func testDelayedRequestsCannotReopenOrEndAnotherRound() {
+        var commands = PrivacyCommands()
+        for invalid in ["privacy:on", "privacy:on:0", "privacy:on:01", "privacy:on:-1", "privacy:on:1:", "privacy:ping:1"] {
+            XCTAssertNil(commands.accept(invalid))
+        }
+        XCTAssertEqual(commands.accept("privacy:off:1"), .off)
+        XCTAssertNil(commands.accept("privacy:on:1"))
+        XCTAssertEqual(commands.accept("privacy:on:2"), .on)
+        XCTAssertNil(commands.accept("privacy:on:2"))
+        XCTAssertEqual(commands.accept("privacy:on:3"), .on)
+        XCTAssertNil(commands.accept("privacy:off:2"))
+        XCTAssertNil(commands.accept("privacy:ping:2"))
+        XCTAssertEqual(commands.accept("privacy:ping:3"), .ping)
+        XCTAssertEqual(commands.accept("privacy:off:3"), .off)
+        XCTAssertNil(commands.accept("privacy:ping:3"))
+        XCTAssertNil(commands.accept("privacy:on:3"))
+    }
+
     @MainActor
     func testRequiresPermissionSingleSessionAndFirstPicture() async {
         let privacy = PrivacySession()
