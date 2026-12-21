@@ -56,13 +56,16 @@ final class AudioToolboxOpusEncoder {
             return nil
         }
 
+        // TailRTC 每槽 512 字节，发送端预留 32 字节。此属性单位为比特，且会重设码率。
+        let size = UInt32(MemoryLayout<UInt32>.size)
+        var packetBits: UInt32 = 480 * 8
+        if AudioConverterSetProperty(conv, kAudioCodecPropertyPacketSizeLimitForVBR, size, &packetBits) != noErr {
+            // 旧系统不支持 VBR 上限时，128 kbps 恒定码率每 20 ms 为 320 字节。
+            var mode = UInt32(kAudioCodecBitRateControlMode_Constant)
+            _ = AudioConverterSetProperty(conv, kAudioCodecPropertyBitRateControlMode, size, &mode)
+        }
         var bitrate: UInt32 = 128_000
-        _ = AudioConverterSetProperty(
-            conv,
-            kAudioConverterEncodeBitRate,
-            UInt32(MemoryLayout<UInt32>.size),
-            &bitrate
-        )
+        _ = AudioConverterSetProperty(conv, kAudioConverterEncodeBitRate, size, &bitrate)
         self.converter = conv
     }
 
