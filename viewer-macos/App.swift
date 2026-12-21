@@ -64,6 +64,10 @@ import VideoToolbox
         let first = app.create(), second = app.create()
         first.checkLayout()
         second.checkLayout()
+        // 浮条位置各窗口独立。
+        first.placeChrome(center: .zero)
+        precondition(first.chromeAnchor != nil && second.chromeAnchor == nil, "浮条位置在窗口间串用")
+        first.resetChrome()
         precondition(first.window !== second.window && app.sessions.count == 2)
         first.window.close()
         precondition(app.sessions.count == 1 && app.sessions.first === second)
@@ -103,6 +107,14 @@ import VideoToolbox
     private let form = NSStackView()
     private let bar = NSStackView()
     private lazy var chrome = FloatingBar(content: bar)
+    // 浮条位置每个窗口独立、不持久化。nil 为默认顶部居中；否则为浮条中心在画面中的比例（x 从左、y 从上）。
+    private(set) var chromeAnchor: CGPoint?
+    private let grip = BarGrip()
+    private let chromeGuide = NSLayoutGuide()
+    private var chromeDefault = [NSLayoutConstraint](), chromePlaced = [NSLayoutConstraint]()
+    private var chromeDragOrigin: CGPoint?
+    // 低于状态文字的抗压缩（248/249）：夹边时只平移浮条，不挤压文字和按钮。
+    private static let chromePositionPriority = NSLayoutConstraint.Priority(200)
     // A pasted link can itself contain a credential. Preview only its parsed origin.
     private let address = NSSecureTextField(), code = NSSecureTextField()
     private let entry = NSTextField(labelWithString: "等待输入访问口令或地址")
@@ -121,10 +133,10 @@ import VideoToolbox
         var fallback: Bool { self != .systemKeys }
         var value: Bool { UserDefaults.standard.object(forKey: rawValue) as? Bool ?? fallback }
     }
-    private static let inputHint = "切换远程桌面、打开调度中心或显示桌面，请点顶部浮条「桌面操作」。三指和四指手势留给本机。按 ⌃⌥Esc 可释放键鼠。"
+    private static let inputHint = "切换远程桌面、打开调度中心或显示桌面，请点浮条「桌面操作」。三指和四指手势留给本机。按 ⌃⌥Esc 可释放键鼠。"
     private static let gesturesHelp = "双指捏合、轻点两下或旋转作用于远程画面。关闭后仍可双指滚动。"
     private static let autoCaptureHelp = "关闭后需单击画面才会接管键鼠。按 ⌃⌥Esc 可释放。"
-    private let status = NSTextField(wrappingLabelWithString: "点“连接”后，可在顶部浮条调整显示器和画质。")
+    private let status = NSTextField(wrappingLabelWithString: "点“连接”后，可在浮条调整显示器和画质。拖动左侧把手可移动浮条。")
     private let state = NSTextField(labelWithString: "本机控制")
     private let stats = NSTextField(labelWithString: "等待首帧…")
     private lazy var connect = NSButton(title: "连接", target: self, action: #selector(begin))
@@ -338,6 +350,68 @@ import VideoToolbox
         let wide = viewer.chrome.frame
         precondition(abs(wide.midX - viewer.desktop.bounds.midX) < 1 && wide.width >= chrome.width && wide.width < 900 && abs(wide.maxY - viewer.desktop.bounds.maxY + 9) < 1,
             "浮条在大窗口位置或宽度错误")
+        // 拖柄：明确把手、读屏可用，并自己接住点击，拖动不会落到画面上发往远端。
+        let grip = viewer.grip
+        precondition(viewer.bar.arrangedSubviews.first === grip && grip.accessibilityRole() == .handle
+            && grip.accessibilityLabel()?.isEmpty == false && (grip.accessibilityCustomActions()?.count ?? 0) == 4
+            && !grip.mouseDownCanMoveWindow && grip.menu?.items.first?.title == BarGrip.resetTitle, "浮条拖柄缺失或不可访问")
+        let gripPoint = viewer.desktop.convert(NSPoint(x: grip.frame.midX, y: grip.frame.midY), from: grip.superview)
+        precondition(viewer.desktop.hitTest(root.convert(gripPoint, from: viewer.desktop)) === grip, "拖柄未接住点击")
+        func onScreen(_ r: CGRect) -> Bool { viewer.desktop.bounds.insetBy(dx: 7.5, dy: 7.5).contains(r) }
+        func intact(_ c: CGRect) -> Bool {
+            buttons.filter { !$0.isHidden }.allSatisfy { b in
+                let r = b.convert(b.bounds, to: viewer.desktop)
+                return c.insetBy(dx: -0.5, dy: -0.5).contains(r) && r.width + 0.5 >= b.fittingSize.width
+            }
+        }
+        // 拖出左下角：夹回画面内，按钮完整，改为就近唤出。
+        viewer.placeChrome(center: CGPoint(x: -400, y: -400))
+        viewer.settleChrome()
+        let corner = viewer.chrome.frame
+        precondition(onScreen(corner) && corner.minX < 12 && corner.minY < 12 && intact(corner) && !viewer.desktop.toolbarDocked, "浮条拖出边界后未夹回画面内")
+        let cornerAnchor = viewer.chromeAnchor
+        for size in [viewer.window.contentMinSize, NSSize(width: 1600, height: 1000)] {
+            viewer.window.setContentSize(size)
+            root.layoutSubtreeIfNeeded()
+            let f = viewer.chrome.frame
+            precondition(onScreen(f) && intact(f) && viewer.chromeAnchor == cornerAnchor, "缩放后浮条出界、按钮被挤压或位置丢失")
+        }
+        // 拖到画面中部：停在松手处；缩放后保持相对位置。
+        viewer.window.setContentSize(NSSize(width: 1280, height: 800))
+        root.layoutSubtreeIfNeeded()
+        func mouse(_ type: NSEvent.EventType, _ p: CGPoint, clicks: Int = 1) -> NSEvent {
+            NSEvent.mouseEvent(with: type, location: p, modifierFlags: [], timestamp: 0, windowNumber: viewer.window.windowNumber,
+                               context: nil, eventNumber: 0, clickCount: clicks, pressure: 1)!
+        }
+        viewer.resetChrome()
+        let start = CGPoint(x: 40, y: 700)
+        grip.mouseDown(with: mouse(.leftMouseDown, start))
+        grip.mouseDragged(with: mouse(.leftMouseDragged, CGPoint(x: 41, y: 701)))
+        precondition(viewer.chromeAnchor == nil, "轻微抖动不应移动浮条")
+        let end = CGPoint(x: start.x + 760 - viewer.chrome.frame.midX, y: start.y + 300 - viewer.chrome.frame.midY)
+        grip.mouseDragged(with: mouse(.leftMouseDragged, end))
+        precondition(viewer.desktop.draggingToolbar, "拖动时禁止重新接管远端")
+        grip.mouseUp(with: mouse(.leftMouseUp, end))
+        precondition(!viewer.desktop.draggingToolbar, "松开后应恢复正常接管逻辑")
+        let placed = viewer.chrome.frame
+        precondition(abs(placed.midX - 760) < 1 && abs(placed.midY - 300) < 1, "浮条未停在拖到的位置")
+        viewer.window.setContentSize(NSSize(width: 1600, height: 1000))
+        root.layoutSubtreeIfNeeded()
+        let scaled = viewer.chrome.frame, area = viewer.desktop.bounds
+        precondition(abs(scaled.midX / area.width - 760.0 / 1280) < 0.01 && abs((area.maxY - scaled.midY) / area.height - 500.0 / 800) < 0.01
+            && onScreen(scaled), "缩放后未保持相对位置")
+        // 接管时浮条隐藏：移位后在浮条附近唤出，画面顶边不再误触；默认位置仍是整条顶边。
+        precondition(Desktop.revealsToolbar(at: CGPoint(x: scaled.midX, y: scaled.minY - 20), toolbar: scaled, in: area, docked: false)
+            && !Desktop.revealsToolbar(at: CGPoint(x: area.midX, y: area.maxY - 10), toolbar: scaled, in: area, docked: false)
+            && Desktop.revealsToolbar(at: CGPoint(x: 10, y: area.maxY - 10), toolbar: .zero, in: area, docked: true), "移位后浮条无法唤出")
+        // 读屏自定义操作与右键/双击复位。
+        _ = grip.accessibilityCustomActions()?.first { $0.name == "移到底部居中" }?.handler?()
+        let bottom = viewer.chrome.frame
+        precondition(abs(bottom.midX - area.midX) < 1 && bottom.minY < 12 && onScreen(bottom), "读屏移动浮条失败")
+        grip.mouseDown(with: mouse(.leftMouseDown, start, clicks: 2))
+        let home = viewer.chrome.frame
+        precondition(viewer.chromeAnchor == nil && viewer.desktop.toolbarDocked && abs(home.midX - area.midX) < 1
+            && abs(home.maxY - area.maxY + 9) < 1, "浮条复位失败")
         viewer.window.setContentSize(viewer.window.contentMinSize)
         decodedFps = 0
         precondition(decodedRate == "0 fps")
@@ -453,11 +527,39 @@ import VideoToolbox
         desktop.addSubview(chrome)
         desktop.toolbar = chrome
         bar.orientation = .horizontal
-        bar.edgeInsets = NSEdgeInsets(top: 5, left: 12, bottom: 5, right: 6)
+        bar.edgeInsets = NSEdgeInsets(top: 5, left: 4, bottom: 5, right: 6)
         bar.spacing = 2
         bar.setAccessibilityElement(true)
         bar.setAccessibilityRole(.toolbar)
         bar.setAccessibilityLabel("远程控制浮条")
+        bar.addArrangedSubview(grip)
+        bar.setCustomSpacing(6, after: grip)
+        grip.onBegin = { [weak self] in
+            guard let self else { return }
+            self.desktop.draggingToolbar = true
+            self.desktop.releaseControl()
+            self.desktop.layoutSubtreeIfNeeded()
+            let f = self.chrome.frame
+            self.chromeDragOrigin = CGPoint(x: f.midX, y: f.midY)
+        }
+        grip.onMove = { [weak self] start, now in
+            guard let self, let origin = self.chromeDragOrigin else { return }
+            let a = self.desktop.convert(start, from: nil), b = self.desktop.convert(now, from: nil)
+            self.placeChrome(center: CGPoint(x: origin.x + b.x - a.x, y: origin.y + b.y - a.y))
+            self.desktop.layoutSubtreeIfNeeded()
+        }
+        grip.onEnd = { [weak self] moved in
+            self?.desktop.draggingToolbar = false
+            self?.chromeDragOrigin = nil
+            if moved { self?.settleChrome() }
+        }
+        grip.onReset = { [weak self] in self?.resetChrome() }
+        grip.onPlace = { [weak self] spot in
+            guard let self else { return }
+            let b = self.desktop.bounds
+            self.placeChrome(center: CGPoint(x: spot.x * b.width, y: b.maxY - spot.y * b.height))
+            self.settleChrome()
+        }
         let liveDot = NSImageView(image: NSImage(systemSymbolName: "circle.fill", accessibilityDescription: nil)!
             .withSymbolConfiguration(.init(pointSize: 7, weight: .regular))!)
         liveDot.contentTintColor = .systemGreen
@@ -492,13 +594,71 @@ import VideoToolbox
         }
         let hug = chrome.widthAnchor.constraint(equalToConstant: 0)
         hug.priority = .init(1)
-        NSLayoutConstraint.activate([form.centerXAnchor.constraint(equalTo: root.centerXAnchor), form.centerYAnchor.constraint(equalTo: root.centerYAnchor),
-            chrome.centerXAnchor.constraint(equalTo: desktop.centerXAnchor), chrome.topAnchor.constraint(equalTo: desktop.topAnchor, constant: 9),
+        // 位置：默认顶部居中；拖动后按比例参考框的右下角摆放，缩放和全屏时保持相对位置。
+        // 必需约束把浮条夹在安全区内 8pt（全屏刘海、最小窗口都不出界）。
+        desktop.addLayoutGuide(chromeGuide)
+        let guideRest = [chromeGuide.widthAnchor.constraint(equalToConstant: 0), chromeGuide.heightAnchor.constraint(equalToConstant: 0)]
+        guideRest.forEach { $0.priority = .init(1) }
+        chromeDefault = [chrome.centerXAnchor.constraint(equalTo: desktop.centerXAnchor), chrome.topAnchor.constraint(equalTo: desktop.topAnchor, constant: 9)]
+        chromeDefault.forEach { $0.priority = Self.chromePositionPriority }
+        let safe = desktop.safeAreaLayoutGuide
+        NSLayoutConstraint.activate(guideRest + chromeDefault + [
+            form.centerXAnchor.constraint(equalTo: root.centerXAnchor), form.centerYAnchor.constraint(equalTo: root.centerYAnchor),
+            chromeGuide.leadingAnchor.constraint(equalTo: desktop.leadingAnchor), chromeGuide.topAnchor.constraint(equalTo: desktop.topAnchor),
+            chrome.leadingAnchor.constraint(greaterThanOrEqualTo: safe.leadingAnchor, constant: 8),
+            chrome.trailingAnchor.constraint(lessThanOrEqualTo: safe.trailingAnchor, constant: -8),
+            chrome.topAnchor.constraint(greaterThanOrEqualTo: safe.topAnchor, constant: 8),
+            chrome.bottomAnchor.constraint(lessThanOrEqualTo: safe.bottomAnchor, constant: -8),
             chrome.widthAnchor.constraint(lessThanOrEqualTo: desktop.widthAnchor, constant: -24), hug])
         desktop.captureChanged = { [weak self] text in
             self?.state.stringValue = text
             if text.hasPrefix("本机") { self?.chrome.isHidden = false }
         }
+    }
+
+    // MARK: 浮条位置
+
+    /// 把浮条中心放到画面坐标 center；超出部分由必需约束夹回画面内。
+    func placeChrome(center: CGPoint) {
+        let b = desktop.bounds
+        guard b.width > 0, b.height > 0 else { return }
+        chromeAnchor = CGPoint(x: center.x / b.width, y: (b.maxY - center.y) / b.height)
+        applyChromeAnchor()
+    }
+
+    /// 按实际（已夹紧）位置记下相对比例，之后缩放、全屏都按这个比例摆放。
+    func settleChrome() {
+        guard chromeAnchor != nil else { return }
+        desktop.layoutSubtreeIfNeeded()
+        let f = chrome.frame
+        placeChrome(center: CGPoint(x: f.midX, y: f.midY))
+        desktop.layoutSubtreeIfNeeded()
+    }
+
+    func resetChrome() {
+        chromeAnchor = nil
+        applyChromeAnchor()
+        desktop.layoutSubtreeIfNeeded()
+    }
+
+    private func applyChromeAnchor() {
+        NSLayoutConstraint.deactivate(chromeDefault + chromePlaced)
+        chromePlaced = []
+        if let a = chromeAnchor {
+            // 比例为 0 的乘数不合法，取极小值；贴边由夹边约束兜底。
+            let fx = min(max(a.x, 0.001), 1), fy = min(max(a.y, 0.001), 1)
+            let x = chrome.centerXAnchor.constraint(equalTo: chromeGuide.trailingAnchor)
+            let y = chrome.centerYAnchor.constraint(equalTo: chromeGuide.bottomAnchor)
+            x.priority = Self.chromePositionPriority
+            y.priority = Self.chromePositionPriority
+            chromePlaced = [chromeGuide.widthAnchor.constraint(equalTo: desktop.widthAnchor, multiplier: fx),
+                            chromeGuide.heightAnchor.constraint(equalTo: desktop.heightAnchor, multiplier: fy), x, y]
+            NSLayoutConstraint.activate(chromePlaced)
+        } else {
+            NSLayoutConstraint.activate(chromeDefault)
+        }
+        desktop.toolbarDocked = chromeAnchor == nil
+        chrome.isHidden = false
     }
 
     @objc private func refresh() {
@@ -612,7 +772,10 @@ import VideoToolbox
     }
 
     private func popUp(_ menu: NSMenu, below sender: NSView) {
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.isFlipped ? sender.bounds.maxY + 6 : -6), in: sender)
+        let button = sender.convert(sender.bounds, to: desktop)
+        let below = button.minY - 6
+        let y = below >= menu.size.height ? below : min(desktop.bounds.maxY, button.maxY + 6 + menu.size.height)
+        menu.popUp(positioning: nil, at: NSPoint(x: button.minX, y: y), in: desktop)
     }
 
     @objc private func switchDisplay(_ sender: NSButton) {
@@ -838,7 +1001,8 @@ import VideoToolbox
         statsPopover.contentViewController = controller
         statsPopover.delegate = self
         statsPopover.behavior = .transient
-        statsPopover.show(relativeTo: sender.bounds, of: sender, preferredEdge: sender.isFlipped ? .maxY : .minY)
+        let above = chrome.frame.midY < desktop.bounds.midY
+        statsPopover.show(relativeTo: sender.bounds, of: sender, preferredEdge: above != sender.isFlipped ? .maxY : .minY)
         renderStats()
         sampleHostStats()
     }
@@ -888,7 +1052,10 @@ import VideoToolbox
         button.toolTip = help
         button.setAccessibilityLabel(help)
     }
-    func windowDidResignKey(_ notification: Notification) { desktop.releaseControl() }
+    func windowDidResignKey(_ notification: Notification) {
+        grip.finishDrag()
+        desktop.releaseControl()
+    }
     func releaseFocus() { desktop.releaseControl() }
     func windowWillClose(_ notification: Notification) {
         disconnect()
@@ -898,6 +1065,7 @@ import VideoToolbox
     @objc func newWindowForTab(_ sender: Any?) { owner?.newTab() }
 
     private func stopStream(keepPause: Bool = false) {
+        grip.finishDrag()
         if privacyRequested || privacyNotice != nil { endPrivacy() }
         resize?.invalidate()
         watchdog?.invalidate()
@@ -1314,5 +1482,88 @@ import VideoToolbox
         if surface is NSVisualEffectView {
             layer?.shadowPath = CGPath(roundedRect: bounds, cornerWidth: Self.radius, cornerHeight: Self.radius, transform: nil)
         }
+    }
+}
+
+/// 浮条拖柄：拖动移位，双击或右键菜单复位到顶部居中；读屏用户可用自定义操作移动。
+/// 按下后在本视图内自行追踪鼠标，按下、拖动、松开都不会到达远程画面。
+@MainActor final class BarGrip: NSView {
+    static let resetTitle = "复位到顶部居中"
+    var onBegin: (() -> Void)?
+    /// 窗口坐标：按下点、当前点。
+    var onMove: ((NSPoint, NSPoint) -> Void)?
+    var onEnd: ((Bool) -> Void)?
+    var onReset: (() -> Void)?
+    /// 按比例放置：x 从左、y 从上，取值 0…1。
+    var onPlace: ((CGPoint) -> Void)?
+
+    init() {
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        let icon = NSImageView(image: NSImage(systemSymbolName: "line.3.horizontal", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 11, weight: .semibold)) ?? NSImage())
+        icon.contentTintColor = .secondaryLabelColor
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        icon.setAccessibilityElement(false)
+        addSubview(icon)
+        NSLayoutConstraint.activate([
+            widthAnchor.constraint(equalToConstant: 16), heightAnchor.constraint(equalToConstant: 26),
+            icon.centerXAnchor.constraint(equalTo: centerXAnchor), icon.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+        setContentHuggingPriority(.required, for: .horizontal)
+        setContentCompressionResistancePriority(.required, for: .horizontal)
+        toolTip = "拖动可移动浮条 · 双击\(Self.resetTitle)"
+        let menu = NSMenu(title: "浮条")
+        menu.addItem(withTitle: Self.resetTitle, action: #selector(resetFromMenu), keyEquivalent: "").target = self
+        self.menu = menu
+        setAccessibilityElement(true)
+        setAccessibilityRole(.handle)
+        setAccessibilityLabel("移动浮条")
+        setAccessibilityHelp("拖动可把浮条放到画面任意位置，双击复位到顶部居中。")
+        let spots: [(String, CGPoint?)] = [(Self.resetTitle, nil), ("移到底部居中", CGPoint(x: 0.5, y: 1)),
+                                           ("移到左上角", CGPoint(x: 0, y: 0)), ("移到右上角", CGPoint(x: 1, y: 0))]
+        setAccessibilityCustomActions(spots.map { name, spot in
+            NSAccessibilityCustomAction(name: name) { [weak self] in
+                if let spot { self?.onPlace?(spot) } else { self?.onReset?() }
+                return true
+            }
+        })
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    // 图标子视图不单独接收点击，整块都是把手。
+    override func hitTest(_ point: NSPoint) -> NSView? { frame.contains(point) ? self : nil }
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .openHand) }
+    @objc private func resetFromMenu() { onReset?() }
+
+    private var start: NSPoint?
+    private var moved = false
+
+    override func mouseDown(with event: NSEvent) {
+        if event.clickCount >= 2 { onReset?(); return }
+        start = event.locationInWindow
+        moved = false
+        onBegin?()
+        if window?.isVisible == true { NSCursor.closedHand.set() }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let start else { return }
+        let p = event.locationInWindow
+        guard moved || hypot(p.x - start.x, p.y - start.y) >= 3 else { return }
+        moved = true
+        onMove?(start, p)
+    }
+
+    override func mouseUp(with event: NSEvent) { finishDrag() }
+
+    func finishDrag() {
+        guard start != nil else { return }
+        start = nil
+        onEnd?(moved)
+        if window?.isVisible == true { NSCursor.openHand.set() }
     }
 }
