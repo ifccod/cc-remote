@@ -92,7 +92,7 @@ final class PlatformDisplays {
             if applyVirtualHook == nil || displayModeProvider != nil {
                 guard let id = activeVirtualDisplayID,
                       let mode = currentMode(for: id), Self.matches(mode, spec: spec) else {
-                    throw PlatformError("macOS activated the virtual display at the wrong pixel scale.")
+                    throw PlatformError.virtualScaleMismatch
                 }
             }
             virtualModeError = nil
@@ -140,13 +140,17 @@ final class PlatformDisplays {
     }
 
     func restoreVirtual(canRetry: () -> Bool = { true }) async throws {
-        // 启动或唤醒时 WindowServer 可能还不能创建虚拟屏。仅重试激活失败，手动配置仍立即返回错误。
+        // 会话正在使用临时匹配的分辨率，断开后由 restoreMatchedModes 还原。
+        if activeVirtualDisplayID != nil, settings.appliedModes?["virtual"] != nil, !canRetry() { return }
+        // 唤醒时屏幕可能已在线，但 WindowServer 尚未恢复正确的像素模式。
         for delay in [Duration.seconds(1), .seconds(3)] {
             do { return try await restoreVirtualOnce() }
-            catch let error as PlatformError where error == .virtualActivationFailed && activeVirtualDisplayID == nil {
+            catch let error as PlatformError where [PlatformError.virtualActivationFailed, .virtualScaleMismatch, .virtualModeActivationFailed].contains(error) {
+                guard canRetry() else { throw error }
+                let failedID = activeVirtualDisplayID
                 try await Task.sleep(for: delay)
-                // 等待期间用户可能已经手动配置或移除虚拟屏。下一次尝试也会重新读取配置。
-                guard activeVirtualDisplayID == nil, settings.virtualDisplay != nil else { return }
+                // 手动配置成功或移除会清空错误，不覆盖已经换过的屏幕。
+                guard virtualModeError != nil, settings.virtualDisplay != nil, activeVirtualDisplayID == failedID else { return }
                 guard !configuringVirtual, canRetry() else { throw error }
             }
         }
@@ -278,7 +282,7 @@ final class PlatformDisplays {
             if lastResult != .success { continue }
         }
         guard matched || (lastResult == .success && CGDisplayCopyDisplayMode(id).map { Self.matches($0, spec: spec) } == true) else {
-            throw PlatformError("macOS could not activate the requested virtual display mode at the requested pixel scale.")
+            throw PlatformError.virtualModeActivationFailed
         }
         if CGDisplayIsInMirrorSet(id) != 0 { try extendDisplay(id, origin: prepared.origin, bounds: prepared.bounds) }
         restoreSavedModes(prepared.savedModes)
@@ -521,6 +525,8 @@ private extension NSScreen {
 
 struct PlatformError: LocalizedError, Equatable {
     static let virtualActivationFailed = PlatformError("macOS could not activate the requested virtual display mode.")
+    static let virtualScaleMismatch = PlatformError("macOS activated the virtual display at the wrong pixel scale.")
+    static let virtualModeActivationFailed = PlatformError("macOS could not activate the requested virtual display mode at the requested pixel scale.")
     var errorDescription: String?
     var status: Int
     init(_ message: String, status: Int = 500) { errorDescription = message; self.status = status }

@@ -260,6 +260,57 @@ final class PlatformDisplaysTests: SettingsIsolatedTestCase {
     }
 
     @MainActor
+    func testWakePreservesSessionMatchUntilDisconnect() async throws {
+        let (displays, fake, _, dir) = try makeTempDisplays()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try await displays.setVirtual(width: 1920, height: 1080, hiDPI: false)
+        let id = try XCTUnwrap(displays.resolve("virtual"))
+        try await displays.match(id, width: 1180, height: 820, hiDPI: true)
+        let before = fake.appliedSpecs.count
+        try await displays.restoreVirtual(canRetry: { false })
+        XCTAssertEqual(fake.appliedSpecs.count, before)
+        XCTAssertEqual(fake.currentMode?.pixelWidth, 2360)
+        XCTAssertEqual(displays.row(id)?["canRestore"] as? Bool, true)
+        await displays.restoreMatchedModes()
+        XCTAssertEqual(fake.currentMode?.pixelWidth, 1920)
+        XCTAssertEqual(displays.row(id)?["canRestore"] as? Bool, false)
+    }
+
+    @MainActor
+    func testWakeRetriesTransientModeDriftOnlyWhileIdle() async throws {
+        let (displays, fake, _, dir) = try makeTempDisplays()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try await displays.setVirtual(width: 1710, height: 1074, hiDPI: true)
+        let apply = try XCTUnwrap(displays.applyVirtualHook)
+        for failure in [nil, PlatformError.virtualActivationFailed, .virtualModeActivationFailed] {
+            fake.currentMode = PlatformDisplayMode(id: 99, width: 1710, height: 1074,
+                                                  pixelWidth: 1710, pixelHeight: 1074, refreshRate: 60)
+            var calls = 0
+            displays.applyVirtualHook = { width, height, retina in
+                calls += 1
+                if calls == 1 {
+                    if let failure { throw failure }
+                    return // WindowServer 仍然给出 1x 模式。
+                }
+                try await apply(width, height, retina)
+            }
+            try await displays.restoreVirtual()
+            XCTAssertEqual(calls, 2)
+            XCTAssertEqual(fake.currentMode?.pixelWidth, 3420)
+            XCTAssertNil(displays.virtualModeError)
+        }
+        fake.currentMode = PlatformDisplayMode(id: 99, width: 1710, height: 1074,
+                                              pixelWidth: 1710, pixelHeight: 1074, refreshRate: 60)
+        var checks = 0
+        displays.applyVirtualHook = { _, _, _ in throw PlatformError.virtualActivationFailed }
+        do {
+            try await displays.restoreVirtual { checks += 1; return checks == 1 }
+            XCTFail("等待中新增会话时应停止重试")
+        } catch let error as PlatformError { XCTAssertEqual(error, .virtualActivationFailed) }
+        XCTAssertEqual(checks, 2)
+    }
+
+    @MainActor
     func testHostControllerScheduleDisplayRestoreAndCancellation() async throws {
         let (displays, fake, _, dir) = try makeTempDisplays()
         defer { try? FileManager.default.removeItem(at: dir) }
