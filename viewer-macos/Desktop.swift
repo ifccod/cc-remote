@@ -6,6 +6,9 @@ final class Desktop: NSView {
     var captureChanged: ((String) -> Void)?
     var controlChanged: ((Bool) -> Void)?
     var toolbar: NSView?
+    /// 浮条停在默认的顶部居中位置。拖走后改为在浮条附近唤出。
+    var toolbarDocked = true
+    var draggingToolbar = false
     var systemKeys = false {
         didSet {
             guard oldValue != systemKeys, controlling else { return }
@@ -184,7 +187,7 @@ final class Desktop: NSView {
     }
 
     private var inside: Bool {
-        guard focused, let window else { return false }
+        guard !draggingToolbar, focused, let window else { return false }
         let p = convert(window.mouseLocationOutsideOfEventStream, from: nil)
         if let toolbar, !toolbar.isHidden, toolbar.frame.contains(p) { return false }
         return bounds.contains(p) && video.frame.contains(p)
@@ -259,11 +262,19 @@ final class Desktop: NSView {
         return CGPoint(x: (p.x - rect.minX) / rect.width, y: (rect.maxY - p.y) / rect.height)
     }
 
+    /// 接管期间浮条自动隐藏。默认位置沿用整条顶边（距顶 65pt）唤出；
+    /// 拖到别处后，鼠标回到浮条四周 48pt 内即重新出现，不会在画面中部大面积误触。
+    static func revealsToolbar(at p: CGPoint, toolbar: CGRect, in bounds: CGRect, docked: Bool) -> Bool {
+        docked ? p.y >= bounds.maxY - 65 : toolbar.insetBy(dx: -48, dy: -48).contains(p)
+    }
+
     override func mouseEntered(with event: NSEvent) { enter() }
     override func mouseExited(with event: NSEvent) { releaseControl() }
     override func mouseMoved(with event: NSEvent) {
         let local = convert(event.locationInWindow, from: nil)
-        if let toolbar { toolbar.isHidden = controlling && local.y < bounds.maxY - 65 }
+        if let toolbar {
+            toolbar.isHidden = controlling && !Self.revealsToolbar(at: local, toolbar: toolbar.frame, in: bounds, docked: toolbarDocked)
+        }
         // AppKit 会在跨越子视图时把光标重置为箭头，接管期间每次移动重新设置。
         if controlling {
             let overBar = toolbar.map { !$0.isHidden && $0.frame.contains(local) } == true
