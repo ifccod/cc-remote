@@ -311,6 +311,69 @@ final class PlatformDisplaysTests: SettingsIsolatedTestCase {
     }
 
     @MainActor
+    func testTemporaryDisplayIsNeverSavedOrRecreatedByResize() async throws {
+        let (displays, fake, url, dir) = try makeTempDisplays()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let host = HostController(displays: displays)
+        host.temporaryOfferTimeout = .milliseconds(50)
+        let original = Data(#"{"keep":true}"#.utf8)
+        try original.write(to: url)
+        func post(resizeOnly: Bool) async throws -> Int {
+            let body = try JSONSerialization.data(withJSONObject: ["width": 1180, "height": 820, "hiDPI": true, "resizeOnly": resizeOnly] as [String: Any])
+            let response = await host.handle(HostRequest(method: "POST", path: "/api/displays/temporary", body: body,
+                local: true, direct: false, directToken: nil, clientIP: nil, hostHeader: "localhost"))
+            return response.status
+        }
+        let create = try await post(resizeOnly: false)
+        XCTAssertEqual(create, 200)
+        XCTAssertEqual(displays.row(fake.id)?["temporary"] as? Bool, true)
+        let resize = try await post(resizeOnly: true)
+        XCTAssertEqual(resize, 200)
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertNil(displays.resolve("virtual"))
+        let late = try await post(resizeOnly: true)
+        XCTAssertEqual(late, 404)
+        try await displays.restoreVirtual()
+        XCTAssertNil(displays.resolve("virtual"))
+        XCTAssertEqual(try Data(contentsOf: url), original)
+        try await displays.setVirtual(width: 1920, height: 1080, hiDPI: false)
+        let saved = try Data(contentsOf: url)
+        let refused = try await post(resizeOnly: false)
+        XCTAssertEqual(refused, 409)
+        XCTAssertEqual(fake.currentMode?.pixelWidth, 1920)
+        XCTAssertEqual(try Data(contentsOf: url), saved)
+    }
+
+    @MainActor
+    func testTemporaryDisplayWaitsForLastViewerAndSurvivesReconnect() async throws {
+        let (displays, fake, _, dir) = try makeTempDisplays()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let host = HostController(displays: displays)
+        host.displayRestoreDelay = .milliseconds(50)
+        try await displays.setVirtual(width: 1280, height: 720, hiDPI: true, temporary: true)
+        var viewers = 2
+        host.displayInUse = { $0 == fake.id && viewers > 0 }
+        func change(_ count: Int) {
+            viewers = count
+            host.media.onSessionCountChanged?(count + 1) // 另有一路物理屏。
+        }
+        change(2)
+        change(1)
+        let response = await host.handle(HostRequest(method: "DELETE", path: "/api/displays/virtual", body: Data(),
+            local: true, direct: false, directToken: nil, clientIP: nil, hostHeader: "localhost"))
+        XCTAssertEqual(response.status, 409)
+        try await Task.sleep(for: .milliseconds(120))
+        XCTAssertEqual(displays.temporaryVirtualID, fake.id)
+        change(0)
+        change(1)
+        try await Task.sleep(for: .milliseconds(120))
+        XCTAssertEqual(displays.temporaryVirtualID, fake.id)
+        change(0)
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertNil(displays.resolve("virtual"))
+    }
+
+    @MainActor
     func testHostControllerScheduleDisplayRestoreAndCancellation() async throws {
         let (displays, fake, _, dir) = try makeTempDisplays()
         defer { try? FileManager.default.removeItem(at: dir) }

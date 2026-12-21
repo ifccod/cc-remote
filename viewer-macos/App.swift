@@ -184,6 +184,8 @@ import VideoToolbox
     private let linkPoll = StatsPoll(), hostPoll = StatsPoll()
     private var statsValues = [NSTextField](), statsNote = NSTextField(wrappingLabelWithString: "")
     private var smartSize: CGSize?
+    private var fitConfirmed = false
+    private var fitStarted = false
     private var smart: Bool { host?.platform == "macos" && display.indexOfSelectedItem == host?.displays.count }
 
     private var signalingOrigin: URL?
@@ -498,7 +500,7 @@ import VideoToolbox
         alert.messageText = "连接设置"
         alert.icon = NSImage(systemSymbolName: "slider.horizontal.3", accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: 32, weight: .regular))
-        alert.informativeText = "画质、帧率、编码或声音变化时只重连当前桌面；只改键鼠输入选项会立即生效，不中断画面。智能适配会创建或调整主机虚拟屏。"
+        alert.informativeText = "画质、帧率、编码或声音变化时只重连当前桌面；只改键鼠输入选项会立即生效，不中断画面。普通显示器仅在本机缩放。选择虚拟屏适配会改变主机显示设置。"
         let originals = [display, quality, fps, bitrate, codec]
         let choices = originals.map { original -> NSPopUpButton in
             let copy = NSPopUpButton()
@@ -543,19 +545,22 @@ import VideoToolbox
         alert.beginSheetModal(for: window) { [weak self, weak peer] result in
             guard let self, let peer, self.receiver === peer, peer.ready else { return }
             guard result == .alertFirstButtonReturn else { self.scheduleResize(); return }
-            let videoChanged = audio.state != self.sound.state ||
-                zip(originals, choices).contains(where: { $0.0.indexOfSelectedItem != $0.1.indexOfSelectedItem })
-            for (original, choice) in zip(inputOriginals, inputChoices) where original.state != choice.state {
-                original.state = choice.state
-                self.inputChanged(original)
-            }
-            self.applyInputPreferences()
-            guard videoChanged else { self.scheduleResize(); return }
-            for (original, choice) in zip(originals, choices) { original.selectItem(at: choice.indexOfSelectedItem) }
-            self.sound.state = audio.state
-            DispatchQueue.main.async { [weak self, weak peer] in
-                guard let self, let peer, self.receiver === peer else { return }
-                self.refresh()
+            self.confirmFitIfNeeded(choices[0].indexOfSelectedItem) { [weak self, weak peer] in
+                guard let self, let peer, self.receiver === peer, peer.ready else { return }
+                let videoChanged = audio.state != self.sound.state ||
+                    zip(originals, choices).contains(where: { $0.0.indexOfSelectedItem != $0.1.indexOfSelectedItem })
+                for (original, choice) in zip(inputOriginals, inputChoices) where original.state != choice.state {
+                    original.state = choice.state
+                    self.inputChanged(original)
+                }
+                self.applyInputPreferences()
+                guard videoChanged else { self.scheduleResize(); return }
+                for (original, choice) in zip(originals, choices) { original.selectItem(at: choice.indexOfSelectedItem) }
+                self.sound.state = audio.state
+                DispatchQueue.main.async { [weak self, weak peer] in
+                    guard let self, let peer, self.receiver === peer else { return }
+                    self.refresh()
+                }
             }
         }
     }
@@ -617,11 +622,47 @@ import VideoToolbox
 
     @objc private func moreActions(_ sender: NSButton) { popUp(moreMenu(), below: sender) }
 
+    private func confirmFitIfNeeded(_ index: Int, apply: @escaping () -> Void) {
+        guard let host, host.platform == "macos", index == host.displays.count, !fitConfirmed else { apply(); return }
+        guard let api else { return }
+        // 「连接设置」的 sheet 完全收起后再呈现确认框，不提前中断当前桌面。
+        DispatchQueue.main.async { [weak self, weak api, weak peer = receiver] in
+            guard let self, let api, self.api === api, self.receiver === peer, self.window.attachedSheet == nil else { return }
+            self.presentFitConfirmation(host, api: api, apply: apply)
+        }
+    }
+
+    private func presentFitConfirmation(_ host: Host, api: HostAPI, apply: @escaping () -> Void) {
+        desktop.releaseControl()
+        let alert = NSAlert()
+        alert.messageText = "要在主机上使用虚拟显示器吗？"
+        switch host.fit {
+        case .temporary:
+            alert.informativeText = "主机会临时增加一块屏幕，可能改变外接显示器排列。最后一个使用它的连接断开后会自动移除。"
+        case .saved:
+            alert.informativeText = "已有虚拟屏的分辨率将随窗口调整，可能影响其他使用者。断开后仍保留这块屏幕。"
+        case .legacy:
+            alert.informativeText = "旧版主机会永久保存虚拟屏，可能改变外接显示器排列。若只想缩放画面，请取消并选择物理屏。"
+        }
+        alert.addButton(withTitle: "取消").keyEquivalent = "\r"
+        alert.addButton(withTitle: "使用虚拟屏")
+        alert.beginSheetModal(for: window) { [weak self, weak api, weak peer = receiver] result in
+            guard let self, let api, self.api === api, self.receiver === peer else { return }
+            guard result == .alertSecondButtonReturn else { self.scheduleResize(); return }
+            self.fitConfirmed = true
+            apply()
+        }
+    }
+
     @objc private func pickDisplay(_ item: NSMenuItem) {
         guard item.tag != display.indexOfSelectedItem,
               (0..<display.numberOfItems).contains(item.tag) else { return }
-        display.selectItem(at: item.tag)
-        refresh()
+        guard let peer = receiver, peer.ready else { return }
+        confirmFitIfNeeded(item.tag) { [weak self, weak peer] in
+            guard let self, let peer, self.receiver === peer, peer.ready else { return }
+            self.display.selectItem(at: item.tag)
+            self.refresh()
+        }
     }
 
     // 均为 macOS 13 自带的 SF Symbols。
@@ -804,6 +845,8 @@ import VideoToolbox
         task?.cancel()
         task = nil
         stopStream()
+        fitConfirmed = false
+        fitStarted = false
         connect.isEnabled = true
         if host != nil {
             display.isEnabled = true
@@ -898,6 +941,11 @@ import VideoToolbox
 
     @objc private func begin() {
         guard connect.isEnabled else { return }
+        if smart && !fitConfirmed {
+            confirmFitIfNeeded(display.indexOfSelectedItem) { [weak self] in self?.begin() }
+            return
+        }
+        if !smart { fitConfirmed = false; fitStarted = false }
         let nearbyCode = host == nil ? Endpoint.nearbyCode(address: address.stringValue, code: code.stringValue) : nil
         if nearbyCode != nil {
             address.isEnabled = false
@@ -946,14 +994,17 @@ import VideoToolbox
                     for (i, screen) in remote.displays.enumerated() {
                         display.addItem(withTitle: "\(i + 1) · \(screen.name)   \(screen.pixelWidth)×\(screen.pixelHeight)\(screen.degradedNote ?? "")")
                     }
-                    if remote.platform == "macos" { display.addItem(withTitle: "智能适配 · 创建或调整 Retina 2× 虚拟屏") }
-                    display.selectItem(at: remote.displays.firstIndex { $0.primary == true } ?? 0)
+                    guard let initial = remote.defaultDisplayIndex else { throw ViewerError("主机没有可用显示器。") }
+                    if remote.platform == "macos" {
+                        display.addItem(withTitle: remote.fit == .temporary ? "临时虚拟屏 · 随窗口适配…" : "虚拟屏 · 随窗口适配…")
+                    }
+                    display.selectItem(at: initial)
                     display.isEnabled = true
                     connect.isEnabled = true
                     connect.title = "连接桌面"
                     cancel.title = "更换主机"
                     cancel.action = #selector(changeHost)
-                    status.stringValue = remote.accessibility == false ? "主机未授权辅助功能，可能只能观看。" : "请选择显示器。智能适配会调整主机的虚拟屏，断开后保留。"
+                    status.stringValue = remote.accessibility == false ? "主机未授权辅助功能，可能只能观看。" : "选择物理屏仅在本机缩放，不改变主机排列。"
                     updateTrust()
                     // 首次读取后直接用主显示器和默认参数连接，不再停在参数表单；显示器等可在浮条里切换。失败时表单保留供调整。
                     connect.isEnabled = false
@@ -980,16 +1031,19 @@ import VideoToolbox
         let audio = sound.state == .on
         let selectedRate = [0, 30, 60, 90, 120][fps.indexOfSelectedItem]
         if smart {
+            guard fitConfirmed else { throw ViewerError("请确认是否使用虚拟显示器。") }
             let size = desktop.bounds.size
             let factor = min(4096 / max(size.width, size.height), max(1, 640 / size.width, 600 / size.height))
-            let body: [String: Any] = ["width": Int((size.width * factor).rounded()), "height": Int((size.height * factor).rounded()), "hiDPI": true, "refreshRate": max(60, selectedRate)]
-            let data = try await api.request("api/displays", body)
+            var body: [String: Any] = ["width": Int((size.width * factor).rounded()), "height": Int((size.height * factor).rounded()), "hiDPI": true, "refreshRate": max(60, selectedRate)]
+            if host.fit == .temporary { body["resizeOnly"] = fitStarted }
+            let data = try await api.request(host.fit.rawValue, body)
             target = try JSONDecoder().decode(Display.self, from: data)
             guard target.isVirtual == true, target.usable else { throw ViewerError("主机未能创建虚拟屏。") }
             try Task.checkCancellation()
             if selectedRate > 60 && (target.refreshRate ?? 0) < Double(selectedRate) - 0.5 {
                 throw ViewerError("主机未确认高刷新率，请更新 CC 远程主机或改选 60 fps。")
             }
+            fitStarted = true
             smartSize = size
         } else {
             guard host.displays.indices.contains(display.indexOfSelectedItem) else { throw ViewerError("请重新选择显示器。") }

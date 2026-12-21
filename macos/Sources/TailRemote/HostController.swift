@@ -41,6 +41,10 @@ final class HostController {
     private var directWaiters: [@MainActor () -> Void] = []
     private var restoreTask: Task<Void, Never>?
     private var restoreTaskID: UInt64 = 0
+    private var temporaryCleanup: Task<Void, Never>?
+    private var pendingVirtualUsers = 0
+    lazy var displayInUse: (CGDirectDisplayID) -> Bool = { [weak self] id in self?.media.usesDisplay(id) ?? true }
+    var temporaryOfferTimeout: Duration = .seconds(30)
     private struct PendingPairing {
         let id: String
         let deviceID: String
@@ -111,6 +115,7 @@ final class HostController {
         }
         engine.onSessionCountChanged = { [weak self] count in
             if count > 0 { self?.cancelDisplayRestore() }
+            self?.updateTemporaryCleanup()
             self?.transfer.setWatching(count > 0)
         }
         transfer.onClipboardEvent = { [weak engine] json in
@@ -124,6 +129,26 @@ final class HostController {
         }
         return engine
     }()
+
+    // 建屏与 offer 分两次请求。留出协商时间；使用后只等一次重连宽限期。
+    private func updateTemporaryCleanup(awaitingOffer: Bool = false) {
+        guard let id = displays.temporaryVirtualID else { return }
+        let busy = pendingVirtualUsers > 0 || displayInUse(id)
+        if busy || awaitingOffer {
+            temporaryCleanup?.cancel()
+            temporaryCleanup = nil
+        }
+        guard !busy, temporaryCleanup == nil else { return }
+        let delay = awaitingOffer ? temporaryOfferTimeout : displayRestoreDelay
+        temporaryCleanup = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: delay) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            self.temporaryCleanup = nil
+            guard self.displays.temporaryVirtualID == id, self.pendingVirtualUsers == 0, !self.displayInUse(id) else { return }
+            do { try self.displays.removeVirtual() }
+            catch { self.displayError = error.localizedDescription }
+        }
+    }
 
     private func cancelDisplayRestore() {
         restoreTask?.cancel()
@@ -505,7 +530,7 @@ final class HostController {
             "accessibility": permissions["control"] ?? false,
             "launchAtLogin": SMAppService.mainApp.status == .enabled,
             "connections": media.sessionCount, "sessions": sessions,
-            "displays": displays.list(),
+            "displays": displays.list(), "supportsTemporaryDisplay": true,
             "codecs": media.supportedCodecs, "localSettings": req.local,
             "inputFeatures": ["wheel-phase", "rotate", "smart-zoom", "gesture-binary"],
             "pairingSupported": pairing.ready,
@@ -651,6 +676,9 @@ final class HostController {
         }
         do {
             let parsed = try parseOffer(req)
+            let virtual = parsed.display == displays.resolve("virtual")
+            if virtual { pendingVirtualUsers += 1; updateTemporaryCleanup() }
+            defer { if virtual { pendingVirtualUsers -= 1; updateTemporaryCleanup() } }
             if let controller = parsed.controllerHost, isViewingHost(controller) { throw ReverseControlActive() }
             let hostIPs: [String]
             let viewer: TSAccess.Node?
@@ -736,6 +764,12 @@ final class HostController {
             }
             let ok: Bool
             if let targetDisplay {
+                let virtual = targetDisplay == displays.resolve("virtual")
+                if virtual { pendingVirtualUsers += 1; updateTemporaryCleanup() }
+                defer {
+                    if virtual { pendingVirtualUsers -= 1 }
+                    updateTemporaryCleanup()
+                }
                 ok = try await media.switchDisplay(
                     sessionID: sessionID, displayID: targetDisplay,
                     maxBitrateMbps: maxBitrateMbps, updateBitrate: updateBitrate,
@@ -835,8 +869,19 @@ final class HostController {
         }
         _ = try PlatformDisplays.validatedVirtualLogicalSize(width: width, height: height, hiDPI: hiDPI)
         let refreshRate = try JSONObject.optInt(v, "refreshRate") ?? 60
+        let temporary = req.path == "/api/displays/temporary"
+        let resizeOnly = try temporary && JSONObject.optBool(v, "resizeOnly") == true
         try await runDisplayMutation {
-            try await displays.setVirtual(width: width, height: height, hiDPI: hiDPI, refreshRate: refreshRate)
+            if resizeOnly && displays.temporaryVirtualID == nil {
+                throw PlatformError("The temporary display has been removed.", status: 404)
+            }
+            if let id = displays.resolve("virtual"), pendingVirtualUsers > 0 || (temporary && displayInUse(id)) {
+                throw PlatformError("The virtual display is in use.", status: 409)
+            }
+            pendingVirtualUsers += 1
+            updateTemporaryCleanup()
+            defer { pendingVirtualUsers -= 1; updateTemporaryCleanup(awaitingOffer: true) }
+            try await displays.setVirtual(width: width, height: height, hiDPI: hiDPI, refreshRate: refreshRate, temporary: temporary)
         }
         displayError = nil
         guard let id = displays.resolve("virtual"), let row = displays.row(id) else {
@@ -852,6 +897,9 @@ final class HostController {
             throw PlatformError("Virtual display not found.", status: 404)
         }
         try await runDisplayMutation {
+            guard let current = displays.resolve("virtual"), pendingVirtualUsers == 0, !displayInUse(current) else {
+                throw PlatformError("The virtual display is in use.", status: 409)
+            }
             try displays.removeVirtual()
         }
         return [:] as [String: String]
@@ -865,6 +913,7 @@ final class HostController {
         }
         let mode = try JSONObject.decode(req.body)
         let isRestore = try JSONObject.optBool(mode, "restore") == true
+        let refreshRate = try JSONObject.optInt(mode, "refreshRate")
         let target: (width: Int, height: Int, hiDPI: Bool)?
         if isRestore {
             target = nil
@@ -882,8 +931,11 @@ final class HostController {
             throw PlatformError("Supply width, height and hiDPI, or request restore.", status: 400)
         }
         try await runDisplayMutation {
+            let temporary = id == displays.temporaryVirtualID
+            if temporary { pendingVirtualUsers += 1; updateTemporaryCleanup() }
+            defer { if temporary { pendingVirtualUsers -= 1; updateTemporaryCleanup() } }
             if let target {
-                try await displays.match(id, width: target.width, height: target.height, hiDPI: target.hiDPI)
+                try await displays.match(id, width: target.width, height: target.height, hiDPI: target.hiDPI, refreshRate: refreshRate)
             } else {
                 try await displays.restoreMode(id)
             }
@@ -945,7 +997,7 @@ final class HostController {
                 response = try await handleDropTarget(req)
             case ("POST", "/api/clipboard"):
                 response = try await handleClipboardPost(req)
-            case ("POST", "/api/displays"):
+            case ("POST", "/api/displays"), ("POST", "/api/displays/temporary"):
                 response = try await handleDisplaysPost(req)
             case ("DELETE", let p) where p.hasPrefix("/api/displays/"):
                 response = try await handleDisplayDelete(req)

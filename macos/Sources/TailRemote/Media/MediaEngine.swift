@@ -150,6 +150,7 @@ final class MediaEngine {
 
     var supportedCodecs: [String] { backend.supportedCodecs }
     var sessionCount: Int { sessions.count }
+    func usesDisplay(_ id: CGDirectDisplayID) -> Bool { sessions.values.contains { $0.displayID == id } }
     var lastSessionError: String?
 
     func sessionSummaries() async -> [[String: Any]] {

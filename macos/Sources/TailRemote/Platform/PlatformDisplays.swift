@@ -59,6 +59,8 @@ final class PlatformDisplays {
     private var monitor: TVVirtualMonitor?
     private var configuringVirtual = false
     private var settings = Settings()
+    private var temporarySpec: VirtualSpec?
+    var temporaryVirtualID: CGDirectDisplayID? { temporarySpec == nil ? nil : activeVirtualDisplayID }
     private(set) var virtualModeError: String?
     private var virtualRecoveryAttempts = 0
     var virtualDisplayIDProvider: (() -> CGDirectDisplayID?)?
@@ -140,6 +142,7 @@ final class PlatformDisplays {
     }
 
     func restoreVirtual(canRetry: () -> Bool = { true }) async throws {
+        guard temporarySpec == nil else { return }
         // 会话正在使用临时匹配的分辨率，断开后由 restoreMatchedModes 还原。
         if activeVirtualDisplayID != nil, settings.appliedModes?["virtual"] != nil, !canRetry() { return }
         // 唤醒时屏幕可能已在线，但 WindowServer 尚未恢复正确的像素模式。
@@ -176,10 +179,21 @@ final class PlatformDisplays {
         }
     }
 
-    func setVirtual(width: Int, height: Int, hiDPI: Bool, refreshRate: Int = 60) async throws {
+    func setVirtual(width: Int, height: Int, hiDPI: Bool, refreshRate: Int = 60, temporary: Bool = false) async throws {
         guard [60, 90, 120].contains(refreshRate) else { throw PlatformError("Unsupported virtual refresh rate.", status: 400) }
         let normalized = try Self.validatedVirtualLogicalSize(width: width, height: height, hiDPI: hiDPI)
         let spec = VirtualSpec(width: normalized.width, height: normalized.height, hiDPI: hiDPI, refreshRate: refreshRate)
+        if temporary {
+            // 绝不接管已有常驻屏，也不把临时屏写入启动配置。
+            if temporarySpec == nil, activeVirtualDisplayID == nil { _ = try loadSavedVirtualSpec() }
+            guard temporarySpec != nil || (activeVirtualDisplayID == nil && settings.virtualDisplay == nil) else {
+                throw PlatformError("A saved virtual display already exists.", status: 409)
+            }
+            try await applyVirtual(spec)
+            temporarySpec = spec
+            return
+        }
+        guard temporarySpec == nil else { throw PlatformError("A temporary display is in use.", status: 409) }
         try await applyVirtual(spec)
         var next = settings
         next.virtualDisplay = spec
@@ -190,11 +204,14 @@ final class PlatformDisplays {
 
     func removeVirtual() throws {
         guard !configuringVirtual else { throw PlatformError("A virtual display change is in progress.", status: 409) }
-        var next = settings
-        next.virtualDisplay = nil
-        next.originalModes?["virtual"] = nil
-        next.appliedModes?["virtual"] = nil
-        try save(next)
+        if temporarySpec == nil {
+            var next = settings
+            next.virtualDisplay = nil
+            next.originalModes?["virtual"] = nil
+            next.appliedModes?["virtual"] = nil
+            try save(next)
+        }
+        temporarySpec = nil
         removeVirtualHook?()
         monitor = nil
         virtualModeError = nil
@@ -363,7 +380,7 @@ final class PlatformDisplays {
         return NSScreen.screens.compactMap(\.platformDisplayID).first { stableID($0) == id }
     }
 
-    func match(_ id: CGDirectDisplayID, width: Int, height: Int, hiDPI: Bool) async throws {
+    func match(_ id: CGDirectDisplayID, width: Int, height: Int, hiDPI: Bool, refreshRate: Int? = nil) async throws {
         guard let key = stableID(id) else {
             throw PlatformError("This display is unavailable.", status: 404)
         }
@@ -373,11 +390,12 @@ final class PlatformDisplays {
             guard let current = currentMode(for: id) else {
                 throw PlatformError("This display is unavailable.", status: 404)
             }
-            let scale = hiDPI ? 2 : 1
-            if (normalized.width, normalized.height) == (current.width, current.height),
-               current.pixelWidth == current.width * scale && current.pixelHeight == current.height * scale { return }
-            let spec = VirtualSpec(width: normalized.width, height: normalized.height, hiDPI: hiDPI, refreshRate: Self.virtualRate(current))
+            let rate = refreshRate ?? Self.virtualRate(current)
+            guard [60, 90, 120].contains(rate) else { throw PlatformError("Unsupported virtual refresh rate.", status: 400) }
+            let spec = VirtualSpec(width: normalized.width, height: normalized.height, hiDPI: hiDPI, refreshRate: rate)
+            if Self.matches(current, spec: spec) { return }
             try await applyVirtual(spec)
+            if temporarySpec != nil { temporarySpec = spec; return }
             let next = recordingOriginal(current, applied: currentMode(for: id), for: key)
             try save(next)
             return
@@ -434,7 +452,7 @@ final class PlatformDisplays {
 
     func restoreMatchedModes() async {
         restorePhysicalModes()
-        guard let id = activeVirtualDisplayID, settings.originalModes?["virtual"] != nil else { return }
+        guard temporarySpec == nil, let id = activeVirtualDisplayID, settings.originalModes?["virtual"] != nil else { return }
         try? await restoreMode(id, onlyIfUnchanged: true)
     }
 
@@ -485,7 +503,8 @@ final class PlatformDisplays {
             "canRestore": settings.originalModes?[key].map { !$0.matches(mode) } ?? false,
         ]
         if virtual {
-            let requested = settings.virtualDisplay
+            let requested = temporarySpec ?? settings.virtualDisplay
+            info["temporary"] = temporarySpec != nil
             let requestedScale = requested?.hiDPI == true ? 2 : 1
             let actualScale: Double = mode.width > 0 ? Double(mode.pixelWidth) / Double(mode.width) : 0
             info["requestedScale"] = requestedScale

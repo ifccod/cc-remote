@@ -71,6 +71,7 @@ struct Display: Decodable {
     let pixelWidth, pixelHeight: Int
     let refreshRate: Double?
     let isVirtual: Bool?
+    var temporary: Bool?
     let primary: Bool?
     let modeStatus: String?
     let actualScale: Double?
@@ -98,6 +99,23 @@ struct Host: Decodable {
     let name: String?
     let platform: String
     let displays: [Display]
+    let supportsTemporaryDisplay: Bool?
+
+    var defaultDisplayIndex: Int? {
+        displays.firstIndex { $0.primary == true && $0.isVirtual != true }
+            ?? displays.firstIndex { $0.isVirtual != true } ?? displays.indices.first
+    }
+
+    enum Fit: String {
+        case temporary = "api/displays/temporary"
+        case saved = "api/displays/virtual/mode"
+        case legacy = "api/displays"
+    }
+
+    var fit: Fit {
+        if displays.contains(where: { $0.isVirtual == true && $0.temporary != true }) { return .saved }
+        return supportsTemporaryDisplay == true ? .temporary : .legacy
+    }
     let codecs: [String]?
     let sameDevice, screenRecording, accessibility: Bool?
     let pairingSupported: Bool?

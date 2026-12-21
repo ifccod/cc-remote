@@ -185,6 +185,19 @@ import CryptoKit
         let second = LinkStats(statsEntries(3_500_000, 1890, 10), at: 12, previous: first)
         precondition(second.mbps == 10 && second.lossPercent == 1, "码率或丢包计算错误")
         precondition(LinkStats(statsEntries(10, 1, 0), at: 13, previous: second).mbps == nil, "重连后计数回退应显示未知")
+        func fitHost(_ screens: [[String: Any]], modern: Bool = true) throws -> Host {
+            var data: [String: Any] = ["platform": "macos", "displays": screens]
+            if modern { data["supportsTemporaryDisplay"] = true }
+            return try JSONDecoder().decode(Host.self, from: JSONSerialization.data(withJSONObject: data))
+        }
+        let real: [String: Any] = ["id": "real", "name": "主屏", "pixelWidth": 1920, "pixelHeight": 1080]
+        var extra = real
+        extra["id"] = "virtual"; extra["isVirtual"] = true; extra["primary"] = true
+        let emptyHost = try fitHost([]), oldHost = try fitHost([real], modern: false)
+        let savedHost = try fitHost([extra, real]), newHost = try fitHost([real])
+        precondition(emptyHost.defaultDisplayIndex == nil && oldHost.fit == .legacy)
+        precondition(savedHost.defaultDisplayIndex == 1 && savedHost.fit == .saved)
+        precondition(newHost.defaultDisplayIndex == 0 && newHost.fit == .temporary)
         let view = Desktop(frame: CGRect(x: 0, y: 0, width: 1440, height: 900))
         let source = CGSize(width: 1280, height: 720)
         precondition(Desktop.fitted(source, in: view.bounds, fill: false) == CGRect(x: 0, y: 45, width: 1440, height: 810))
