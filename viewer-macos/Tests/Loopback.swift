@@ -282,7 +282,14 @@ import CryptoKit
                 sender.onInputDataChannelMessage = nil
                 inputQueue.close {}
             }
-            sender.onDataChannelMessage = { data in collector.add(data) }
+            // 只回送控制消息，验证同一可靠通道上的键鼠不会被吞掉。测试不创建遮罩。
+            var privacyReplies = [String]()
+            receiver.onPrivacy = { privacyReplies.append($0) }
+            sender.onDataChannelMessage = { [weak sender] data in
+                if let command = String(data: data, encoding: .utf8), command.hasPrefix("privacy:") {
+                    _ = sender?.sendDataChannelText(command)
+                } else { collector.add(data) }
+            }
             receiver.onFailure = { print($0) }
             receiver.onCursor = { cursor = $0 }
             let offer = try await receiver.offer(codec: codec, audio: false)
@@ -441,6 +448,7 @@ import CryptoKit
             var steadyStartStats: (atNs: UInt64, stats: [String: Any])?
             while true {
                 if receiver.ready && !sent {
+                    if !benchmark { precondition(receiver.sendPrivacy("privacy:on")) }
                     input.key(55, down: true, mods: 8)
                     input.key(8, down: true, mods: 8)
                     input.pointer(CGPoint(x: 0.5, y: 1), mods: 0, button: 2, down: true)
@@ -449,6 +457,7 @@ import CryptoKit
                     input.release()
                     input.perform(.missionControl)
                     input.perform(.showDesktop)
+                    if !benchmark { precondition(receiver.sendPrivacy("privacy:off")) }
                     _ = sender.sendDataChannelText(#"{"type":"cursor-shape","cursor":"text"}"#)
                     sent = true
                 }
@@ -456,7 +465,7 @@ import CryptoKit
                     let snap = await sender.stats(includeExtended: true)
                     steadyStartStats = (DispatchTime.now().uptimeNanoseconds, snap)
                 }
-                if frames >= targetFrames && collector.valid && cursor == "text" { break }
+                if frames >= targetFrames && collector.valid && cursor == "text" && (benchmark || privacyReplies.count >= 2) { break }
                 let now = DispatchTime.now().uptimeNanoseconds
                 if now - loopStart >= maxWaitNs { break }
                 if control.isDone {
@@ -593,7 +602,11 @@ import CryptoKit
             guard frames >= targetFrames, collector.valid, cursor == "text" else {
                 throw ViewerError("回环检查未通过：\(codec) 收帧 \(frames)/\(targetFrames)，输入 \(collector.valid)，光标 \(cursor == "text")")
             }
-            if !benchmark { collector.checkChannelOrdering() }
+            if !benchmark {
+                collector.checkChannelOrdering()
+                precondition(privacyReplies.sorted() == ["privacy:off", "privacy:on"], "防窥控制消息回环失败")
+                print("防窥开关和键鼠释放同通道回环通过")
+            }
         }
     }
 }

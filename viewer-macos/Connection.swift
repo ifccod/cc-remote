@@ -100,6 +100,7 @@ struct Host: Decodable {
     let platform: String
     let displays: [Display]
     let supportsTemporaryDisplay: Bool?
+    let supportsPrivacyScreen: Bool?
 
     var defaultDisplayIndex: Int? {
         displays.firstIndex { $0.primary == true && $0.isVirtual != true }
@@ -658,6 +659,7 @@ final class Receiver: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegat
     var onReady: (() -> Void)?
     var onFailure: ((String) -> Void)?
     var onCursor: ((String) -> Void)?
+    var onPrivacy: ((String) -> Void)?
     private let frameLock = NSLock()
     private var latest: CVPixelBuffer?
     // 主线程读解码回调数时，不等渲染器的 flush 或 enqueue。
@@ -753,6 +755,13 @@ final class Receiver: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegat
         }
     }
 
+    // 防窥消息失败时提示未确认，不让可选功能的发送失败断开输入通道。
+    @discardableResult
+    func sendPrivacy(_ command: String) -> Bool {
+        guard ready, !closed, let input, input.readyState == .open else { return false }
+        return input.sendData(RTCDataBuffer(data: Data(command.utf8), isBinary: false))
+    }
+
     func checkReady() {
         guard !closed, !ready, input?.readyState == .open else { return }
         guard hasFrame else { send(Data("request-keyframe".utf8), binary: false); return }
@@ -775,6 +784,7 @@ final class Receiver: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegat
         stopRendering()
         onReady = nil
         onCursor = nil
+        onPrivacy = nil
     }
 
     private func fail(_ message: String) { if !closed { onFailure?(message) } }
@@ -852,6 +862,8 @@ final class Receiver: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegat
         guard !buffer.isBinary, buffer.data.count < 128, let text = String(data: buffer.data, encoding: .utf8) else { return }
         if ["session-replaced", "direction-switched"].contains(text) {
             DispatchQueue.main.async { [weak self] in self?.fail("主机已切换会话。") }
+        } else if text.hasPrefix("privacy:") {
+            DispatchQueue.main.async { [weak self] in if self?.closed == false { self?.onPrivacy?(text) } }
         } else if let cursor = Self.cursorShape(text) {
             DispatchQueue.main.async { [weak self] in if self?.closed == false { self?.onCursor?(cursor) } }
         }

@@ -35,6 +35,16 @@ final class MediaEngine {
     private let backend: TailRTCBackend
     private var sessions: [String: ActiveSession] = [:]
     private var activity: NSObjectProtocol?
+    let privacy = PrivacySession()
+    private let curtain = PrivacyCurtain()
+    var virtualDisplay: () -> CGDirectDisplayID? = { nil }
+    var privacyAllowed: Bool {
+        get { UserDefaults.standard.bool(forKey: "CCRemote.allowPrivacyScreen") }
+        set {
+            UserDefaults.standard.set(newValue, forKey: "CCRemote.allowPrivacyScreen")
+            if !newValue { privacy.stop(reason: "privacy:local") }
+        }
+    }
     private nonisolated(unsafe) var screenWakeObserver: NSObjectProtocol?
     private nonisolated(unsafe) var displayReconfigRegistered = false
     private var captureRestartTask: Task<Void, Never>?
@@ -224,6 +234,8 @@ final class MediaEngine {
 
     func answer(sdp: String, displayID: CGDirectDisplayID, fps: Int, maxBitrateMbps: Int? = nil, showCursor: Bool = false, codec: String?,
                 preferredCodec: String? = nil, hevcLevel: Int? = nil, maxCaptureSize: (width: Int, height: Int)? = nil, audio: Bool, hostIPs: [String], viewer: TSAccess.Node?, direct: Bool = false, ownerClientIP: String? = nil, switchDirection: Bool, clientID: String? = nil, pairingDeviceID: String? = nil, trace: Bool = false) async throws -> (sessionID: String, sdp: String) {
+        // 防窥期间其他流不得以未过滤的配置接入。
+        guard privacy.owner == nil else { throw MediaError("请先关闭主机防窥，再连接其他窗口。") }
         let id = UUID().uuidString
         let transport = try backend.makeSession()
         let capture = MediaCapture(transport: transport)
@@ -246,6 +258,7 @@ final class MediaEngine {
         session.didCaptureStop = { [weak self] in self?.scheduleCaptureRestart() }
         session.didStart = { [weak self] in self?.lastSessionError = nil }
         session.didFail = { [weak self] error in self?.lastSessionError = error.localizedDescription }
+        session.privacyCommand = { [weak self] command in self?.handlePrivacy(command, id: id) }
         session.wireCallbacks()
 
         sessions[id] = session
@@ -401,7 +414,44 @@ final class MediaEngine {
         }
     }
 
+    private func handlePrivacy(_ command: String, id: String) {
+        guard let session = sessions[id] else { return }
+        switch command {
+        case "privacy:off":
+            session.privacySetup?.cancel()
+            session.privacySetup = nil
+            if privacy.owner == id { privacy.stop(id: id) } else { session.sendMessage("privacy:off") }
+        case "privacy:ping":
+            privacy.heartbeat(id: id)
+        case "privacy:on":
+            guard session.privacySetup == nil, privacy.owner == nil else { return }
+            session.privacySetup = Task { @MainActor [weak self, weak session] in
+                guard !Task.isCancelled, let self, let session, self.sessions[id] === session else { return }
+                defer { if !Task.isCancelled { session.privacySetup = nil } }
+                await self.privacy.start(id: id, permitted: self.privacyAllowed, ready: session.canShowPrivacy,
+                    sessions: self.sessions.count, prepare: {
+                        try self.curtain.prepare(excluding: self.virtualDisplay()) { [weak self] in
+                            self?.privacyAllowed = false
+                        }
+                    }, exclude: { ids in
+                        try await session.serializedSwitch { [weak self] in
+                            guard let self, self.privacy.owner == id, self.sessions[id] === session else { throw CancellationError() }
+                            try await session.capture.excludePrivacyWindows(ids)
+                        }
+                    }, reveal: {
+                        guard self.sessions[id] === session, session.canShowPrivacy, self.privacyAllowed else { throw CancellationError() }
+                        try self.curtain.reveal()
+                    }, cleanup: { [weak self, weak session] in
+                        self?.curtain.dismiss()
+                        session?.capture.clearPrivacyWindows()
+                    }, report: { [weak session] in session?.sendMessage($0) })
+            }
+        default: break
+        }
+    }
+
     func close(sessionID: String) {
+        privacy.stop(id: sessionID)
         let removed = sessions.removeValue(forKey: sessionID)
         removed?.shutdown()
         updateActivity()
@@ -472,6 +522,10 @@ private final class ActiveSession {
     var didStart: (() -> Void)?
     var didFail: ((Error) -> Void)?
 
+    var privacySetup: Task<Void, Never>?
+    var privacyCommand: ((String) -> Void)?
+    private var viewerReady = false
+    var canShowPrivacy: Bool { connected && viewerReady && captureStarted && !closed }
     private var connected = false
     private var captureStarted = false
     private var closed = false
@@ -654,9 +708,12 @@ private final class ActiveSession {
         transport.onDataChannelMessage = { [weak self] data in
             guard let self, !self.closed else { return }
             if data == Self.pictureReady {
+                self.viewerReady = true
                 self.capture.viewerHasPicture()
             } else if data == Self.requestKeyframe {
                 self.capture.requestKeyframe()
+            } else if data.count <= 16, let command = String(data: data, encoding: .utf8), command.hasPrefix("privacy:") {
+                self.privacyCommand?(command)
             }
         }
         transport.onInputDataChannelMessage = { [inputQueue, controls] data, release in
@@ -674,6 +731,8 @@ private final class ActiveSession {
 
     func shutdown() {
         closed = true
+        privacySetup?.cancel()
+        privacySetup = nil
         prepareTask?.cancel()
         prepareTask = nil
         cursorTask?.cancel()

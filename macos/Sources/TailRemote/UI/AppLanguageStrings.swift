@@ -20,6 +20,11 @@ extension AppLanguage {
     }()
 
     private static let chineseErrors = [
+        "privacy.allow": "允许远程防窥…",
+        "privacy.stop": "恢复本机显示并关闭防窥授权",
+        "privacy.idle": "请先断开远程会话，再在这台 Mac 上允许防窥。",
+        "privacy.info": "允许已连接的控制端临时遮住本机屏幕。这不会锁定系统或禁用本机键鼠。按 ⌃⌥⌘P 可立即恢复并撤销授权。只在信任控制端时开启。",
+        "privacy.confirm": "允许防窥",
         "direct.noInterface": "没有可用的网络连接",
         "direct.code": "访问口令",
         "direct.codeLegacy": "口令较长，点右侧 ↻ 可换成 6 位口令",
@@ -59,6 +64,11 @@ extension AppLanguage {
     ]
 
     private static let englishErrors = [
+        "privacy.allow": "Allow Remote Privacy Screen…",
+        "privacy.stop": "Restore Displays and Revoke Permission",
+        "privacy.idle": "Disconnect all sessions before allowing privacy screens on this Mac.",
+        "privacy.info": "Allow a connected controller to cover local displays temporarily. This does not lock macOS or disable local input. Press ⌃⌥⌘P to restore the displays and revoke access. Only allow controllers you trust.",
+        "privacy.confirm": "Allow Privacy Screen",
         "direct.noInterface": "No active network connection",
         "direct.code": "Access code",
         "direct.codeLegacy": "Long code. Press ↻ to switch to a 6-character code",

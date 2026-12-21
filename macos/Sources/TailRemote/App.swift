@@ -358,6 +358,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        host.media.privacy.stop()
         #if CC_UNIFIED
         BonjourDiscovery.shared.shutdown()
         viewer.disconnectAll()
@@ -489,6 +490,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(withTitle: AppLanguage.t("menu.open"), action: #selector(openMainWindow), keyEquivalent: ",").target = self
         menu.addItem(pairingPrompt.menuItem())
         if let item = virtualDisplayMenuItem() { menu.addItem(item) }
+        let allow = menu.addItem(withTitle: AppLanguage.t("privacy.allow"), action: #selector(togglePrivacyPermission), keyEquivalent: "")
+        allow.target = self
+        allow.state = host.media.privacyAllowed ? .on : .off
+        if host.media.privacy.owner != nil {
+            menu.addItem(withTitle: AppLanguage.t("privacy.stop"), action: #selector(stopPrivacy), keyEquivalent: "").target = self
+        }
         if host.networkError != nil {
             menu.addItem(withTitle: AppLanguage.t("menu.connectTailscale"), action: #selector(connectAgain), keyEquivalent: "").target = self
         }
@@ -519,6 +526,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         menu.addItem(.separator())
         menu.addItem(withTitle: AppLanguage.t("menu.quit"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+    }
+
+    @objc private func stopPrivacy() { host.media.privacyAllowed = false }
+
+    @objc private func togglePrivacyPermission() {
+        if host.media.privacyAllowed { stopPrivacy(); return }
+        let alert = NSAlert()
+        alert.messageText = AppLanguage.t("privacy.allow")
+        alert.addButton(withTitle: AppLanguage.t("virtual.cancel")).keyEquivalent = "\r"
+        guard !hasActiveSessions else {
+            alert.informativeText = AppLanguage.t("privacy.idle")
+            NonModalAlert.present(alert, tag: "privacy-busy")
+            return
+        }
+        alert.informativeText = AppLanguage.t("privacy.info")
+        alert.addButton(withTitle: AppLanguage.t("privacy.confirm")).keyEquivalent = ""
+        NonModalAlert.present(alert, tag: "privacy-permission", onResponse: { [weak self] response in
+            guard let self, response == .alertSecondButtonReturn, !self.hasActiveSessions else { return }
+            self.host.media.privacyAllowed = true
+        })
     }
 
     // MARK: 移除本机虚拟显示器

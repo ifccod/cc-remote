@@ -272,12 +272,12 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         self.maxSize = maxSize
         self.showCursor = showCursor
         self.displayID = displayID
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: privacyWindowIDs.isEmpty)
         try Task.checkCancellation()
         guard let display = content.displays.first(where: { $0.displayID == displayID }) else {
             throw MediaError("The selected display is no longer available.")
         }
-        let filter = SCContentFilter(display: display, excludingWindows: [])
+        let filter = try makeDisplayFilter(display, content: content)
         let (pixelWidth, pixelHeight) = Self.pixelSize(for: display, filter: filter, displayID: displayID)
         let wideGamut = Self.isWideGamutDisplay(displayID)
         let config = SCStreamConfiguration()
@@ -407,13 +407,57 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         return (max(2, Int(width.rounded()) / 2 * 2), max(2, Int(height.rounded()) / 2 * 2))
     }
 
+    @MainActor private var privacyWindowIDs = Set<CGWindowID>()
+
+    @MainActor
+    private func makeDisplayFilter(_ display: SCDisplay, content: SCShareableContent) throws -> SCContentFilter {
+        guard !privacyWindowIDs.isEmpty else { return SCContentFilter(display: display, excludingWindows: []) }
+        let excluded = content.windows.filter {
+            privacyWindowIDs.contains($0.windowID) && $0.owningApplication?.processID == getpid()
+        }
+        guard Set(excluded.map(\.windowID)) == privacyWindowIDs else { throw MediaError("Privacy window unavailable.") }
+        return SCContentFilter(display: display, excludingWindows: excluded)
+    }
+
+    @MainActor
+    func excludePrivacyWindows(_ ids: Set<CGWindowID>) async throws {
+        guard let stream else { throw MediaError("Capture unavailable.") }
+        // WindowServer 发布窗口列表可能落后于 orderFront。不要在未排除时显示黑色。
+        for attempt in 0..<6 {
+            if attempt > 0 { try await Task.sleep(for: .milliseconds(80)) }
+            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+            try Task.checkCancellation()
+            guard self.stream === stream, let display = content.displays.first(where: { $0.displayID == displayID }) else {
+                throw MediaError("Display changed.")
+            }
+            privacyWindowIDs = ids
+            guard let filter = try? makeDisplayFilter(display, content: content) else {
+                privacyWindowIDs.removeAll()
+                continue
+            }
+            do {
+                try await stream.updateContentFilter(filter)
+                try Task.checkCancellation()
+                guard self.stream === stream, privacyWindowIDs == ids else { throw CancellationError() }
+                requestKeyframe()
+                return
+            } catch {
+                privacyWindowIDs.removeAll()
+                throw error
+            }
+        }
+        throw MediaError("Privacy filter unavailable.")
+    }
+
+    @MainActor func clearPrivacyWindows() { privacyWindowIDs.removeAll() }
+
     @MainActor
     func refreshGeometry() async throws {
         guard let stream, let config, displayID != 0 else { return }
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: privacyWindowIDs.isEmpty)
         try Task.checkCancellation()
         guard let display = content.displays.first(where: { $0.displayID == displayID }) else { return }
-        let filter = SCContentFilter(display: display, excludingWindows: [])
+        let filter = try makeDisplayFilter(display, content: content)
         let (pixelWidth, pixelHeight) = Self.pixelSize(for: display, filter: filter, displayID: displayID)
         let wideGamut = Self.isWideGamutDisplay(displayID)
         let prevColorSpaceName = config.colorSpaceName
@@ -449,11 +493,11 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     @MainActor
     func switchDisplay(to newDisplayID: CGDirectDisplayID, fps: Int? = nil, showCursor: Bool? = nil) async throws {
         guard let stream, let config else { throw MediaError("Capture stream is not active.") }
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: privacyWindowIDs.isEmpty)
         guard let display = content.displays.first(where: { $0.displayID == newDisplayID }) else {
             throw MediaError("Display not found.")
         }
-        let filter = SCContentFilter(display: display, excludingWindows: [])
+        let filter = try makeDisplayFilter(display, content: content)
         let (pixelWidth, pixelHeight) = Self.pixelSize(for: display, filter: filter, displayID: newDisplayID)
         let wideGamut = Self.isWideGamutDisplay(newDisplayID)
         let prevDisplayID = self.displayID

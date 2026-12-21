@@ -188,6 +188,11 @@ import VideoToolbox
     private var fitStarted = false
     private var smart: Bool { host?.platform == "macos" && display.indexOfSelectedItem == host?.displays.count }
 
+    private var privacyRequested = false
+    private var privacyConfirmed = false
+    private var privacyTimer: Timer?
+    private var lastPrivacyReply: TimeInterval = 0
+    private var privacyNotice: String?
     private var signalingOrigin: URL?
     var connectedToHost: Bool { receiver != nil }
     var hostID: String? { host?.pairingHostFingerprint }
@@ -281,6 +286,18 @@ import VideoToolbox
         let more = viewer.moreMenu().items.filter { !$0.isSeparatorItem }
         precondition(more.map(\.action) == [#selector(refresh), #selector(settings), #selector(addTab)]
             && more.allSatisfy { $0.target === viewer && $0.image != nil }, "更多菜单不完整")
+        let capable = Data(#"{"platform":"macos","displays":[],"supportsPrivacyScreen":true}"#.utf8)
+        viewer.host = try! JSONDecoder().decode(Host.self, from: capable)
+        let privacyAction = #selector(togglePrivacy)
+        precondition(viewer.moreMenu().items.first { $0.action == privacyAction }?.title == "开启主机防窥…")
+        viewer.privacyRequested = true
+        viewer.privacyReply("privacy:on")
+        precondition(viewer.privacyConfirmed && viewer.moreMenu().items.first { $0.action == privacyAction }?.title == "关闭防窥，恢复主机显示")
+        viewer.privacyReply("privacy:local")
+        viewer.privacyReply("privacy:on") // 过期确认不能恢复开启状态。
+        precondition(!viewer.privacyConfirmed && !viewer.privacyRequested)
+        viewer.endPrivacy()
+        viewer.host = nil
         let buttons = viewer.bar.arrangedSubviews.compactMap { $0 as? NSButton }
         precondition(buttons.first?.action == #selector(desktopActions(_:)) && buttons.first?.title == "桌面操作"
             && buttons.first?.showsBorderOnlyWhileMouseInside == false, "浮条缺少常驻的桌面操作入口")
@@ -615,9 +632,71 @@ import VideoToolbox
         let menu = NSMenu(title: "更多")
         menu.addItem(Self.menuItem("刷新画面", symbol: "arrow.clockwise", action: #selector(refresh), target: self))
         menu.addItem(Self.menuItem("连接设置…", symbol: "slider.horizontal.3", action: #selector(settings), target: self))
+        if host?.supportsPrivacyScreen == true {
+            let title = privacyRequested ? (privacyConfirmed ? "关闭防窥，恢复主机显示" : "取消防窥请求") : "开启主机防窥…"
+            menu.addItem(Self.menuItem(title, symbol: privacyRequested ? "eye" : "eye.slash", action: #selector(togglePrivacy), target: self))
+        }
         menu.addItem(.separator())
         menu.addItem(Self.menuItem("新建标签页", symbol: "plus.rectangle.on.rectangle", action: #selector(addTab), target: self))
         return menu
+    }
+
+    @objc private func togglePrivacy() {
+        guard let peer = receiver, peer.ready, window.attachedSheet == nil else { return }
+        if privacyRequested { endPrivacy(); return }
+        desktop.releaseControl()
+        let alert = NSAlert()
+        alert.messageText = "遮住被控 Mac 的本机屏幕？"
+        alert.informativeText = "防窥不锁定系统，也不禁用本机键鼠。切屏重连、断开或主机按 ⌃⌥⌘P 时会恢复显示。部分系统界面和光标可能仍可见。请先确认主机已允许远程防窥。"
+        alert.addButton(withTitle: "取消").keyEquivalent = "\r"
+        alert.addButton(withTitle: "开启防窥").keyEquivalent = ""
+        alert.beginSheetModal(for: window) { [weak self, weak peer] result in
+            guard result == .alertSecondButtonReturn, let self, let peer, self.receiver === peer, peer.ready else { return }
+            self.privacyRequested = true
+            self.privacyNotice = "防窥等待确认"
+            self.lastPrivacyReply = ProcessInfo.processInfo.systemUptime
+            self.renderStats()
+            guard peer.sendPrivacy("privacy:on") else { self.endPrivacy("防窥请求未送达"); return }
+            let timer = Timer(timeInterval: 2, repeats: true) { [weak self, weak peer] _ in
+                Task { @MainActor [weak self, weak peer] in
+                    guard let self, let peer, self.receiver === peer, self.privacyRequested else { return }
+                    if ProcessInfo.processInfo.systemUptime - self.lastPrivacyReply > 7 {
+                        self.endPrivacy("防窥未确认，已请求恢复")
+                    } else if self.privacyConfirmed { peer.sendPrivacy("privacy:ping") }
+                }
+            }
+            self.privacyTimer = timer
+            RunLoop.main.add(timer, forMode: .common)
+        }
+    }
+
+    private func endPrivacy(_ notice: String? = nil) {
+        if privacyRequested { receiver?.sendPrivacy("privacy:off") }
+        privacyTimer?.invalidate()
+        privacyTimer = nil
+        privacyRequested = false
+        privacyConfirmed = false
+        privacyNotice = notice
+        renderStats()
+    }
+
+    private func privacyReply(_ text: String) {
+        guard privacyRequested else {
+            if text == "privacy:on" { receiver?.sendPrivacy("privacy:off") }
+            return
+        }
+        switch text {
+        case "privacy:on":
+            lastPrivacyReply = ProcessInfo.processInfo.systemUptime
+            privacyConfirmed = true
+            privacyNotice = "主机防窥中"
+            renderStats()
+        case "privacy:denied": endPrivacy("请先在被控 Mac 菜单栏允许远程防窥")
+        case "privacy:busy": endPrivacy("防窥需要单个已出画的连接")
+        case "privacy:failed": endPrivacy("无法开启防窥，主机未遮挡")
+        case "privacy:local", "privacy:expired", "privacy:off": endPrivacy("主机已恢复显示")
+        default: break
+        }
     }
 
     @objc private func moreActions(_ sender: NSButton) { popUp(moreMenu(), below: sender) }
@@ -719,7 +798,8 @@ import VideoToolbox
 
     private func renderStats() {
         let rtt = link?.rttMs.map { " · \($0) ms" } ?? ""
-        stats.stringValue = "\(streamCodec) · \(desktop.resolution) · \(decodedRate)\(rtt)"
+        stats.stringValue = (privacyNotice.map { $0 + " · " } ?? "") + "\(streamCodec) · \(desktop.resolution) · \(decodedRate)\(rtt)"
+        stats.toolTip = privacyNotice
         guard statsPopover.isShown else { return }
         for (label, row) in zip(statsValues, statsRows()) { label.stringValue = row.1 }
         statsNote.stringValue = link?.path == "Tailscale 隧道" && hostStats?.tailscale == nil
@@ -818,6 +898,7 @@ import VideoToolbox
     @objc func newWindowForTab(_ sender: Any?) { owner?.newTab() }
 
     private func stopStream(keepPause: Bool = false) {
+        if privacyRequested || privacyNotice != nil { endPrivacy() }
         resize?.invalidate()
         watchdog?.invalidate()
         counter?.invalidate()
@@ -1061,6 +1142,10 @@ import VideoToolbox
         peer.display(on: desktop)
         peer.onFailure = { [weak self] error in self?.failed(error) }
         peer.onCursor = { [weak self] name in self?.desktop.remoteCursor = name }
+        peer.onPrivacy = { [weak self, weak peer] reply in
+            guard let self, let peer, self.receiver === peer else { return }
+            self.privacyReply(reply)
+        }
         let localIP = signalingOrigin?.scheme == "http" ? owner?.lanInterfaceIP(signalingOrigin?.host ?? "") : nil
         let sdp = try await peer.offer(codec: preferred, audio: audio, lanInterfaceIP: localIP)
         try Task.checkCancellation()

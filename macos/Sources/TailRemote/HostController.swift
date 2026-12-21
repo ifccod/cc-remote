@@ -110,6 +110,7 @@ final class HostController {
     }
     lazy var media: MediaEngine = {
         let engine = MediaEngine()
+        engine.virtualDisplay = { [weak self] in self?.displays.resolve("virtual") }
         engine.onAllSessionsClosed = { [weak self] in
             self?.scheduleDisplayRestore()
         }
@@ -530,7 +531,7 @@ final class HostController {
             "accessibility": permissions["control"] ?? false,
             "launchAtLogin": SMAppService.mainApp.status == .enabled,
             "connections": media.sessionCount, "sessions": sessions,
-            "displays": displays.list(), "supportsTemporaryDisplay": true,
+            "displays": displays.list(), "supportsTemporaryDisplay": true, "supportsPrivacyScreen": true,
             "codecs": media.supportedCodecs, "localSettings": req.local,
             "inputFeatures": ["wheel-phase", "rotate", "smart-zoom", "gesture-binary"],
             "pairingSupported": pairing.ready,
