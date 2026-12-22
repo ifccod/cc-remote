@@ -227,6 +227,7 @@ jobs:
         run: |
           useradd -m builder
           mkdir -p dist /home/builder/pkg
+          chmod 1777 /tmp # 容器里的 /tmp 只有 root 能写，打包时的测试要用
           cp linux/packaging/arch/PKGBUILD linux/packaging/arch/tailremote.install /home/builder/pkg/
           chown -R builder:builder /home/builder
           chmod -R a+rX "$PWD"
