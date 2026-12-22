@@ -107,4 +107,19 @@ static inline int tailrtc_setsockopt(tailrtc_sock_t s, int level, int opt, const
 }
 #endif
 
+/* 标成实时视频，让拥挤的 Wi-Fi 优先发送。只是尽力而为：系统或路由器不认时照常传输。
+ * SO_NET_SERVICE_TYPE 决定苹果设备自己这一跳的优先级，DSCP AF41 给路由器看。 */
+static inline void tailrtc_sock_mark_realtime(tailrtc_sock_t s)
+{
+#ifdef SO_NET_SERVICE_TYPE
+    int type = NET_SERVICE_TYPE_VI;
+    (void)tailrtc_setsockopt(s, SOL_SOCKET, SO_NET_SERVICE_TYPE, &type, sizeof(type));
+#endif
+    int tos = 34 << 2;
+    (void)tailrtc_setsockopt(s, IPPROTO_IP, IP_TOS, &tos, sizeof(tos));
+#ifdef IPV6_TCLASS
+    (void)tailrtc_setsockopt(s, IPPROTO_IPV6, IPV6_TCLASS, &tos, sizeof(tos));
+#endif
+}
+
 #endif /* TAILRTC_PLATFORM_H */

@@ -332,6 +332,7 @@ tailrtc_t *tailrtc_create(const tailrtc_config_t *config)
     int buf_sz = 1024 * 1024;
     (void)tailrtc_setsockopt(rtc->sock, SOL_SOCKET, SO_SNDBUF, &buf_sz, sizeof(buf_sz));
     (void)tailrtc_setsockopt(rtc->sock, SOL_SOCKET, SO_RCVBUF, &buf_sz, sizeof(buf_sz));
+    tailrtc_sock_mark_realtime(rtc->sock);
 
 #if defined(_WIN32)
     rtc->wake_sock = socket(AF_INET, SOCK_DGRAM, 0);

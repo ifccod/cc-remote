@@ -344,6 +344,7 @@ int tailrtc_os_udp_open_v4(tailrtc_sock_t *out_sock, uint16_t *out_port, int rcv
         (void)tailrtc_setsockopt(s, SOL_SOCKET, SO_RCVBUF, &rcvbuf_bytes, (socklen_t)sizeof(rcvbuf_bytes));
     }
     tailrtc_os_sock_disable_udp_connreset(s);
+    tailrtc_sock_mark_realtime(s);
 
     *out_sock = s;
     if (out_port) {
