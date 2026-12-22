@@ -264,6 +264,9 @@ static void settings() {
     CHECK(r.hosts.size() == 5 && r.hosts[0].name == "改名" && r.hosts[1].origin == "http://h7:7444" && r.hosts[4].origin == "http://h2:7444" && !r.clipboard);
     std::ofstream(statePath("settings.json")) << "{\"hosts\":[";
     CHECK(Settings::load().hosts.empty());
+    std::ofstream(statePath("settings.json")) << R"({"clipboard":true,"muted":false,"hosts":[{"origin":"","name":"a"},{"origin":"box","name":"b"},)"
+                                                 R"({"origin":"http://192.0.2.1:7444","name":"c"}]})";
+    CHECK(Settings::load().hosts.size() == 1 && Settings::load().hosts[0].name == "c");
     std::filesystem::remove_all(dir);
 }
 

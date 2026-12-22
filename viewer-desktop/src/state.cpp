@@ -63,8 +63,15 @@ Settings Settings::load() {
         Settings s;
         s.clipboard = j.at("clipboard").get<bool>();
         s.muted = j.at("muted").get<bool>();
-        for (const json& h : j.at("hosts"))
-            if (s.hosts.size() < kMaxHosts) s.hosts.push_back({h.at("origin").get<std::string>(), h.at("name").get<std::string>()});
+        for (const json& h : j.at("hosts")) {
+            const std::string origin = h.at("origin").get<std::string>();
+            try {
+                if (Endpoint::parse(origin, "").origin() != origin) continue;  // 文件可能被手改过，界面只认规范的地址
+            } catch (const ViewerError&) {
+                continue;
+            }
+            if (s.hosts.size() < kMaxHosts) s.hosts.push_back({origin, h.at("name").get<std::string>()});
+        }
         return s;
     } catch (const std::exception&) {
         return {};
