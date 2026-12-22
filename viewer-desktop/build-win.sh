@@ -20,8 +20,10 @@ fetch() { # fetch <地址> <文件> <SHA-256>
 fetch https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz "$out/download/ffmpeg.tar.xz" "$ffmpeg_sha"
 fetch "https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-$version/mbedtls-$version.tar.bz2" "$out/download/mbedtls.tar.bz2" "$tls_sha"
 
-if [[ ! -f "$out/ffmpeg/lib/libavcodec.a" ]]; then
+if ! cmp -s "$root/viewer-desktop/cmake/ffmpeg-win.sh" "$out/ffmpeg/built-by"; then  # 参数变了就重编
+    rm -rf "$out/ffmpeg"
     bash "$root/viewer-desktop/cmake/ffmpeg-win.sh" "$out/download/ffmpeg.tar.xz" "$ffmpeg_sha" "$out/ffmpeg"
+    cp "$root/viewer-desktop/cmake/ffmpeg-win.sh" "$out/ffmpeg/built-by"
 fi
 if [[ ! -f "$out/mbedtls/lib/libmbedtls.a" ]]; then
     # 与 tests/windows/build-mingw.sh 用同一份精简配置。

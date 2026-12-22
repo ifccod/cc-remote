@@ -387,6 +387,9 @@ def main():
         host = Host(media, codec)
         r = result(probe(program, host, 60, 15))
         assert r["error"] == "" and r["frames"] == 60 and r["wrong"] == 0 and r["codec"] == codec, r
+        sound = r["audio"]
+        assert sound["chunks"] >= 60 and sound["audible"] >= sound["chunks"] - 5 and sound["tones"] >= sound["chunks"] - 15, r
+        assert host.offer["audio"] is True
         # 相邻画面平均约 33 ms，明显更久说明在攒帧。
         assert r["maxGapMs"] < 400, r
         assert host.offer["displayID"] == "d1" and host.offer["showCursor"] is True and host.offer["preferredCodec"] == "H265"
@@ -400,7 +403,7 @@ def main():
         assert any(k.startswith("0700020000") for k in keys), keys
         assert host.retired == ["/api/sessions/mock_1-A"]
         host.close()
-        print(f"{codec} 画面、键鼠和结束会话通过，首帧 {r['firstMs']} ms，最长间隔 {r['maxGapMs']} ms")
+        print(f"{codec} 画面、声音、键鼠和结束会话通过，首帧 {r['firstMs']} ms，最长间隔 {r['maxGapMs']} ms")
 
     host = Host(media, "H264")
     for code, word in (("WRONG1", "口令"), ("REDIRECT", "307"), ("", "需要验证")):
@@ -418,8 +421,10 @@ def main():
         host = Host(media, codec, loss=0.03)
         r = result(probe(program, host, 150, 25))
         assert r["error"] == "" and r["frames"] >= 100 and r["wrong"] == 0 and r["nacks"] > 0, r
+        assert r["audio"]["audible"] >= r["audio"]["chunks"] * 0.85, r
         host.close()
-        print(f"{codec} 双向丢包 3%：{r['frames']} 帧无花屏，重传请求 {r['nacks']} 次，最长间隔 {r['maxGapMs']} ms")
+        print(f"{codec} 双向丢包 3%：{r['frames']} 帧无花屏，重传请求 {r['nacks']} 次，最长间隔 {r['maxGapMs']} ms，"
+              f"声音 {r['audio']['audible']}/{r['audio']['chunks']} 段")
 
     host = Host(media, "H265")
     p = probe(program, host, 240, 25)

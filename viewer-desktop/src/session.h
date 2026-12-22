@@ -1,4 +1,5 @@
 #pragma once
+#include "audio.h"
 #include "decoder.h"
 #include "gate.h"
 #include "input.h"
@@ -27,6 +28,9 @@ public:
     void poll();
     // 取走最新画面，没有新画面时为空。
     Picture takePicture();
+    // 下一段声音，规则同 Audio::pull。只由一个线程调用。
+    std::vector<float> pullAudio(bool queuedPCM) { return audio_ ? audio_->pull(queuedPCM) : std::vector<float>(); }
+    bool hasAudio() const { return audio_ != nullptr; }
     bool ready() const { return ready_; }
     bool hardware();
     tailrtc_client_stats_t stats();
@@ -47,6 +51,7 @@ private:
     const std::function<void()> wake_;
     const bool allowHardware_;
     tailrtc_client_t* client_ = nullptr;
+    std::unique_ptr<Audio> audio_;
 
     std::mutex mutex_;  // 保护以下成员
     std::condition_variable filled_;

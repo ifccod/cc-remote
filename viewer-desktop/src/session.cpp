@@ -23,6 +23,11 @@ Session::Session(std::function<void()> wake, bool allowHardware) : wake_(std::mo
     config.on_video_frame = [](void* p, tailrtc_video_codec_t codec, const uint8_t* data, size_t size, uint32_t timestamp, int key) {
         self(p).onVideo(codec, data, size, timestamp, key != 0);
     };
+    try { audio_ = std::make_unique<Audio>(); } catch (const std::exception&) {}  // 没有声音也能看画面
+    if (audio_)
+        config.on_audio_packet = [](void* p, const uint8_t* data, size_t size, uint16_t sequence, uint32_t timestamp) {
+            self(p).audio_->push(data, size, sequence, timestamp);
+        };
     if (!(client_ = tailrtc_client_create(&config))) throw ViewerError("无法初始化接收端。");
     decoder_ = std::thread([this] { decodeLoop(); });
 }
@@ -39,7 +44,7 @@ Session::~Session() {
 
 std::string Session::offer(const std::string& codec) {
     std::string sdp(16384, '\0');
-    int n = tailrtc_client_create_offer(client_, codec.c_str(), 0, nullptr, sdp.data(), sdp.size());
+    int n = tailrtc_client_create_offer(client_, codec.c_str(), audio_ ? 1 : 0, nullptr, sdp.data(), sdp.size());
     if (n <= 0 || (size_t)n >= sdp.size()) throw ViewerError("无法创建媒体协商请求。");
     sdp.resize((size_t)n);
     return sdp;

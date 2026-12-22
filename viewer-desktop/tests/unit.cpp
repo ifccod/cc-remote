@@ -1,7 +1,9 @@
 #include "api.h"
+#include "audio.h"
 #include "gate.h"
 #include "input.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -101,6 +103,68 @@ static void gates() {
     CHECK(!size.admit(true, 1, 300 * ms) && !size.reserveKeyframe(900 * ms));
 }
 
+static AudioJitter::Packet sound(int n, int extra = 0) {
+    return {(uint16_t)(65534 + n), (uint32_t)(0u - 960u + (uint32_t)(n * 960 + extra)), std::string(1, (char)n)};
+}
+
+static bool plays(const AudioJitter::Output& o, const AudioJitter::Packet& p, bool discontinuity = false, int64_t skipped = 0) {
+    return o.kind == AudioJitter::Kind::Packet && o.packet.sequence == p.sequence && o.packet.timestamp == p.timestamp &&
+           o.packet.payload == p.payload && o.discontinuity == discontinuity && o.skippedSamples == skipped;
+}
+
+// 用例与 viewer-macos/Tests/NativeReceiver.swift 的 jitter() 相同。
+static void jitter() {
+    using Kind = AudioJitter::Kind;
+    AudioJitter q;
+    q.push(sound(1));
+    CHECK(q.pop().kind == Kind::Buffering);
+    for (int n : {0, 3, 2, 2}) q.push(sound(n));
+    for (int n = 0; n < 4; ++n) CHECK(plays(q.pop(), sound(n)));
+    q.push(sound(2));
+    q.push(sound(20000));
+    q.push(sound(4));
+    CHECK(plays(q.pop(), sound(4)));
+    CHECK(q.pop().kind == Kind::Buffering);
+    for (int n = 0; n < 3; ++n) q.push(sound(500 + n));
+    CHECK(plays(q.pop(), sound(500), true, 495 * 960));
+    for (int n = 0; n < 3; ++n) q.push(sound(-10000 + n));
+    CHECK(plays(q.pop(), sound(-10000), true, 0));
+
+    AudioJitter swapped;
+    swapped.push(sound(0));
+    swapped.push(sound(2));
+    CHECK(plays(swapped.pop(), sound(0)));
+    CHECK(swapped.pop(true).kind == Kind::Buffering && swapped.count() == 1);
+    AudioJitter missing = swapped, confirmed = swapped;
+    swapped.push(sound(1));
+    CHECK(plays(swapped.pop(true), sound(1)) && plays(swapped.pop(), sound(2)));
+    CHECK(missing.pop(false).kind == Kind::Silence);
+    missing.push(sound(1));
+    CHECK(plays(missing.pop(), sound(2)));
+    confirmed.push(sound(3));
+    CHECK(confirmed.pop(true).kind == Kind::Silence);
+    CHECK(plays(confirmed.pop(), sound(2)));
+
+    for (int loss = 0; loss < 10; ++loss)
+        for (int burst : {1, 2, 8, 9, 11, 18, 22, 24}) {
+            AudioJitter b;
+            const int pause = (loss + burst) % 3 * 4800;
+            b.push(sound(0));
+            b.push(sound(1));
+            b.pop();
+            b.pop();
+            for (int n = 0; n < burst; ++n) {
+                b.push(sound(2 + loss + n, pause));
+                CHECK(b.count() <= 8);
+            }
+            int silence = 0;
+            AudioJitter::Output o;
+            while ((o = b.pop()).kind == Kind::Silence) CHECK(++silence <= 4);
+            const int lost = loss + std::max(burst - 8, 0), gap = (lost - silence) * 960 + pause;
+            CHECK(plays(o, sound(2 + lost, pause), gap != 0, gap));
+        }
+}
+
 static void responses() {
     const HostInfo h = HostInfo::parse(R"({"name":"x","platform":"macos","inputFeatures":["wheel-phase",1],"displays":[
         {"id":"v","pixelWidth":800,"pixelHeight":600,"isVirtual":true,"primary":true},{"id":"bad","pixelWidth":0,"pixelHeight":1},
@@ -120,6 +184,7 @@ int main(int argc, char** argv) {
     endpoints();
     inputs(argv[1]);
     gates();
+    jitter();
     responses();
     std::puts("控制端单元测试通过");
 }

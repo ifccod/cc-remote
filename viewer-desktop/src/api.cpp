@@ -176,7 +176,7 @@ HostInfo HostApi::load(const std::string& token) {
 Answer HostApi::offer(const Display& display, const std::string& sdp, const std::string& codec) {
     // 光标先由主机画进画面，本地光标形状以后再做。
     const std::string body = json{{"displayID", display.id}, {"sdp", sdp}, {"fps", 60}, {"showCursor", true},
-                                  {"audio", false}, {"clientId", clientID_}, {"preferredCodec", codec}}.dump();
+                                  {"audio", sdp.find("m=audio") != std::string::npos}, {"clientId", clientID_}, {"preferredCodec", codec}}.dump();
     std::string nonce;
     HttpResponse r = request("POST", "api/offer", &body, {}, &nonce);
     const json j = object(r);

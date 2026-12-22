@@ -1,10 +1,12 @@
-// 模拟主机的媒体端：从标准输入读 offer，写出 answer，然后循环发送图案。
+// 模拟主机的媒体端：从标准输入读 offer，写出 answer，然后循环发送图案和声音（左 1000 Hz、右 1500 Hz）。
 // 用法：media_host <H264|H265> <Annex B 文件>。收到的数据通道消息以 “M 十六进制” 输出；标准输入收到 Q 或关闭时主动断开。
 extern "C" {
 #include "tailrtc.h"
+#include "TailOpus.h"
 }
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -67,6 +69,24 @@ int main(int argc, char** argv) {
     line(std::string{(char)(answer.size() >> 8), (char)answer.size()} + answer);
 
     std::thread input([] { for (int c; (c = std::getchar()) != EOF && c != 'Q';) {} quit = true; });
+    std::thread sound([host] {
+        TailOpusEncoder* encoder = tailopus_create(48000, 2, 96000);
+        auto due = std::chrono::steady_clock::now();
+        for (uint32_t n = 0; !quit; ++n) {
+            due += std::chrono::milliseconds(20);
+            std::this_thread::sleep_until(due);
+            float pcm[1920];
+            for (int i = 0; i < 960; ++i) {
+                const double t = 2 * 3.14159265358979 * (i % 960) / 48000;  // 20 ms 正好是整数个周期
+                pcm[i * 2] = (float)std::sin(t * 1000) / 2;
+                pcm[i * 2 + 1] = (float)std::sin(t * 1500) / 2;
+            }
+            uint8_t packet[1275];
+            const int size = tailopus_encode_float(encoder, pcm, 960, packet, sizeof(packet));
+            if (size > 0 && connected) tailrtc_send_audio_packet(host, packet, (size_t)size, n * 960);
+        }
+        tailopus_destroy(encoder);
+    });
     uint32_t tick = 0;
     size_t index = 0;
     auto due = std::chrono::steady_clock::now();
@@ -84,6 +104,7 @@ int main(int argc, char** argv) {
         tailrtc_send_video_frame_ex(host, &f);
         index = (index + 1) % frames.size();
     }
+    sound.join();
     tailrtc_destroy(host);
     input.join();
     return 0;

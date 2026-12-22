@@ -186,6 +186,7 @@ public:
     bool start() {
         SDL_SetAppMetadata("CC 远程控制端", CC_VERSION, "com.ifccod.ccremote.viewer");
         if (!SDL_Init(SDL_INIT_VIDEO)) return false;
+        SDL_InitSubSystem(SDL_INIT_AUDIO);  // 没有声音设备也能用
         wakeEvent = SDL_RegisterEvents(1);
         // 按可用工作区缩小，标题栏和任务栏都要留出来。
         SDL_Rect area = {0, 0, 1280, 800};
@@ -254,7 +255,27 @@ private:
         SDL_memset(code_, 0, sizeof(code_));  // 口令只用一次，不留在界面里
     }
 
+    // 在声音设备的线程里运行，按实际播放进度取数据；多备 20 ms，取不到就让设备播静音。
+    static void SDLCALL feedAudio(void* session, SDL_AudioStream* stream, int, int total) {
+        const int target = total + AudioJitter::kSamples * 8;
+        for (int queued; (queued = SDL_GetAudioStreamQueued(stream)) < target;) {
+            const std::vector<float> pcm = static_cast<Session*>(session)->pullAudio(queued > 0);
+            if (pcm.empty() || !SDL_PutAudioStreamData(stream, pcm.data(), (int)(pcm.size() * sizeof(float)))) break;
+        }
+    }
+
+    void openAudio(Session& session) {
+        if (!session.hasAudio()) return;
+        const SDL_AudioSpec spec = {SDL_AUDIO_F32, 2, 48000};
+        speaker_ = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, feedAudio, &session);
+        if (!speaker_) return;
+        SDL_SetAudioStreamGain(speaker_, muted_ ? 0.f : 1.f);
+        SDL_ResumeAudioStreamDevice(speaker_);
+    }
+
     void disconnect(const std::string& reason) {
+        SDL_DestroyAudioStream(speaker_);  // 会等回调结束，之后才能销毁会话
+        speaker_ = nullptr;
         if (connection_) {
             input_.release();
             Connection::close(std::move(connection_));
@@ -291,6 +312,7 @@ private:
             if (Picture picture = session.takePicture()) { upload(*picture); changed = true; }
             if (!live_ && session.ready()) {
                 live_ = true;
+                openAudio(session);
                 input_.wheelPhase = connection_->host.inputFeatures.count("wheel-phase") > 0;
                 SDL_SetWindowTitle(window_, (connection_->title + " - CC 远程").c_str());
                 SDL_SetWindowKeyboardGrab(window_, (SDL_GetWindowFlags(window_) & SDL_WINDOW_INPUT_FOCUS) != 0);
@@ -488,6 +510,13 @@ private:
             ImGui::SameLine();
             if (ImGui::Button("配对")) Connection::startPairing(connection_);
         }
+        if (speaker_) {
+            ImGui::SameLine();
+            if (ImGui::Button(muted_ ? "取消静音" : "静音")) {
+                muted_ = !muted_;
+                SDL_SetAudioStreamGain(speaker_, muted_ ? 0.f : 1.f);
+            }
+        }
         ImGui::SameLine();
         const bool full = SDL_GetWindowFlags(window_) & SDL_WINDOW_FULLSCREEN;
         if (ImGui::Button(full ? "退出全屏" : "全屏")) SDL_SetWindowFullscreen(window_, !full);
@@ -515,6 +544,7 @@ private:
     SDL_Window* window_ = nullptr;
     SDL_Renderer* renderer_ = nullptr;
     SDL_Texture* texture_ = nullptr;
+    SDL_AudioStream* speaker_ = nullptr;
     SDL_Colorspace color_ = SDL_COLORSPACE_UNKNOWN;
     RemoteInput input_;
     std::shared_ptr<Connection> connection_;
@@ -522,7 +552,7 @@ private:
     char address_[512] = "", code_[512] = "";
     Uint64 started_ = 0, barUntil_ = 0;
     SDL_FRect barRect_ = {};
-    bool live_ = false, bar_ = false, canPair_ = false, overBar_ = false, interface_ = true, quit_ = false;
+    bool live_ = false, bar_ = false, canPair_ = false, muted_ = false, overBar_ = false, interface_ = true, quit_ = false;
 };
 }  // namespace
 

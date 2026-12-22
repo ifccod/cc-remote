@@ -6,11 +6,44 @@
 
 #include <nlohmann/json.hpp>
 
+#include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <iostream>
 
 using Clock = std::chrono::steady_clock;
+
+// 像声音设备一样每 20 ms 取一次，统计有声的比例，并核对左右声道的音高。
+struct Listener {
+    explicit Listener(Session& session) : thread([this, &session] {
+        for (auto due = Clock::now(); !stop; std::this_thread::sleep_until(due += std::chrono::milliseconds(20))) {
+            const std::vector<float> pcm = session.pullAudio(false);
+            if (!started && pcm.empty()) continue;
+            started = true;
+            ++chunks;
+            float peak = 0;
+            for (float s : pcm) peak = std::max(peak, std::abs(s));
+            if (peak > 0.3f && peak < 0.8f) ++audible;
+            if (chunks > 10 && pcm.size() == 1920 && peak > 0.3f && power(pcm, 0, 1000) > 100 * power(pcm, 0, 1500) && power(pcm, 1, 1500) > 100 * power(pcm, 1, 1000)) ++tones;
+        }
+    }) {}
+    ~Listener() { finish(); }
+    void finish() { stop = true; if (thread.joinable()) thread.join(); }
+    static double power(const std::vector<float>& pcm, int channel, double hz) {
+        double x = 0, y = 0;
+        for (int i = 0; i < 960; ++i) {
+            const double angle = 2 * 3.14159265358979 * hz * i / 48000;
+            x += pcm[(size_t)(i * 2 + channel)] * std::cos(angle);
+            y += pcm[(size_t)(i * 2 + channel)] * std::sin(angle);
+        }
+        return x * x + y * y;
+    }
+    std::atomic<bool> stop{false};
+    bool started = false;
+    int chunks = 0, audible = 0, tones = 0;
+    std::thread thread;
+};
 
 int main(int argc, char** argv) {
     if (argc != 4 && argc != 5) return 2;
@@ -43,6 +76,7 @@ int main(int argc, char** argv) {
         sessionID = answer.sessionID;
         out["paired"] = api->paired();
         const auto start = Clock::now();
+        Listener listener(session);
         session.apply(ipv4Answer(answer.sdp));
         RemoteInput input;
         input.wheelPhase = host.inputFeatures.count("wheel-phase") > 0;
@@ -86,6 +120,8 @@ int main(int argc, char** argv) {
                 input.release();
             }
         }
+        listener.finish();
+        out["audio"] = {{"chunks", listener.chunks}, {"audible", listener.audible}, {"tones", listener.tones}};
         const tailrtc_client_stats_t s = session.stats();
         out["lost"] = s.packets_lost;
         out["nacks"] = s.nacks_sent;
