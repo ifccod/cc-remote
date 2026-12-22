@@ -137,6 +137,10 @@ static void compute_pacer_params(const tailrtc_t *rtc,
         pacing_bps = pacing_floor;
     }
     double max_burst_bytes;
+    /* The send thread can wake up a few milliseconds late: WSAPoll waits whole
+     * milliseconds, and containers add timer slack. Credit earned meanwhile must
+     * survive, or high rates are never reached and the queue goes stale. */
+    const double late_wake_bytes = (pacing_bps / 8.0) * 0.004;
     if (clean_lan) {
         max_burst_bytes = (pacing_bps / 8.0) * 0.040;
         if (max_burst_bytes < 262144.0) {
@@ -147,14 +151,14 @@ static void compute_pacer_params(const tailrtc_t *rtc,
         if (max_burst_bytes < 4096.0) {
             max_burst_bytes = 4096.0;
         } else if (max_burst_bytes > 8192.0) {
-            max_burst_bytes = 8192.0;
+            max_burst_bytes = (late_wake_bytes > 8192.0) ? late_wake_bytes : 8192.0;
         }
     } else {
         max_burst_bytes = (pacing_bps / 8.0) * 0.012;
         if (max_burst_bytes < 6144.0) {
             max_burst_bytes = 6144.0;
         } else if (max_burst_bytes > 10240.0) {
-            max_burst_bytes = 10240.0;
+            max_burst_bytes = (late_wake_bytes > 10240.0) ? late_wake_bytes : 10240.0;
         }
     }
     if (out_pacing_bps) {
