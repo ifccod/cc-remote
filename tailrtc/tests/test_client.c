@@ -462,6 +462,56 @@ static void test_seq_accounting(void)
     free(c);
 }
 
+static void count_frame(void *u, tailrtc_video_codec_t codec, const uint8_t *d, size_t n, uint32_t ts, int key)
+{
+    (void)codec; (void)d; (void)n; (void)ts; (void)key;
+    ++*(int *)u;
+}
+
+static void gap_packet(tailrtc_client_t *c, uint16_t seq, uint64_t now)
+{
+    /* one single-NAL picture per packet; the first is an IDR */
+    uint8_t p[] = { 0x80, 0x80 | 96, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, seq == 101 ? 0x65 : 0x41, 0x88, 0x84, 0x21 };
+    wr16(p + 2, seq);
+    wr32(p + 4, seq * 1500u);
+    track_seq(c, seq, now);
+    CHECK(tailrtc_vdep_push_rtp(c->vdep, p, sizeof(p)) >= 0);
+    deliver_frames(c, now);
+}
+
+/* A repair that queued behind a stalled link must still save the picture; one
+ * that never comes must not hold the stream for long. */
+static void test_late_repair(void)
+{
+    for (int repaired = 0; repaired < 2; repaired++) {
+        int frames = 0;
+        tailrtc_client_t *c = calloc(1, sizeof(*c));
+        CHECK(c);
+        tailrtc_vdep_config_t vc;
+        memset(&vc, 0, sizeof(vc));
+        vc.codec = TAILRTC_CODEC_H264;
+        c->vdep = tailrtc_vdep_create(&vc);
+        CHECK(c->vdep);
+        c->cfg.on_video_frame = count_frame;
+        c->cfg.user_data = &frames;
+        c->stats.rtt_ms = 8;
+        gap_packet(c, 101, 1000);
+        CHECK(frames == 1);
+        gap_packet(c, 103, 1000); /* 102 missing */
+        gap_packet(c, 104, 1120);
+        CHECK(frames == 1 && !c->waiting_keyframe && c->gap_deadline_ms);
+        if (repaired) {
+            gap_packet(c, 102, 1130);
+            CHECK(frames == 4 && !c->waiting_keyframe && !c->stats.frames_dropped);
+        } else {
+            deliver_frames(c, 1200);
+            CHECK(frames == 1 && c->waiting_keyframe && c->pli_requested && !c->gap_deadline_ms);
+        }
+        tailrtc_vdep_destroy(c->vdep);
+        free(c);
+    }
+}
+
 static void test_path_class(void)
 {
     static const struct { const char *ip; tailrtc_client_path_t want; } k[] = {
@@ -861,6 +911,7 @@ int main(void)
     test_rng_failure();
     test_sr_reports();
     test_seq_accounting();
+    test_late_repair();
     test_path_class();
     test_video_ssrc_parsing();
     test_answer_retry();

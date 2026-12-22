@@ -27,6 +27,10 @@
 #define CLIENT_TWCC_MS 50u
 #define CLIENT_RR_MS 1000u
 #define CLIENT_NACK_MAX_TRIES 5u
+/* A retransmission joins the back of the queue that caused the loss, so on a
+ * congested or stalling link it arrives long after one RTT. Giving up early
+ * costs every frame until the next keyframe. */
+#define CLIENT_REPAIR_QUEUE_MS 150u
 
 enum { DC_INPUT = 0, DC_MOUSE = 1, DC_COUNT = 2 };
 static const char *const k_dc_labels[DC_COUNT] = { "input", "mouse" };
@@ -367,7 +371,7 @@ static void deliver_frames(tailrtc_client_t *c, uint64_t now)
             if (rtt <= 130.0) {
                 for (size_t i = 0; i < c->nnack; i++) {
                     if (c->nacks[i].seq != missing) continue;
-                    uint64_t until = c->nacks[i].first_ms + (uint64_t)rtt + 20u;
+                    uint64_t until = c->nacks[i].first_ms + (uint64_t)rtt + CLIENT_REPAIR_QUEUE_MS;
                     if (now < until) c->gap_deadline_ms = until;
                     break;
                 }
