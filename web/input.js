@@ -33,7 +33,8 @@ export function canSwapCtrlCmd(hostPlatform, touchViewer = false) {
   return /Mac/i.test(plat) ? (hostPlatform === 'windows' || hostPlatform === 'linux') : hostPlatform === 'macos';
 }
 
-export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboard, send, cancelPending, mode, getHost, getSwapCtrlCmd, onBeforePaste, onRemoteClipboardAction, pasteTimeoutMs = 10000 }) {
+export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboard, send, cancelPending, mode, getHost, getSwapCtrlCmd, onBeforePaste, onRemoteClipboardAction, onControlChange, pasteTimeoutMs = 10000 }) {
+  let released = false;
   const rawTransmit = send;
   let wireButtons = 0;
   function transmit(event) {
@@ -366,6 +367,14 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
 
   // Mouse events supply the OS multi-click count. Keep a drag active across the video edges.
   stage.addEventListener('mousedown', (event) => {
+    if (released) {
+      // 这一下只用来恢复控制，不发给远端。
+      event.preventDefault();
+      released = false;
+      stage.focus({ preventScroll: true });
+      onControlChange?.();
+      return;
+    }
     reconcileButtons(event);
     if (event.button === 3 || event.button === 4) event.preventDefault();
     const p = pointAt(event.clientX, event.clientY);
@@ -377,6 +386,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
   });
   window.addEventListener('mousemove', (event) => {
     updateHudAvoidance(event.clientX, event.clientY);
+    if (released) return;
     reconcileButtons(event);
     if (!state.buttons && !stage.contains(event.target)) return;
     const p = pointAt(event.clientX, event.clientY, Boolean(state.buttons));
@@ -417,7 +427,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
   let scale = 1;
   stage.addEventListener('gesturestart', (event) => {
     event.preventDefault();
-    if (isTouchGestureActive()) return;
+    if (released || isTouchGestureActive()) return;
     const point = pointAt(event.clientX, event.clientY);
     if (!point) return;
     scale = 1;
@@ -440,6 +450,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     (event) => {
       if (event.defaultPrevented) return;
       if (event.ctrlKey) event.preventDefault();
+      if (released) return;
       const p = pointAt(event.clientX, event.clientY);
       if (!p) return;
       event.preventDefault();
@@ -495,7 +506,13 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     return matchesResolvedEntry(raw, event, resolvedCodes.get(raw));
   }
   function hardwareKey(event) {
+    if (released) return;
     const down = event.type === 'keydown';
+    if (down && !touchViewer && event.code === 'Escape' && event.ctrlKey && event.altKey && !event.shiftKey && !event.metaKey) {
+      event.preventDefault();
+      release();
+      return;
+    }
     const raw = rawKeyCode(event);
     let code;
     if (down) {
@@ -608,7 +625,7 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     !node || node === window || node === document ||
     node === document.body || node === document.documentElement;
   function fallbackHardwareKey(event) {
-    if (event.defaultPrevented || !hasResolvedKey(event)) return;
+    if (released || event.defaultPrevented || !hasResolvedKey(event)) return;
     if (!isUnclaimedFocus(document.activeElement) || !isUnclaimedFocus(event.target)) return;
     const conn = document.getElementById?.('connection');
     if (conn && !conn.hidden) return;
@@ -701,6 +718,13 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
     releaseAll();
     return transmit({ type: 'sas' });
   }
+  // 释放键鼠：停止向远端发送，直到再次点击画面。
+  function release() {
+    releaseAll();
+    released = true;
+    stage.blur();
+    onControlChange?.();
+  }
   setReliableChannelCloseHandler(() => releaseAll(false));
   // Release device state on deactivation.
   window.addEventListener('blur', () => releaseAll());
@@ -713,6 +737,8 @@ export function installInput({ stage, zoom, touchViewer, touchCursor, softKeyboa
   });
   return {
     releaseAll,
+    release,
+    get released() { return released; },
     sendSas,
     openSoftKeyboard,
     closeSoftKeyboard,

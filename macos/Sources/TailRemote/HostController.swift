@@ -110,6 +110,7 @@ final class HostController {
     }
     lazy var media: MediaEngine = {
         let engine = MediaEngine()
+        engine.displayKey = { [weak self] in self?.displays.stableID($0) }
         engine.onAllSessionsClosed = { [weak self] in
             self?.scheduleDisplayRestore()
         }

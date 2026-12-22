@@ -203,8 +203,61 @@ export function installPanels({
     activeTrigger = trigger || null;
     if (activeTrigger) activeTrigger.setAttribute('aria-expanded', 'true');
     if (!panel.open) panel.show();
+    placePanel();
     clearHideTimer();
     return true;
+  }
+
+  // 桌面端浮条可拖动，面板跟着触发按钮走：下方放不下就翻到上方，左右夹在窗口内。
+  function placePanel() {
+    const bar = !touchViewer && toolbar.getBoundingClientRect?.();
+    if (!bar) return;
+    const button = activeTrigger?.getBoundingClientRect();
+    const half = panel.offsetWidth / 2;
+    const center = panel.dataset.kind === 'menu' && button?.width ? button.left + half : bar.left + bar.width / 2;
+    const above = bar.top + bar.height / 2 > innerHeight / 2;
+    panel.style.left = Math.max(12 + half, Math.min(innerWidth - 12 - half, center)) + 'px';
+    panel.style.top = above ? 'auto' : bar.bottom + 6 + 'px';
+    panel.style.bottom = above ? innerHeight - bar.top + 6 + 'px' : 'auto';
+    panel.style.maxHeight = (above ? bar.top : innerHeight - bar.bottom) - 18 + 'px';
+  }
+  if (!touchViewer) window.addEventListener('resize', () => { if (panel.open) placePanel(); });
+
+  // items：[图标路径, 名称, 动作]，null 为分隔线。
+  function openMenu(event, title, items) {
+    const trigger = event.currentTarget;
+    if (!openPanel(title, trigger, 'menu')) return;
+    const menu = el('div');
+    menu.setAttribute('role', 'menu');
+    menu.setAttribute('aria-label', title);
+    for (const item of items) {
+      if (!item) {
+        menu.append(el('hr'));
+        continue;
+      }
+      const [icon, label, action] = item;
+      const button = el('button');
+      button.type = 'button';
+      button.setAttribute('role', 'menuitem');
+      button.append(rowIconSvg(icon), el('span', label));
+      button.onclick = () => {
+        closePanel();
+        action();
+      };
+      menu.append(button);
+    }
+    menu.onkeydown = (e) => {
+      const buttons = [...menu.querySelectorAll('button')];
+      const at = buttons.indexOf(document.activeElement);
+      const next = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: -1 }[e.key];
+      if (next === undefined) return;
+      e.preventDefault();
+      buttons.at(next % buttons.length).focus();
+    };
+    content.append(menu);
+    placePanel();
+    // 键盘打开时直接进入菜单；鼠标打开时焦点留在按钮上。
+    if (event.detail === 0) menu.querySelector('button').focus();
   }
 
   panel.addEventListener('close', () => {
@@ -542,8 +595,10 @@ export function installPanels({
     });
   }
 
-  $('qualityButton').onclick = () => {
-    if (!openPanel(t('toolbar.stream'), $('qualityButton'))) return;
+  $('qualityButton').onclick = () => openStreamPanel($('qualityButton'));
+
+  function openStreamPanel(trigger, statsOnly = false) {
+    if (!openPanel(t(statsOnly ? 'toolbar.stats' : 'toolbar.stream'), trigger, statsOnly ? 'stats' : '')) return;
     const prefs = getPrefs();
     const modeRow = segmentedField(
       content,
@@ -609,6 +664,7 @@ export function installPanels({
     const details = el('details');
     const summary = el('summary', t('panel.advanced'));
     details.append(summary);
+    details.open = statsOnly;
     const browserCodecs = window.RTCRtpReceiver?.getCapabilities?.('video')?.codecs;
     const supported = (getHost().codecs || []).filter(
       (c) => !browserCodecs || browserCodecs.some((b) => codecName(b.mimeType) === codecName(c)),
@@ -824,7 +880,7 @@ export function installPanels({
         if (current === getCurrent() && panel.open && details.isConnected) receiver.textContent = error.message;
       });
     }
-  };
+  }
 
-  return { closePanel, openDisplayPanel, refreshDisplay: (d) => syncOpenDisplayPanel?.(d), refreshUpdate, setDataSaver };
+  return { closePanel, openMenu, openStreamPanel, openDisplayPanel, refreshDisplay: (d) => syncOpenDisplayPanel?.(d), refreshUpdate, setDataSaver };
 }

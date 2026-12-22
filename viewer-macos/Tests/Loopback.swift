@@ -279,8 +279,10 @@ import CryptoKit
             "P": ("candidate-pair", ["localCandidateId": "L", "remoteCandidateId": "R", "currentRoundTripTime": 0.0124]),
             "L": ("local-candidate", ["candidateType": "host"]), "R": ("remote-candidate", ["candidateType": "host", "address": "192.168.1.2"]),
             "V": ("inbound-rtp", ["kind": "video", "bytesReceived": NSNumber(value: bytes), "packetsReceived": NSNumber(value: received), "packetsLost": NSNumber(value: lost)])] }
-        precondition(Receiver.cursorShape(#"{"type":"cursor-shape","cursor":"text"}"#) == "text" && Receiver.cursorShape("video-ready") == nil
-            && Receiver.cursorShape(#"{"type":"other","cursor":"text"}"#) == nil, "光标消息解析错误")
+        precondition(Receiver.event(#"{"type":"cursor-shape","cursor":"text"}"#, "cursor-shape", "cursor") == "text"
+            && Receiver.event("video-ready", "cursor-shape", "cursor") == nil
+            && Receiver.event(#"{"type":"other","cursor":"text"}"#, "cursor-shape", "cursor") == nil
+            && Receiver.event(WindowFollow.message(displayKey: "abc"), "window-display", "id") == "abc", "主机消息解析错误")
         precondition(Desktop.cursor("text") == .iBeam && Desktop.cursor("ew-resize") == .resizeLeftRight && Desktop.cursor("unknown") == .arrow, "光标映射错误")
         let pb = NSPasteboard(name: NSPasteboard.Name("cc-remote-test-\(UUID().uuidString)"))
         defer { pb.releaseGlobally() }

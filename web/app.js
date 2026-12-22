@@ -184,6 +184,11 @@ function startViewer() {
     $('displayMismatchDot').hidden = !mismatch;
     setLabel('qualityButton', prefs.dataSaver ? t('panel.dataSaver') : t('panel.auto'));
     $('qualityButton').title = t('toolbar.streamTitle');
+    $('desktopActions').hidden = host?.platform !== 'macos';
+    const cropped = !smartFit.active && prefs.view === 'crop';
+    $('cropButton').dataset.crop = String(cropped);
+    $('cropButton').title = t(cropped ? 'toolbar.fit' : 'toolbar.crop');
+    $('cropButton').setAttribute('aria-label', $('cropButton').title);
   }
 
   function restoreStageFocus(expectedEl) {
@@ -205,6 +210,7 @@ function startViewer() {
     setLabel('sound', t('toolbar.sound'));
     $('sound').setAttribute('aria-pressed', String(active));
     $('sound').title = active ? t('toolbar.mute') : t('toolbar.unmute');
+    $('sound').setAttribute('aria-label', $('sound').title);
   }
 
   $('sound').onclick = async () => {
@@ -263,9 +269,8 @@ function startViewer() {
     const hideFull = !document.fullscreenEnabled || isMacStandalone() || (!active && isOsFullscreen());
     setLabel('full', active ? t('toolbar.exitFullscreen') : t('toolbar.fullscreen'));
     $('full').dataset.fullscreen = String(active);
+    $('full').title = $('full').querySelector('.btnLabel').textContent;
     $('full').hidden = hideFull;
-    const prev = $('full').previousElementSibling;
-    if (prev?.classList.contains('divider')) prev.hidden = hideFull;
   };
   document.addEventListener('fullscreenchange', () => {
     const active = Boolean(document.fullscreenElement);
@@ -280,6 +285,7 @@ function startViewer() {
   const onViewportChange = () => {
     syncFullscreenButton();
     refreshBadges();
+    placeBar();
   };
   window.addEventListener('resize', onViewportChange);
   screen?.orientation?.addEventListener?.('change', onViewportChange);
@@ -319,6 +325,7 @@ function startViewer() {
   function collapse() {
     clearTimeout(hideTimer);
     if (!hasPlayedFirstFrame || toolbarPinned || panel.open || !$('connection').hidden) return;
+    if (!touchViewer && (nearBar || dragging || !controlling())) return;
     toolbar.classList.add('collapsed');
     $('revealBar').classList.add('visible');
   }
@@ -333,6 +340,85 @@ function startViewer() {
     }, waitMs);
   }
   refreshPin();
+
+  // 桌面端浮条，行为与 Mac 应用一致：接管时隐藏，鼠标靠近时出现；拖动后按窗口比例记位置，不保存。
+  let nearBar = false;
+  let dragging = null;
+  let barAnchor = null;
+  function controlling() {
+    return !input?.released && document.activeElement === stage && document.hasFocus();
+  }
+  function refreshControl() {
+    if (touchViewer) return;
+    const active = controlling();
+    $('barState').textContent = t(active ? 'toolbar.remote' : input?.released ? 'toolbar.localPaused' : 'toolbar.local');
+    const label = t('toolbar.release');
+    $('releaseButton').title = isMacClient ? label : label.replace('⌃⌥', 'Ctrl+Alt+');
+    $('releaseButton').setAttribute('aria-label', $('releaseButton').title);
+    if (active) scheduleHide();
+    else reveal();
+  }
+  function placeBar() {
+    if (!barAnchor) {
+      toolbar.style.left = toolbar.style.top = '';
+      return;
+    }
+    const half = toolbar.offsetWidth / 2;
+    const height = toolbar.offsetHeight;
+    const x = Math.max(8 + half, Math.min(innerWidth - 8 - half, barAnchor.x * innerWidth));
+    const y = Math.max(8, Math.min(innerHeight - 8 - height, barAnchor.y * innerHeight - height / 2));
+    toolbar.style.left = x + 'px';
+    toolbar.style.top = y + 'px';
+    return { x: x / innerWidth, y: (y + height / 2) / innerHeight };
+  }
+  if (!touchViewer) {
+    const grip = $('barGrip');
+    grip.onpointerdown = (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      panels.closePanel();
+      const box = toolbar.getBoundingClientRect();
+      dragging = { x: e.clientX, y: e.clientY, cx: box.left + box.width / 2, cy: box.top + box.height / 2, moved: false };
+      grip.setPointerCapture(e.pointerId);
+    };
+    grip.onpointermove = (e) => {
+      if (!dragging) return;
+      const dx = e.clientX - dragging.x;
+      const dy = e.clientY - dragging.y;
+      if (!dragging.moved && Math.hypot(dx, dy) < 3) return;
+      dragging.moved = true;
+      barAnchor = { x: (dragging.cx + dx) / innerWidth, y: (dragging.cy + dy) / innerHeight };
+      placeBar();
+    };
+    grip.onlostpointercapture = () => {
+      if (dragging?.moved) barAnchor = placeBar();
+      dragging = null;
+    };
+    grip.ondblclick = () => {
+      barAnchor = null;
+      placeBar();
+    };
+    new ResizeObserver(placeBar).observe(toolbar);
+    window.addEventListener('mousemove', (e) => {
+      // 正在远端拖拽时不弹出浮条。
+      if (dragging || (e.buttons && !nearBar)) return;
+      const box = toolbar.getBoundingClientRect();
+      nearBar = barAnchor
+        ? e.clientX > box.left - 48 && e.clientX < box.right + 48 && e.clientY > box.top - 48 && e.clientY < box.bottom + 48
+        : e.clientY < 65;
+      if (nearBar) reveal();
+      else if (performance.now() > initialHideUntil) collapse();
+    });
+    document.addEventListener('mouseleave', () => {
+      nearBar = false;
+      scheduleHide();
+    });
+    for (const type of ['focus', 'blur']) {
+      stage.addEventListener(type, refreshControl);
+      window.addEventListener(type, refreshControl);
+    }
+    refreshControl();
+  }
 
   async function load() {
     const generation = beginSelection();
@@ -388,7 +474,7 @@ function startViewer() {
     }
   }
 
-  async function selectDisplay(next, push, generation = beginSelection(), matchViewer = true) {
+  async function selectDisplay(next, push, generation = beginSelection(), matchViewer = true, remember = true) {
     if (!isSelectionCurrent(generation)) return;
     await viewerHzReady;
     if (!isSelectionCurrent(generation)) return;
@@ -430,7 +516,7 @@ function startViewer() {
     prefs.fps = streamMode(prefs).fps;
     const hostCodecs = Array.isArray(host.codecs) ? host.codecs : [];
     if (prefs.codec !== 'auto' && !hostCodecs.includes(prefs.codec)) prefs.codec = 'auto';
-    localStorage.setItem('tailremote.lastDisplay', display.id);
+    if (remember) localStorage.setItem('tailremote.lastDisplay', display.id);
     const path = '/display/' + encodeURIComponent(display.id);
     if (push) history.pushState(null, '', path);
     else if (location.pathname !== path) history.replaceState(null, '', path);
@@ -440,7 +526,7 @@ function startViewer() {
         : host.name + ' · CC 远程';
     if (!touchViewer) zoom.setViewMode(smartFit.active ? 'fit' : prefs.view);
     setLabel('displayButton', display.name);
-    $('displayButton').title = t('toolbar.displayTitle');
+    $('displayButton').title = t('toolbar.switchDisplay');
     displaySwitcher?.refresh();
     refreshBadges();
     refreshTouchMode();
@@ -486,6 +572,22 @@ function startViewer() {
     }
     session.stopSession();
     await session.connect();
+  }
+
+  // 主机报告刚点开的应用只在另一块屏上。不改用户记住的显示器；智能适配中不离开虚拟屏，以免它被回收。
+  async function followWindow(id) {
+    if (!display || display.id === id || smartFit.active || smartFit.busy) return;
+    const activeSession = getCurrent();
+    const generation = selectionGeneration;
+    let next = host.displays.find((d) => d.id === id);
+    if (!next) {
+      const status = await api('/api/status').catch(() => null);
+      if (getCurrent() !== activeSession || !isSelectionCurrent(generation)) return;
+      next = status?.displays.find((d) => d.id === id);
+      if (!next) return;
+      host = status;
+    }
+    await selectDisplay(next, false, beginSelection(), false, false);
   }
 
   function createDisplayConfigHandler(activeSession) {
@@ -549,6 +651,7 @@ function startViewer() {
       }
     },
     onDisplayChange: createDisplayConfigHandler,
+    onWindowDisplay: followWindow,
     getInput: () => input,
     getTransfer: () => transfer,
   });
@@ -640,6 +743,7 @@ function startViewer() {
     cancelPending: () => getCurrent()?.sendInput.cancelPending?.(),
     onBeforePaste: transfer.syncClipboardBeforePaste,
     onRemoteClipboardAction: transfer.noteRemoteClipboardAction,
+    onControlChange: refreshControl,
   });
   panels = installPanels({
     panel,
@@ -686,13 +790,60 @@ function startViewer() {
     moreButton: $('displayMoreButton'),
     getHost,
     getDisplay,
-    phoneViewer,
+    // 只在平板上内联；桌面浏览器与 Mac 应用一样用单个「切换显示器」图标。
+    phoneViewer: phoneViewer || !touchViewer,
     onSelectDisplay: (nextDisplay) => selectDisplay(nextDisplay, true),
     onOpenPanel: (trigger) => panels.openDisplayPanel(trigger),
     onClosePanel: () => panels.closePanel(),
     restoreStageFocus,
     getMoreLabel: () => t('toolbar.displayTitle'),
   });
+  const remoteCombo = (code) => () => input.keyCombo('ControlLeft', code);
+  $('desktopActions').onclick = (event) => panels.openMenu(event, t('toolbar.desktopActions'), [
+    ['M2 2.75h12v10.5H2zM9.5 5.5 7 8l2.5 2.5', t('desktop.previous'), remoteCombo('ArrowLeft')],
+    ['M2 2.75h12v10.5H2zM6.5 5.5 9 8l-2.5 2.5', t('desktop.next'), remoteCombo('ArrowRight')],
+    null,
+    ['M2 2.5h5v4.5H2zM9.5 2.5H14v4.5H9.5zM4.5 9.5h7v4h-7z', t('desktop.missionControl'), remoteCombo('ArrowUp')],
+    ['M2 2.5h8.5V9H2zM5.5 11.5v2H14V6h-1', t('desktop.appWindows'), remoteCombo('ArrowDown')],
+    ['M2 2.75h12v10.5H2zM2 5.5h12M5 11h6', t('desktop.show'), () => input.keyTap('F11')],
+    // 支持 caps-lock 的主机直接用中英键切换，与 Mac 应用一样不再单列。
+    ...(host?.inputFeatures?.includes('caps-lock') ? [] : [
+      null,
+      ['M8 2a6 6 0 1 0 0 12A6 6 0 1 0 8 2M2 8h12M8 2c-4 4-4 8 0 12M8 2c4 4 4 8 0 12', t('desktop.inputSource'), () => {
+        if (host?.inputFeatures?.includes('input-source')) getCurrent()?.sendRaw('switch-input-source');
+        else input.keyCombo('ControlLeft', 'Space');
+      }],
+    ]),
+  ]);
+  $('moreButton').onclick = (event) => panels.openMenu(event, t('toolbar.more'), [
+    ['M13.5 8A5.5 5.5 0 1 1 11.6 3.8L13.5 5.5M13.5 2.25V5.5h-3.25', t('more.refresh'), () => { if (!overlay.hostUpdating) session.connect(); }],
+    ['M2 4.5h7M12 4.5h2M2 11.5h2M7 11.5h7M10.5 3v3M5.5 10v3', t('more.settings'), () => panels.openStreamPanel($('moreButton'))],
+    null,
+    ['M5.5 2.75h5l-.75 4 1.75 2H4.5l1.75-2zM8 8.75v4.5', t(toolbarPinned ? 'toolbar.unpinTitle' : 'toolbar.pinTitle'), () => $('pinBarButton').click()],
+  ]);
+  $('statsButton').onclick = () => panels.openStreamPanel($('statsButton'), true);
+  $('releaseButton').onclick = () => {
+    panels.closePanel();
+    input.release();
+  };
+  $('cropButton').onclick = () => {
+    if (!prefs) return;
+    const next = !smartFit.active && prefs.view === 'crop' ? 'fit' : 'crop';
+    if (smartFit.active) beginSelection();
+    panels.closePanel();
+    prefs.view = next;
+    save();
+    zoom.setViewMode(next);
+    refreshBadges();
+    restoreStageFocus($('cropButton'));
+  };
+  $('disconnectButton').onclick = () => {
+    beginSelection();
+    panels.closePanel();
+    session.setSuppressAutoReconnect(true);
+    session.stopSession();
+    overlay.showConnection(t('conn.disconnected'), true);
+  };
   const { refreshTouchMode } = installMobileUI({
     touchViewer,
     zoom,
@@ -715,14 +866,14 @@ function startViewer() {
   onLanguageChange(() => {
     if (display) {
       setLabel('displayButton', display.name);
-      $('displayButton').title = t('toolbar.displayTitle');
+      $('displayButton').title = t('toolbar.switchDisplay');
     }
     displaySwitcher?.refresh();
     refreshBadges();
+    refreshControl();
     if (prefs) refreshSound();
     refreshPin();
-    const activeFS = Boolean(document.fullscreenElement);
-    setLabel('full', activeFS ? t('toolbar.exitFullscreen') : t('toolbar.fullscreen'));
+    syncFullscreenButton();
     if (panel.open) panels.closePanel();
   });
   load();

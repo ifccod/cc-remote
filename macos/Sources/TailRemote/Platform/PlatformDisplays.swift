@@ -372,7 +372,7 @@ final class PlatformDisplays {
         settings = next
     }
 
-    private func stableID(_ id: CGDirectDisplayID) -> String? {
+    func stableID(_ id: CGDirectDisplayID) -> String? {
         if id == activeVirtualDisplayID { return "virtual" }
         guard let uuid = CGDisplayCreateUUIDFromDisplayID(id)?.takeRetainedValue() else { return nil }
         return (CFUUIDCreateString(nil, uuid) as String).lowercased()
@@ -547,7 +547,7 @@ final class PlatformDisplays {
     }
 }
 
-private extension NSScreen {
+extension NSScreen {
     var platformDisplayID: CGDirectDisplayID? {
         (deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
     }

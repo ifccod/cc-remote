@@ -133,6 +133,8 @@ final class PlatformInputSession: NSObject, @unchecked Sendable {
     private var secureInputCheckedAt: TimeInterval = -.infinity
     private let boundsQueue: DispatchQueue?
     private let postEvent: (CGEvent) -> Void
+    /// 在输入队列上回调：左键松开时带坐标，按键按下时为 nil。
+    var onUserAction: ((CGPoint?) -> Void)?
 
     init(display: CGDirectDisplayID, inputQueue: DispatchQueue? = nil) {
         self.display = display
@@ -306,6 +308,7 @@ final class PlatformInputSession: NSObject, @unchecked Sendable {
             }
             event.flags = flags(from: message)
             postEvent(event)
+            if type == .leftMouseUp { onUserAction?(eventPoint) }
 
         case "magnify":
             guard let point = point(from: message),
@@ -488,6 +491,7 @@ final class PlatformInputSession: NSObject, @unchecked Sendable {
             event.setIntegerValueField(.mouseEventClickState, value: lastClickCount)
             event.flags = flags(fromBits: Int(mods))
             postEvent(event)
+            if type == .leftMouseUp { onUserAction?(point) }
 
         case .wheel(let mods, let isPixel, let hasCoords, let xRaw, let yRaw, let dx, let dy):
             postWheel(mods: mods, isPixel: isPixel, hasCoords: hasCoords, continuous: false,
@@ -601,6 +605,7 @@ final class PlatformInputSession: NSObject, @unchecked Sendable {
         event.flags = eventFlags
         if isRepeat { event.setIntegerValueField(.keyboardEventAutorepeat, value: 1) }
         postEvent(event)
+        if down, !isRepeat { onUserAction?(nil) }
     }
 
     private static func gesturePhase(from raw: String?) -> UInt8? {

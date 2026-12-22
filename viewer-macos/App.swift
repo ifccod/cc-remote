@@ -1221,6 +1221,27 @@ import VideoToolbox
         }
     }
 
+    private func automaticRate(_ target: Display) -> Int {
+        let cap = min(Double(window.screen?.maximumFramesPerSecond ?? 60), (target.refreshRate ?? 60).rounded())
+        return [120, 90, 60, 30].first { Double($0) <= cap } ?? 60
+    }
+
+    // 主机报告刚点开的应用只在另一块屏上。原地换画面，不重连；虚拟屏适配中不离开，以免主机回收临时屏。
+    private func followWindow(to id: String) {
+        guard let peer = receiver, peer.ready, window.attachedSheet == nil, !smart, let api, let host, let sessionID,
+              let index = host.displays.firstIndex(where: { $0.id == id }), index != display.indexOfSelectedItem else { return }
+        let picked = display.indexOfSelectedItem
+        let selectedRate = [0, 30, 60, 90, 120][fps.indexOfSelectedItem]
+        let rate = selectedRate == 0 ? automaticRate(host.displays[index]) : selectedRate
+        Task { [weak self] in
+            let switched = (try? await api.request("api/sessions/\(sessionID)/display", ["displayId": id, "fps": rate])) != nil
+            // 等待期间用户自己换了屏或重连，以用户的选择为准。
+            guard let self, self.receiver === peer, peer.ready, self.display.indexOfSelectedItem == picked else { return }
+            self.display.selectItem(at: index)
+            if !switched { self.refresh() }
+        }
+    }
+
     private func stream(host: Host, api: HostAPI) async throws {
         if let id = host.pairingHostFingerprint, owner?.isControlledBy(id) == true {
             throw ViewerError(Self.reverseControl(host.name))
@@ -1250,9 +1271,7 @@ import VideoToolbox
             guard host.displays.indices.contains(display.indexOfSelectedItem) else { throw ViewerError("请重新选择显示器。") }
             target = host.displays[display.indexOfSelectedItem]
         }
-        let cap = min(Double(window.screen?.maximumFramesPerSecond ?? 60), (target.refreshRate ?? 60).rounded())
-        let automatic = [120, 90, 60, 30].first { Double($0) <= cap } ?? 60
-        let rate = selectedRate == 0 ? automatic : selectedRate
+        let rate = selectedRate == 0 ? automaticRate(target) : selectedRate
         let hevc = host.codecs?.contains("H265") == true && VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)
         let preferred = [hevc ? "H265" : "H264", "H265", "H264"][codecChoice]
         let peer = Receiver()
@@ -1266,6 +1285,10 @@ import VideoToolbox
         peer.onInputSourceUnavailable = { [weak self, weak peer] in
             guard let self, let peer, self.receiver === peer else { return }
             self.state.stringValue = "远端无法切换，请检查输入法、辅助功能和安全输入状态"
+        }
+        peer.onWindowDisplay = { [weak self, weak peer] id in
+            guard let self, let peer, self.receiver === peer else { return }
+            self.followWindow(to: id)
         }
         let localIP = signalingOrigin?.scheme == "http" ? owner?.lanInterfaceIP(signalingOrigin?.host ?? "") : nil
         let sdp = try await peer.offer(codec: preferred, audio: audio, lanInterfaceIP: localIP)

@@ -318,6 +318,8 @@ export function initOverlay({
   };
 
   function setRevealNetState(state) {
+    const dot = $('barDot');
+    if (dot) dot.dataset.net = state || 'ok';
     const bar = $('revealBar');
     if (!bar) return;
     if (!state || state === 'ok') delete bar.dataset.net;
@@ -357,6 +359,7 @@ export function initOverlay({
       const curSession = getCurrent();
       if (!curSession) {
         latestStats = null;
+        if ($('barStats')) $('barStats').textContent = '';
         setRevealNetState('ok');
         setRevealRelayState('');
         hudPath = '';
@@ -442,6 +445,14 @@ export function initOverlay({
               ? 'warn'
               : 'ok';
         setRevealNetState(barState);
+        if ($('barStats')) {
+          $('barStats').textContent = [
+            codec?.mimeType?.split('/')[1]?.toUpperCase().replace(/^H26/, 'H.26'),
+            videoIn.frameWidth && videoIn.frameHeight && `${videoIn.frameWidth}×${videoIn.frameHeight}`,
+            fps !== null && fps + ' fps',
+            rtt !== null && rtt + ' ms',
+          ].filter(Boolean).join(' · ');
+        }
         if (hasDelta && curSession.pc.connectionState === 'connected') {
           const prefs = getPrefs();
           const transfer = getTransfer?.();

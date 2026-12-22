@@ -36,15 +36,23 @@ final class MediaEngine {
     private var sessions: [String: ActiveSession] = [:]
     private var activity: NSObjectProtocol?
     private nonisolated(unsafe) var screenWakeObserver: NSObjectProtocol?
+    private nonisolated(unsafe) var appActivationObserver: NSObjectProtocol?
+    private var activeApp: NSRunningApplication?
     private nonisolated(unsafe) var displayReconfigRegistered = false
     private var captureRestartTask: Task<Void, Never>?
     var onAllSessionsClosed: (() -> Void)?
     var onSessionCountChanged: ((Int) -> Void)?
+    /// 把系统屏幕编号换成接口使用的标识。
+    var displayKey: ((CGDirectDisplayID) -> String?)?
 
     deinit {
         if let observer = screenWakeObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(observer)
             screenWakeObserver = nil
+        }
+        if let observer = appActivationObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+            appActivationObserver = nil
         }
         if displayReconfigRegistered {
             CGDisplayRemoveReconfigurationCallback(
@@ -67,6 +75,17 @@ final class MediaEngine {
                 }
             }
         }
+        if appActivationObserver == nil {
+            activeApp = NSWorkspace.shared.frontmostApplication
+            appActivationObserver = NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.didActivateApplicationNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] note in
+                guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+                Task { @MainActor [weak self] in self?.appActivated(app) }
+            }
+        }
         if !displayReconfigRegistered {
             let status = CGDisplayRegisterReconfigurationCallback(
                 Self.displayReconfigurationCallback,
@@ -84,6 +103,10 @@ final class MediaEngine {
         if let observer = screenWakeObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(observer)
             screenWakeObserver = nil
+        }
+        if let observer = appActivationObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+            appActivationObserver = nil
         }
         if displayReconfigRegistered {
             CGDisplayRemoveReconfigurationCallback(
@@ -246,6 +269,9 @@ final class MediaEngine {
         session.didCaptureStop = { [weak self] in self?.scheduleCaptureRestart() }
         session.didStart = { [weak self] in self?.lastSessionError = nil }
         session.didFail = { [weak self] error in self?.lastSessionError = error.localizedDescription }
+        session.didAct = { [weak self, weak session] click in
+            if let self, let session { self.userActed(session, click: click) }
+        }
         session.wireCallbacks()
 
         sessions[id] = session
@@ -339,6 +365,62 @@ final class MediaEngine {
                 try await session.waitUntilPrepared()
                 guard self.sessions[id] === session else { return }
                 try await session.capture.refreshGeometry()
+            }
+        }
+    }
+
+    private func appActivated(_ app: NSRunningApplication) {
+        let replaced = activeApp
+        activeApp = app
+        guard let url = app.bundleURL else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        for session in sessions.values {
+            guard let action = session.lastAction, now - action.time < WindowFollow.inputWindow else { continue }
+            // 点桌面空白处也会激活访达；访达只认 Dock 图标和键盘切换。
+            if action.click, app.bundleIdentifier == "com.apple.finder" { continue }
+            followWindow(of: url, replacing: replaced, session: session)
+        }
+    }
+
+    private func userActed(_ session: ActiveSession, click: CGPoint?) {
+        session.lastAction = (ProcessInfo.processInfo.systemUptime, click != nil)
+        guard let click else { return }
+        // 新的点击说明用户已在做别的事，放弃上一次还没完成的跟随。
+        session.followTask?.cancel()
+        Task { @MainActor [weak self, weak session] in
+            let app = await Task.detached(priority: .userInitiated) { WindowFollow.dockApp(at: click) }.value
+            if let self, let session, let app { self.followWindow(of: app, session: session) }
+        }
+    }
+
+    /// 应用窗口连续两次都只出现在同一块别的屏上，才通知控制端切过去。
+    private func followWindow(of app: URL, replacing replaced: NSRunningApplication? = nil, session: ActiveSession) {
+        session.followTask?.cancel()
+        let current = session.displayID
+        let path = app.standardizedFileURL.path
+        session.followTask = Task { @MainActor [weak self, weak session] in
+            var previous: CGDirectDisplayID?
+            for delay in WindowFollow.delaysMs {
+                try? await Task.sleep(for: .milliseconds(delay))
+                guard !Task.isCancelled, let self, let session, session.displayID == current,
+                      self.sessions.values.contains(where: { $0 === session }) else { return }
+                guard let front = NSWorkspace.shared.frontmostApplication,
+                      front.bundleURL?.standardizedFileURL.path == path else { previous = nil; continue }
+                let displays = NSScreen.screens.compactMap(\.platformDisplayID).map { (id: $0, bounds: CGDisplayBounds($0)) }
+                let target = WindowFollow.target(windows: WindowFollow.windows(of: front.processIdentifier),
+                                                 current: current, displays: displays)
+                guard let target, target == previous else { previous = target; continue }
+                // 退出或隐藏上一个应用后，系统自动激活的应用不是用户点开的。
+                if replaced?.isTerminated == true || replaced?.isHidden == true { return }
+                // 同一控制端已有另一个窗口在看那块屏，就不必再切。
+                let watched = self.sessions.values.contains { (other: ActiveSession) -> Bool in
+                    guard other !== session, other.displayID == target, let ip = other.ownerClientIP else { return false }
+                    return ip == session.ownerClientIP
+                }
+                if !watched, let key = self.displayKey?(target) {
+                    session.sendMessage(WindowFollow.message(displayKey: key))
+                }
+                return
             }
         }
     }
@@ -505,6 +587,9 @@ private final class ActiveSession {
     var didCaptureStop: (() -> Void)?
     var didStart: (() -> Void)?
     var didFail: ((Error) -> Void)?
+    var didAct: ((CGPoint?) -> Void)?
+    var lastAction: (time: TimeInterval, click: Bool)?
+    var followTask: Task<Void, Never>?
 
     private var connected = false
     private var captureStarted = false
@@ -693,6 +778,12 @@ private final class ActiveSession {
                 self.capture.requestKeyframe()
             }
         }
+        controls.onUserAction = { [weak self] click in
+            Task { @MainActor [weak self] in
+                guard let self, !self.closed else { return }
+                self.didAct?(click)
+            }
+        }
         transport.onInputDataChannelMessage = { [weak self, inputQueue, controls] data, release in
             if data == RemoteInputSource.request {
                 inputQueue.enqueueOnMain(release: release) { [weak self] in
@@ -719,6 +810,7 @@ private final class ActiveSession {
         prepareTask = nil
         cursorTask?.cancel()
         cursorTask = nil
+        followTask?.cancel()
         transport.onInputDataChannelMessage = nil
         inputQueue.close {
             controls.releaseHeld()

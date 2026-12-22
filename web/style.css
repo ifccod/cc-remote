@@ -1823,6 +1823,175 @@ dialog select:hover {
 body:not(.touch-mode) .touch-only {
   display: none !important;
 }
+body.touch-mode .desktop-only {
+  display: none !important;
+}
+/* 桌面端浮条与 Mac 应用（viewer-macos/App.swift 的 FloatingBar）保持同样的顺序、尺寸和配色。 */
+body:not(.touch-mode) #toolbar {
+  top: max(9px, env(safe-area-inset-top));
+  width: max-content;
+  max-width: calc(100% - 24px);
+  gap: 2px;
+  padding: 5px 6px 5px 4px;
+  border: 0.5px solid rgba(255, 255, 255, 0.14);
+  border-radius: 12px;
+  background: rgba(40, 40, 44, 0.78);
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  backdrop-filter: blur(24px) saturate(160%);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+}
+body:not(.touch-mode) #toolbar.collapsed {
+  transform: translateX(-50%);
+  transition: opacity 0.12s ease;
+}
+body:not(.touch-mode) #toolbar button {
+  flex: none;
+  justify-content: center;
+  width: 30px;
+  min-width: 0;
+  height: 26px;
+  min-height: 0;
+  padding: 0;
+  border-radius: 6px;
+}
+body:not(.touch-mode) #toolbar button .btnLabel,
+body:not(.touch-mode) #toolbar .badgeDot,
+body:not(.touch-mode) #revealBar {
+  display: none;
+}
+body:not(.touch-mode) #toolbar #sound[aria-pressed='false'] {
+  background: transparent;
+  color: rgba(244, 244, 245, 0.9);
+}
+body:not(.touch-mode) #toolbar #sound[aria-pressed='false']:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+body:not(.touch-mode) #toolbar #desktopActions {
+  width: auto;
+  margin-right: 6px;
+  padding: 0 8px;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 500;
+  background: rgba(255, 255, 255, 0.12);
+}
+body:not(.touch-mode) #toolbar #desktopActions:hover,
+body:not(.touch-mode) #toolbar #desktopActions[aria-expanded='true'] {
+  background: rgba(255, 255, 255, 0.22);
+}
+#desktopActions .icon {
+  width: 11px;
+  height: 11px;
+}
+body:not(.touch-mode) #toolbar #disconnectButton {
+  color: #ff453a;
+}
+#barGrip {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 26px;
+  color: rgba(244, 244, 245, 0.55);
+  cursor: grab;
+  touch-action: none;
+}
+#barGrip:active {
+  cursor: grabbing;
+}
+#barGrip .icon {
+  width: 12px;
+  height: 12px;
+}
+#barDot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin-right: 4px;
+  border-radius: 50%;
+  background: #30d158;
+}
+#barDot[data-net='warn'] {
+  background: #ff9f0a;
+}
+#barDot[data-net='err'] {
+  background: #ff453a;
+}
+/* 窄窗口先截断统计文字，再隐藏状态文字，按钮始终完整。 */
+#barState,
+#barStats {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  font-weight: 600;
+}
+#barState {
+  flex: none;
+  margin-right: 6px;
+}
+#barStats {
+  flex: 0 1 auto;
+  margin-right: 8px;
+  font-size: 11.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: rgba(244, 244, 245, 0.6);
+}
+#barStats:empty {
+  display: none;
+}
+@media (max-width: 540px) {
+  #barState {
+    display: none;
+  }
+}
+#cropButton .icon-fit,
+#cropButton[data-crop='true'] .icon-crop {
+  display: none;
+}
+#cropButton[data-crop='true'] .icon-fit {
+  display: block;
+}
+dialog[data-kind='menu'] {
+  width: max-content;
+  padding: 5px;
+  border-radius: 10px;
+}
+#panelContent [role='menu'] button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 0;
+  padding: 5px 14px 5px 9px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  font-size: 13px;
+  font-weight: 450;
+}
+#panelContent [role='menu'] button:hover,
+#panelContent [role='menu'] button:focus-visible {
+  background: rgba(10, 132, 255, 0.9);
+  color: #fff;
+}
+#panelContent [role='menu'] hr {
+  height: 1px;
+  margin: 5px 9px;
+  border: 0;
+  background: var(--line);
+}
+/* 「性能与网络」只看读数，复用画质面板的诊断区。 */
+dialog[data-kind='stats'] #panelContent > :not(details),
+dialog[data-kind='stats'] details > :not(.readings) {
+  display: none;
+}
+#panel[data-kind='stats'] #panelContent :is(details, .readings) {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
 @media (any-pointer: coarse), (max-width: 720px) {
   #toolbar {
     gap: 2px;

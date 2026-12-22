@@ -131,6 +131,7 @@ export function initSession({
   scheduleHide,
   onFirstFrame,
   onDisplayChange,
+  onWindowDisplay,
   getInput,
   getTransfer,
   overlay,
@@ -369,10 +370,18 @@ export function initSession({
               setTouchCursorShape(nextCursor);
               return;
             }
+            if (msg?.type === 'window-display' && typeof msg.id === 'string') {
+              onWindowDisplay?.(msg.id);
+              return;
+            }
             await getTransfer().handleRemoteMessage(msg);
           } catch {
             // Ignore malformed control payload.
           }
+          return;
+        }
+        if (data === 'input-source-unavailable') {
+          getTransfer()?.showToast(t('desktop.inputSourceFailed'), 5000);
           return;
         }
         if (data === 'display-configuration-changed') {

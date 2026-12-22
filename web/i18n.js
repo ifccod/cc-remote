@@ -1,6 +1,6 @@
 import zhHans from './zh-Hans.js';
 
-export const I18N_VERSION = '147c3e6e11f0';
+export const I18N_VERSION = '2f925f21a11f';
 
 export const SUPPORTED_LOCALES = [
   'en',
@@ -103,6 +103,29 @@ const EN_DICT = {
   "toolbar.fullscreenAria": "Toggle full screen",
   "toolbar.showControls": "Show controls",
   "toolbar.remoteInput": "Remote text input",
+  "toolbar.switchDisplay": "Switch display",
+  "toolbar.grip": "Drag to move · Double-click to reset to top center",
+  "toolbar.remote": "Remote control",
+  "toolbar.local": "Local control",
+  "toolbar.localPaused": "Local control · Click the screen to resume",
+  "toolbar.desktopActions": "Desktop actions",
+  "toolbar.desktopActionsTitle": "Switch desktops, open Mission Control, app windows or show desktop",
+  "toolbar.release": "Release keyboard and mouse (⌃⌥Esc)",
+  "toolbar.crop": "Fill (crop)",
+  "toolbar.fit": "Keep aspect ratio",
+  "toolbar.stats": "Performance and network",
+  "toolbar.more": "More",
+  "toolbar.disconnect": "Disconnect",
+  "desktop.previous": "Previous desktop",
+  "desktop.next": "Next desktop",
+  "desktop.missionControl": "Mission Control",
+  "desktop.appWindows": "Application windows",
+  "desktop.show": "Show desktop",
+  "desktop.inputSource": "Switch input source",
+  "desktop.inputSourceFailed": "The remote Mac couldn't switch. Check its input sources, Accessibility permission and secure input.",
+  "more.refresh": "Refresh picture",
+  "more.settings": "Quality and connection settings…",
+  "conn.disconnected": "Disconnected.",
   "panel.displays": "Displays",
   "panel.scale": "Scale",
   "panel.fit": "Fit",

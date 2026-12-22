@@ -748,6 +748,7 @@ final class Receiver: NSObject {
     var onFailure: ((String) -> Void)?
     var onCursor: ((String) -> Void)?
     var onInputSourceUnavailable: (() -> Void)?
+    var onWindowDisplay: ((String) -> Void)?
     private let frameLock = NSLock()
     private var latest: CVPixelBuffer?
     // 主线程读解码回调数时，不等渲染器的 flush 或 enqueue。
@@ -811,6 +812,7 @@ final class Receiver: NSObject {
         onReady = nil
         onCursor = nil
         onInputSourceUnavailable = nil
+        onWindowDisplay = nil
     }
 
     func fail(_ message: String) { if !closed { onFailure?(message) } }
@@ -852,16 +854,19 @@ final class Receiver: NSObject {
             DispatchQueue.main.async { [weak self] in if self?.closed == false { self?.onInputSourceUnavailable?() } }
         } else if ["session-replaced", "direction-switched"].contains(text) {
             DispatchQueue.main.async { [weak self] in self?.fail("主机已切换会话。") }
-        } else if let cursor = Self.cursorShape(text) {
+        } else if let cursor = Self.event(text, "cursor-shape", "cursor") {
             DispatchQueue.main.async { [weak self] in if self?.closed == false { self?.onCursor?(cursor) } }
+        } else if let id = Self.event(text, "window-display", "id") {
+            DispatchQueue.main.async { [weak self] in if self?.closed == false { self?.onWindowDisplay?(id) } }
         }
     }
 
     // 主机每 75 ms 比对一次系统光标，只在形状变化时发送 {"type":"cursor-shape","cursor":"text"}。
-    static func cursorShape(_ text: String) -> String? {
+    // 刚点开的应用只在另一块屏上时，主机发送 {"type":"window-display","id":"<屏幕标识>"}。
+    static func event(_ text: String, _ type: String, _ key: String) -> String? {
         guard text.hasPrefix("{"), let json = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
-              json["type"] as? String == "cursor-shape", let cursor = json["cursor"] as? String else { return nil }
-        return cursor
+              json["type"] as? String == type else { return nil }
+        return json[key] as? String
     }
 }
 

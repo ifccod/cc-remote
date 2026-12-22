@@ -75,7 +75,7 @@ def _tail_stderr(stderr_file: Path, max_lines: int = 20) -> str:
     return f"\nChrome stderr:\n{tail}" if tail else ""
 
 
-def launch_chrome(chrome_path: str, profile_dir: Path) -> tuple[subprocess.Popen[bytes], str]:
+def launch_chrome(chrome_path: str, profile_dir: Path, *extra_flags: str) -> tuple[subprocess.Popen[bytes], str]:
     flags = [
         chrome_path,
         "--headless=new",
@@ -86,6 +86,7 @@ def launch_chrome(chrome_path: str, profile_dir: Path) -> tuple[subprocess.Popen
         "--remote-debugging-port=0",
         "--lang=en-US",
         "--window-size=1280,900",
+        *extra_flags,
     ]
     if platform.system() == "Linux":
         flags.extend(["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"])
