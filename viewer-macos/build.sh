@@ -69,7 +69,6 @@ if [[ $mode == --unified ]]; then
     CC_VIEWER_DIR="$work" CC_WEBRTC_SDK="$sdk" CC_TAILRTC_VIEWER="$native" bash macos/build.sh --release
     app=macos/.build/LanRemote.app
     if [[ $native == 1 ]]; then
-        app=macos/.build/NativePreview/LanRemote.app
         [[ ! -d "$app/Contents/Frameworks/WebRTC.framework" ]]
         linked=$(otool -L "$app/Contents/MacOS/LanRemote")
         [[ "$linked" != *WebRTC.framework* ]]

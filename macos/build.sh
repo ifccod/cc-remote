@@ -2,12 +2,10 @@
 set -eu
 cd "$(dirname "$0")"
 
-# Keep the experimental native viewer out of the production signing and packaging path.
+# The native viewer links TailRTC and does not embed WebRTC.framework.
 native=0
 if [[ -n "${CC_VIEWER_DIR:-}" && "${CC_TAILRTC_VIEWER:-0}" == 1 ]]; then
     native=1
-    SIGN_IDENTITY=-
-    HARDENED_RUNTIME=0
 fi
 source ./signing.sh
 configuration=${CONFIGURATION:-release}
@@ -97,9 +95,8 @@ export TAILREMOTE_SKIP_WEBRTC=1
 swift build -c "$configuration" --arch "$arch" --product TailRemote "${build_flags[@]}"
 products=$(swift build -c "$configuration" --arch "$arch" --show-bin-path)
 app="$PWD/.build/LanRemote.app"
-if [[ $native == 1 ]]; then app="$PWD/.build/NativePreview/LanRemote.app"; fi
 
-rm -rf "$app/Contents/Frameworks"
+rm -rf "$app/Contents/Frameworks" "$app/Contents/Resources/WebRTC-LICENSE.txt"
 mkdir -p "$app/Contents/"{MacOS,Resources,Library/LaunchDaemons}
 cp Packaging/Info.plist "$app/Contents/Info.plist"
 rm -f "$app/Contents/Resources/Assets.car"

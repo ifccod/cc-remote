@@ -20,7 +20,7 @@
 
 已经使用 3.0.0 开发版的用户需手动换装一次[正式包](https://github.com/ifccod/cc-remote/releases/latest)，因为同版本号不会触发升级。之后可在应用内更新。更换签名后请复查系统权限。启用「同步剪贴板文本」后，接管与释放画面时会同步两端的文本，包括连接前复制的内容。不需要此功能时，请在连接前取消勾选。
 
-正式源码以 `main` 和对应版本标签为准。[发布说明](docs/cc-remote-3.1.12.md) · [开发环境与构建](docs/cc-remote-handoff.md) · [开发计划](docs/cc-remote-3.0-plan.md) · [双机验收清单](docs/cc-remote-3.0-acceptance.md)
+正式源码以 `main` 和对应版本标签为准。[发布说明](docs/cc-remote-3.2.0.md) · [开发环境与构建](docs/cc-remote-handoff.md) · [开发计划](docs/cc-remote-3.0-plan.md) · [双机验收清单](docs/cc-remote-3.0-acceptance.md)
 
 ## 快速连接
 
@@ -83,9 +83,9 @@ bash viewer-macos/build.sh --test
 
 本地构建可把钥匙串中代码签名证书的 40 位十六进制 SHA-1 指纹单独写入 `~/Library/Application Support/LanRemote/signing-identity`。配置存在时，找不到对应私钥会停止构建。显式传入 `SIGN_IDENTITY` 会覆盖该设置，其中 `-` 表示临时签名。首次换用固定证书时，建议在被控 Mac 旁操作并重新检查两项权限。本地自签名适用于自用，未经过 Apple 公证。请保留签名机钥匙串中的原始身份，重新生成同名证书会改变身份。
 
-`bash viewer-macos/build.sh` 默认构建一体版，也兼容 `--unified` 参数。首次构建会下载并校验 WebRTC M158。`--test` 依次运行 Bonjour 模拟、IPv4 地址和信令、手势、离屏布局、虚拟屏配置和双编码回环检查，不连接正在运行的主机。请等主机构建结束后再运行测试，两者使用相同的 SwiftPM 构建目录。
+正式版用 `bash viewer-macos/build.sh --unified-tailrtc` 构建，控制端使用自研 TailRTC，不含 Google WebRTC。需先运行 `tailrtc/scripts/build_mbedtls_min.sh`。`--unified` 保留 3.1 的 WebRTC 接收路径，便于对比和回退，首次构建会下载并校验 WebRTC M158。`--test` 依次运行 Bonjour 模拟、IPv4 地址和信令、手势、离屏布局、虚拟屏配置和双编码回环检查，不连接正在运行的主机。请等主机构建结束后再运行测试，两者使用相同的 SwiftPM 构建目录。
 
-`bash viewer-macos/build.sh --test-native` 不下载或链接 Google WebRTC。它用合成画面验证 VideoToolbox 编码、TailRTC RTP 分包、独立重组和 H.264 / H.265 解码，并比对像素图案。此测试不包含网络、音频或输入通道。目前应用仍用 WebRTC 建连和接收网络数据，HEVC 解码与独立测试共用同一个 VideoToolbox 模块。开发时在进程启动前设置 `CC_NATIVE_H264=1` 可让 H.264 也走该模块，默认保留 WebRTC 内置的 H.264 解码器。`--test` 分两次启动回环测试，按实际解码帧数检查这两条路径。
+`bash viewer-macos/build.sh --test-native` 不下载或链接 Google WebRTC。它用合成画面验证 VideoToolbox 编码、TailRTC RTP 分包、独立重组和 H.264 / H.265 解码，并比对像素图案。此测试不包含网络、音频或输入通道。完整的原生接收、音频、弱网和多窗口检查用 `--test-tailrtc`。
 
 统一应用的构建路径仍为 `macos/.build/LanRemote.app`，打包时改名为 `CC远程.app`。沿用 LanRemote 的 Bundle ID 和配置路径，方便迁移。单独运行 `bash macos/build.sh --release` 只构建主机，不含原生控制端。
 

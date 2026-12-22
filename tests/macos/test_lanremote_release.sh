@@ -93,7 +93,8 @@ assert m['platforms'] == {'macos-arm64': dict(
     xzUrl='https://github.com/ifccod/cc-remote/releases/download/lanremote-v9.8.7/' + xz)}
 with zipfile.ZipFile(name) as z:
     assert {f.split('/')[0] for f in z.namelist()} == {'CC远程.app'}
-    assert 'CC远程.app/Contents/Frameworks/WebRTC.framework/WebRTC' in z.namelist()
+    assert 'CC远程.app/Contents/MacOS/LanRemote' in z.namelist()
+    assert not any('Contents/Frameworks' in f for f in z.namelist())
 PY
     mkdir zip-contents xz-contents
     ditto -x -k CCRemote-9.8.7-arm64.zip zip-contents

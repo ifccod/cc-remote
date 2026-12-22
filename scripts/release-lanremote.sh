@@ -44,9 +44,9 @@ verify_app() {
     lipo "$app/Contents/MacOS/$exe" -verify_arch arm64 || fail "$app 不支持 arm64"
     codesign --verify --deep --strict -R="identifier \"$id\" and certificate leaf = H\"$pin\"" "$app" ||
         fail "$app 签名不完整或与固定指纹不匹配"
-    [[ -f "$app/Contents/Frameworks/WebRTC.framework/WebRTC" ]] || fail "$app 缺少内嵌 WebRTC.framework"
-    [[ $(lipo -archs "$app/Contents/Frameworks/WebRTC.framework/WebRTC") == arm64 ]] ||
-        fail "$app 内嵌 WebRTC 不是单架构 arm64"
+    [[ ! -e "$app/Contents/Frameworks" ]] || fail "$app 不应内嵌框架，请用 --unified-tailrtc 构建"
+    actual=$(otool -L "$app/Contents/MacOS/$exe")
+    [[ "$actual" != *WebRTC.framework* ]] || fail "$app 仍链接 WebRTC.framework"
 }
 verify_app "$host"
 
