@@ -26,11 +26,9 @@ FetchContent_Declare(sdl3 URL https://github.com/libsdl-org/SDL/releases/downloa
     URL_HASH SHA256=60311d7eb782ba4db8dcf29c01c25e04071973a464a31dd96016dcdbe3ec9427)
 FetchContent_Declare(imgui URL https://github.com/ocornut/imgui/archive/refs/tags/v1.93.1.tar.gz
     URL_HASH SHA256=ab054563b427b32d3096a1bd975813d355aaabecfeb537f13cfda9d1dedfe2af SOURCE_SUBDIR none)
-FetchContent_Declare(monocypher URL https://github.com/LoupVaillant/Monocypher/releases/download/4.0.3/monocypher-4.0.3.tar.gz
-    URL_HASH SHA256=8cc9bc341a66249016db9bd70e9142d8d0aef9945973744b1ac05dbc55d8ee66 SOURCE_SUBDIR none)
 FetchContent_Declare(json URL https://github.com/nlohmann/json/releases/download/v3.12.0/json.hpp
     URL_HASH SHA256=aaf127c04cb31c406e5b04a63f1ae89369fccde6d8fa7cdda1ed4f32dfc5de63 DOWNLOAD_NO_EXTRACT TRUE SOURCE_SUBDIR none)
-FetchContent_MakeAvailable(monocypher json)
+FetchContent_MakeAvailable(json)
 file(COPY "${json_SOURCE_DIR}/json.hpp" DESTINATION "${CMAKE_BINARY_DIR}/include/nlohmann")
 
 # 收流直接用仓库里的 TailRTC。
@@ -41,17 +39,19 @@ if(NOT WIN32)
 endif()
 add_subdirectory(../tailrtc tailrtc)
 
-add_library(viewer STATIC src/endpoint.cpp src/input.cpp src/decoder.cpp src/api.cpp src/session.cpp
-    ${monocypher_SOURCE_DIR}/src/monocypher.c ${monocypher_SOURCE_DIR}/src/optional/monocypher-ed25519.c)
-target_include_directories(viewer PUBLIC src)
-target_include_directories(viewer SYSTEM PUBLIC "${CMAKE_BINARY_DIR}/include" ${monocypher_SOURCE_DIR}/src ${monocypher_SOURCE_DIR}/src/optional)
+add_library(viewer STATIC src/endpoint.cpp src/input.cpp src/decoder.cpp src/api.cpp src/pairing.cpp src/session.cpp
+    ../shared/cc_pairing.c ../shared/monocypher.c ../shared/monocypher-ed25519.c)
+# GCC -O3 对第三方 Ed25519 误报，见 linux/CMakeLists.txt。
+set_source_files_properties(../shared/monocypher-ed25519.c PROPERTIES COMPILE_OPTIONS "-Wno-array-bounds")
+target_include_directories(viewer PUBLIC src ../shared)
+target_include_directories(viewer SYSTEM PUBLIC "${CMAKE_BINARY_DIR}/include")
 target_compile_options(viewer PRIVATE -Wall -Wextra)
 target_link_libraries(viewer PUBLIC tailrtc_client)
 if(WIN32)
     set(CC_FFMPEG_PREFIX "" CACHE PATH "cmake/ffmpeg-win.sh 的安装目录")
     target_sources(viewer PRIVATE src/http_win.cpp)
     target_include_directories(viewer SYSTEM PUBLIC "${CC_FFMPEG_PREFIX}/include")
-    target_link_libraries(viewer PUBLIC "${CC_FFMPEG_PREFIX}/lib/libavcodec.a" "${CC_FFMPEG_PREFIX}/lib/libavutil.a" winhttp bcrypt ole32 user32)
+    target_link_libraries(viewer PUBLIC "${CC_FFMPEG_PREFIX}/lib/libavcodec.a" "${CC_FFMPEG_PREFIX}/lib/libavutil.a" winhttp bcrypt crypt32 ole32 user32)
 else()
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(AV REQUIRED IMPORTED_TARGET libavcodec libavutil)
@@ -74,6 +74,11 @@ if(CC_BUILD_APP)
     target_include_directories(cc-remote-viewer SYSTEM PRIVATE ${imgui_SOURCE_DIR})
     target_compile_definitions(cc-remote-viewer PRIVATE CC_VERSION="${CC_VERSION}" IMGUI_DISABLE_DEMO_WINDOWS IMGUI_DISABLE_DEBUG_TOOLS)
     target_link_libraries(cc-remote-viewer PRIVATE viewer SDL3::SDL3-static)
+    if(WIN32)
+        enable_language(RC)
+        target_sources(cc-remote-viewer PRIVATE ../windows/Packaging/Icon.rc)
+        set_source_files_properties(../windows/Packaging/Icon.rc PROPERTIES INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/../windows/Packaging")
+    endif()
     if(NOT CC_SANITIZE)
         target_link_options(cc-remote-viewer PRIVATE -Wl,--gc-sections -s)
     endif()

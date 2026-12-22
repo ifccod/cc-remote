@@ -1,20 +1,13 @@
 #include "api.h"
 
-#include "monocypher-ed25519.h"
+#include "cc_pairing.h"
 
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <cctype>
-#include <random>
+#include <chrono>
 #include <sstream>
-
-#ifdef _WIN32
-#include <windows.h>
-#include <bcrypt.h>
-#else
-#include <openssl/evp.h>
-#endif
 
 using nlohmann::json;
 
@@ -26,9 +19,9 @@ template <typename T> T field(const json& j, const char* name, T fallback) {
 }
 
 std::string randomID() {
-    std::random_device rd;
     char out[37];
-    unsigned r[4] = {rd(), rd(), rd(), rd()};
+    unsigned r[4];
+    randomBytes(r, sizeof(r));
     std::snprintf(out, sizeof(out), "%08X-%04X-4%03X-%04X-%04X%08X", r[0], r[1] >> 16, r[1] & 0xfff, 0x8000 | ((r[2] >> 16) & 0x3fff), r[2] & 0xffff, r[3]);
     return out;
 }
@@ -38,18 +31,27 @@ bool validSession(const std::string& id) {
            std::all_of(id.begin(), id.end(), [](unsigned char c) { return c < 128 && (std::isalnum(c) || c == '_' || c == '-'); });
 }
 
-std::string base64Decode(const std::string& s) {
-    std::string out;
-    unsigned bits = 0;
-    int have = 0;
-    for (char c : s) {
-        if (c == '=') break;
-        int v = c >= 'A' && c <= 'Z' ? c - 'A' : c >= 'a' && c <= 'z' ? c - 'a' + 26 : c >= '0' && c <= '9' ? c - '0' + 52 : c == '+' ? 62 : c == '/' ? 63 : -1;
-        if (v < 0) return "";
-        bits = bits << 6 | (unsigned)v;
-        if ((have += 6) >= 8) out += (char)(bits >> (have -= 8));
-    }
+const char* const kIdentityChanged = "主机身份与配对时不一致，可能是主机重装了 CC 远程，也可能有设备在冒充它。请先到主机上核对，确认没有问题再忘记旧配对。";
+
+json object(const HttpResponse& r) {
+    json j = json::parse(r.body, nullptr, false);
+    if (!j.is_object()) throw ViewerError("主机响应无效。");
+    return j;
+}
+
+std::string base64(const Key& key) {
+    char out[CC_B64_32];
+    cc_b64_encode(key.data(), key.size(), out);
     return out;
+}
+
+// 主机给出的公钥必须与它声明的指纹一致。
+Pairing hostIdentity(const json& j) {
+    Pairing p;
+    if (!cc_b64_decode(field<std::string>(j, "hostPublicKey", "").c_str(), p.hostKey.data(), 32) ||
+        p.fingerprint() != field<std::string>(j, "hostFingerprint", ""))
+        throw ViewerError("主机配对响应无效。");
+    return p;
 }
 
 std::vector<std::string> lines(const std::string& text) {
@@ -62,35 +64,6 @@ std::vector<std::string> lines(const std::string& text) {
     return out;
 }
 }  // namespace
-
-std::string sha256Hex(const std::string& data) {
-    unsigned char hash[32];
-#ifdef _WIN32
-    if (BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, (PUCHAR)data.data(), (ULONG)data.size(), hash, 32) != 0)
-        throw ViewerError("无法计算校验和。");
-#else
-    if (!EVP_Digest(data.data(), data.size(), hash, nullptr, EVP_sha256(), nullptr)) throw ViewerError("无法计算校验和。");
-#endif
-    std::string out;
-    for (unsigned char b : hash) {
-        out += "0123456789abcdef"[b >> 4];
-        out += "0123456789abcdef"[b & 15];
-    }
-    return out;
-}
-
-void verifyHostSignature(const std::string& publicKey, const std::string& sessionID, const std::string& offerSDP,
-                         const std::string& answerSDP, const std::string& signatureBase64, const std::string& nonce) {
-    const ViewerError changed("主机身份与配对时不同，已断开。请在主机上核对后重新配对。");
-    std::set<std::string> fingerprints;
-    for (const std::string& line : lines(answerSDP))
-        if (line.rfind("a=fingerprint:", 0) == 0) fingerprints.insert(line);
-    const std::string signature = base64Decode(signatureBase64);
-    if (fingerprints.size() != 1 || nonce.empty() || publicKey.size() != 32 || signature.size() != 64) throw changed;
-    const std::string message = "cc-offer-answer-v1\n" + sessionID + "\n" + sha256Hex(offerSDP) + "\n" + sha256Hex(answerSDP) + "\n" + nonce;
-    if (crypto_ed25519_check((const uint8_t*)signature.data(), (const uint8_t*)publicKey.data(), (const uint8_t*)message.data(), message.size()) != 0)
-        throw changed;
-}
 
 std::string ipv4Answer(const std::string& sdp) {
     std::string out;
@@ -117,6 +90,7 @@ HostInfo HostInfo::parse(const std::string& text) {
     HostInfo host;
     host.name = field<std::string>(j, "name", "");
     host.platform = field<std::string>(j, "platform", "");
+    if (field(j, "pairingSupported", false)) host.pairingFingerprint = field<std::string>(j, "pairingHostFingerprint", "");
     if (j.contains("inputFeatures") && j["inputFeatures"].is_array())
         for (const json& f : j["inputFeatures"])
             if (f.is_string()) host.inputFeatures.insert(f.get<std::string>());
@@ -140,15 +114,35 @@ const Display& HostInfo::defaultDisplay() const {
 
 HostApi::HostApi(const Endpoint& endpoint) : origin_(endpoint.origin()), clientID_(randomID()), tailnet_(endpoint.tailnet) {}
 
-HttpResponse HostApi::request(const std::string& method, const std::string& path, const std::string* body) {
-    std::map<std::string, std::string> headers = {{"Origin", origin_}};
+HttpResponse HostApi::request(const std::string& method, const std::string& path, const std::string* body,
+                              std::map<std::string, std::string> headers, std::string* nonce) {
+    headers["Origin"] = origin_;
     if (body) headers["Content-Type"] = "application/json";
+    if (pairing_) {
+        const auto now = std::chrono::system_clock::now().time_since_epoch();
+        const std::string timestamp = std::to_string(std::chrono::duration_cast<std::chrono::seconds>(now).count());
+        std::string once = randomID();
+        once.erase(std::remove(once.begin(), once.end(), '-'), once.end());
+        char signature[CC_B64_64];
+        if (!cc_pair_sign_request(pairing_->seed.data(), timestamp.c_str(), once.c_str(), method.c_str(), ("/" + path).c_str(),
+                                  body ? body->data() : nullptr, body ? body->size() : 0, signature))
+            throw ViewerError("无法为请求签名。");
+        headers["X-TailRemote-Device-ID"] = pairing_->deviceID;
+        headers["X-TailRemote-Device-Timestamp"] = timestamp;
+        headers["X-TailRemote-Device-Nonce"] = once;
+        headers["X-TailRemote-Device-Signature"] = signature;
+        if (nonce) *nonce = once;
+    }
     HttpResponse r = http_.request(method, origin_ + "/" + path, headers, body);
     if (r.status >= 200 && r.status < 300) return r;
     json j = json::parse(r.body, nullptr, false);
     const std::string code = j.is_object() ? field<std::string>(j, "code", "") : "";
     switch (r.status) {
     case 401:
+        if (pairing_ && code == "pairing_revoked")
+            throw PairingError("主机不再认得这台电脑：可能已在主机上撤销、主机重装过，或这个地址换成了别的设备。请先到主机上核对，确认没有问题再忘记旧配对。",
+                               pairing_->fingerprint());
+        if (pairing_) throw ViewerError("设备配对验证失败。请检查两台电脑的时间和主机的可信设备列表。");
         if (path == "api/auth") throw ViewerError("主机未接受访问口令。请核对主机当前的六位口令，或重新复制局域网链接。");
         if (tailnet_) throw ViewerError("Tailscale 身份验证失败，请检查登录状态和设备访问权限。");
         throw ViewerError(passcodeAccepted_ ? "口令已通过，但主机会话失效。请重新连接这台主机。"
@@ -158,28 +152,48 @@ HttpResponse HostApi::request(const std::string& method, const std::string& path
         throw ViewerError(code == "reverse-control" ? "这台主机正在控制本机，不能再反过来控制它。请先在对方断开。"
                                                     : "主机当前无法建立此会话，请检查已有连接。");
     case 429: throw ViewerError("尝试次数过多，请稍后再试。");
-    case 503: throw ViewerError("主机暂时不可用，请稍后重试。");
+    case 503:
+        throw ViewerError(code == "pairing_unavailable" ? "主机配对身份暂不可用，请在主机的「可信设备」中查看。" : "主机暂时不可用，请稍后重试。");
     default: throw ViewerError("主机请求失败（HTTP " + std::to_string(r.status) + "）。");
     }
 }
 
 HostInfo HostApi::load(const std::string& token) {
-    if (!token.empty()) {
+    pairing_ = pairings::byOrigin(origin_);
+    if (!pairing_ && !token.empty()) {
         const std::string body = json{{"token", token}}.dump(-1, ' ', false, json::error_handler_t::replace);
         request("POST", "api/auth", &body);
         passcodeAccepted_ = true;
     }
-    return HostInfo::parse(request("GET", "api/status").body);
+    HostInfo host = HostInfo::parse(request("GET", "api/status").body);
+    hostFingerprint_ = host.pairingFingerprint;
+    if (pairing_ && !hostFingerprint_.empty() && hostFingerprint_ != pairing_->fingerprint()) throw PairingError(kIdentityChanged, pairing_->fingerprint());
+    // 已配对的主机换了地址：先按它声明的身份取记录，真假由 offer 的签名决定。
+    if (!pairing_ && !hostFingerprint_.empty()) pairing_ = pairings::byFingerprint(hostFingerprint_);
+    return host;
 }
 
 Answer HostApi::offer(const Display& display, const std::string& sdp, const std::string& codec) {
     // 光标先由主机画进画面，本地光标形状以后再做。
     const std::string body = json{{"displayID", display.id}, {"sdp", sdp}, {"fps", 60}, {"showCursor", true},
                                   {"audio", false}, {"clientId", clientID_}, {"preferredCodec", codec}}.dump();
-    json j = json::parse(request("POST", "api/offer", &body).body, nullptr, false);
-    Answer a;
-    if (j.is_object()) a = {field<std::string>(j, "sessionID", ""), field<std::string>(j, "sdp", "")};
-    if (!validSession(a.sessionID) || a.sdp.empty()) throw ViewerError("主机响应无效。");
+    std::string nonce;
+    HttpResponse r = request("POST", "api/offer", &body, {}, &nonce);
+    const json j = object(r);
+    const Answer a = {field<std::string>(j, "sessionID", ""), field<std::string>(j, "sdp", "")};
+    // 校验签名的函数按 C 字符串读取，内嵌 NUL 会让后面的内容躲过校验。
+    if (!validSession(a.sessionID) || a.sdp.empty() || a.sdp.find('\0') != std::string::npos) throw ViewerError("主机响应无效。");
+    if (!pairing_) return a;
+    if (!cc_pair_check_answer(pairing_->hostKey.data(), a.sessionID.c_str(), sdp.c_str(), a.sdp.c_str(), nonce.c_str(),
+                              r.headers["x-tailremote-host-signature"].c_str())) {
+        retire(a.sessionID);
+        throw PairingError(kIdentityChanged, pairing_->fingerprint());
+    }
+    // 身份已核实，记住新地址，下次不用口令。
+    if (auto& known = pairing_->origins; std::find(known.begin(), known.end(), origin_) == known.end()) {
+        known.push_back(origin_);
+        pairings::save(*pairing_);
+    }
     return a;
 }
 
@@ -188,4 +202,41 @@ void HostApi::retire(const std::string& sessionID) noexcept {
         if (validSession(sessionID)) request("DELETE", "api/sessions/" + sessionID);
     } catch (...) {
     }
+}
+
+std::string HostApi::requestPairing() {
+    Key seed, key, nonce, hostNonce;
+    randomBytes(seed.data(), seed.size());
+    randomBytes(nonce.data(), nonce.size());
+    cc_pair_public_key(seed.data(), key.data());
+    const std::string publicKey = base64(key), deviceID = randomID();
+    char commitment[CC_HEX_32], code[7];
+    cc_pair_commitment(publicKey.c_str(), nonce.data(), commitment);
+    const std::string ask = json{{"deviceID", deviceID}, {"name", deviceName()}, {"publicKey", publicKey}, {"commitment", commitment}}
+                                .dump(-1, ' ', false, json::error_handler_t::replace);
+    const json j = object(request("POST", "api/pairing/request", &ask));
+    Pairing p = hostIdentity(j);
+    const std::string requestID = field<std::string>(j, "requestID", "");
+    if (!validSession(requestID) || !cc_b64_decode(field<std::string>(j, "hostNonce", "").c_str(), hostNonce.data(), hostNonce.size()))
+        throw ViewerError("主机配对响应无效。");
+    if (p.fingerprint() != hostFingerprint_) throw ViewerError("主机身份在配对过程中变了，已停止。请重新连接后再试。");
+    const std::string reveal = json{{"nonce", base64(nonce)}}.dump();
+    request("POST", "api/pairing/" + requestID + "/reveal", &reveal);
+    cc_pair_code(base64(p.hostKey).c_str(), publicKey.c_str(), hostNonce.data(), nonce.data(), code);
+    p.seed = seed;
+    p.deviceID = deviceID;
+    p.origins = {origin_};
+    pending_ = p;
+    return code;
+}
+
+bool HostApi::pollPairing() {
+    if (!pending_) return false;
+    const json j = object(request("GET", "api/pairing", nullptr, {{"X-TailRemote-Pairing-Device-ID", pending_->deviceID}}));
+    if (hostIdentity(j).hostKey != pending_->hostKey) throw ViewerError("主机身份在配对过程中变了，已停止。请重新连接后再试。");
+    if (!field(j, "trusted", false)) return false;
+    pairings::save(*pending_);
+    pairing_ = std::move(pending_);
+    pending_.reset();
+    return true;
 }

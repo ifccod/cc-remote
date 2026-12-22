@@ -45,10 +45,9 @@ cp "$out/build/cc-remote-viewer.exe" "$root/THIRD_PARTY_LICENSES.md" "$root/LICE
 deps="$out/build/_deps"
 cp "$deps/sdl3-src/LICENSE.txt" "$out/dist/licenses/SDL3.txt"
 cp "$deps/imgui-src/LICENSE.txt" "$out/dist/licenses/Dear-ImGui.txt"
-cp "$deps/monocypher-src/LICENCE.md" "$out/dist/licenses/Monocypher.md"
 cp "$out/ffmpeg/COPYING.LGPLv2.1" "$out/dist/licenses/FFmpeg-LGPL-2.1.txt"
 cp "$out/mbedtls-$version/LICENSE" "$out/dist/licenses/Mbed-TLS.txt"
 # json.hpp 单文件里没有许可证全文，正文与 Dear ImGui 的 MIT 相同，只有版权行不同。
 sed 's/^Copyright (c).*/Copyright (c) 2013-2025 Niels Lohmann/' "$deps/imgui-src/LICENSE.txt" > "$out/dist/licenses/nlohmann-json.txt"
 cp "$out"/build/{unit,media_host,probe}.exe "$out/dist/tests/"
-cp -r "$root"/viewer-desktop/tests/{loopback.py,input-golden.txt,media} "$out/dist/tests/"
+cp -r "$root"/viewer-desktop/tests/{loopback.py,ed25519.py,input-golden.txt,media} "$out/dist/tests/"

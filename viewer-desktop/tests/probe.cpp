@@ -1,5 +1,6 @@
 // 无窗口控制端：登录、收流、软件解码并核对图案，再发送键鼠。
-// 用法：probe <地址> <目标帧数> <秒数>，口令从标准输入读一行。结果以一行 JSON 输出，错误码 1 表示连接失败。
+// 用法：probe <地址> <目标帧数> <秒数> [pair]，口令从标准输入读一行。结果以一行 JSON 输出，错误码 1 表示连接失败。
+// 带 pair 时只配对：先输出一行 6 位码，再等主机允许。
 #include "api.h"
 #include "session.h"
 
@@ -12,7 +13,7 @@
 using Clock = std::chrono::steady_clock;
 
 int main(int argc, char** argv) {
-    if (argc != 4) return 2;
+    if (argc != 4 && argc != 5) return 2;
     std::string code;
     std::getline(std::cin, code);
     nlohmann::json out = {{"frames", 0}, {"wrong", 0}, {"error", ""}, {"maxGapMs", 0}, {"firstMs", -1}};
@@ -26,10 +27,21 @@ int main(int argc, char** argv) {
         const Endpoint endpoint = Endpoint::parse(argv[1], code);
         api = std::make_unique<HostApi>(endpoint);
         const HostInfo host = api->load(endpoint.token);
+        if (argc == 5) {
+            std::cout << api->requestPairing() << std::endl;
+            const auto end = Clock::now() + std::chrono::seconds(std::atoi(argv[3]));
+            while (!api->pollPairing()) {
+                if (Clock::now() > end) throw ViewerError("主机没有允许");
+                std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            }
+            std::cout << out.dump() << std::endl;
+            return 0;
+        }
         Session session([&] { std::lock_guard lock(mutex); wake = true; woken.notify_one(); }, false);
         const std::string offer = session.offer("H265");
         const Answer answer = api->offer(host.defaultDisplay(), offer, "H265");
         sessionID = answer.sessionID;
+        out["paired"] = api->paired();
         const auto start = Clock::now();
         session.apply(ipv4Answer(answer.sdp));
         RemoteInput input;

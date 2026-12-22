@@ -31,11 +31,19 @@ struct Connection {
     std::unique_ptr<Session> session;
     HostInfo host;
     std::string sessionID, title, codec;
-    bool verified = false;
+    bool verified = false;  // 本次会话的主机身份已由证书或配对签名核实
 
-    std::mutex mutex;  // 保护 done、error
+    std::mutex mutex;  // 保护 done、error、forget
     bool done = false;
-    std::string error;
+    std::string error, forget;  // forget 为可以忘记的旧配对指纹
+
+    enum class Pair { None, Asking, Waiting, Done, Failed };
+    std::mutex apiMutex;   // 画面出来以后，配对和结束会话都要用 api
+    std::mutex pairMutex;  // 保护以下成员
+    Pair pair = Pair::None;
+    std::string pairText;  // 配对码或错误
+    unsigned pairRun = 0;  // 每次发起或取消加一，旧线程据此退出
+    std::atomic<bool> pairChanged{false};
 
     // 后台结束会话，不让界面等网络。
     static void close(std::shared_ptr<Connection> c) {
@@ -48,7 +56,64 @@ struct Connection {
                 SDL_Delay(20);
             }
             c->session.reset();
+            std::lock_guard lock(c->apiMutex);
             if (c->api && !c->sessionID.empty()) c->api->retire(c->sessionID);
+        }).detach();
+    }
+
+    // run 过期时返回 false，不改状态。
+    bool setPair(unsigned run, Pair state, const std::string& text = "") {
+        {
+            std::lock_guard lock(pairMutex);
+            if (cancelled || run != pairRun) return false;
+            pair = state;
+            pairText = text;
+        }
+        pairChanged = true;
+        wakeUp();
+        return true;
+    }
+
+    void stopPairing() {
+        std::lock_guard lock(pairMutex);
+        ++pairRun;
+        pair = Pair::None;
+        pairText.clear();
+        pairChanged = true;
+    }
+
+    static void startPairing(std::shared_ptr<Connection> c) {
+        unsigned run;
+        {
+            std::lock_guard lock(c->pairMutex);
+            run = ++c->pairRun;
+        }
+        c->setPair(run, Pair::Asking);
+        std::thread([c, run] {
+            try {
+                std::string code;
+                {
+                    std::lock_guard lock(c->apiMutex);
+                    code = c->api->requestPairing();
+                }
+                // 主机允许后本机出现在它的可信列表；轮询到过期为止。
+                for (int second = 0; second < 300; ++second) {
+                    if (!c->setPair(run, Pair::Waiting, code)) return;
+                    SDL_Delay(1000);
+                    std::lock_guard lock(c->apiMutex);
+                    {
+                        std::lock_guard state(c->pairMutex);
+                        if (c->cancelled || run != c->pairRun) return;
+                    }
+                    if (c->api->pollPairing()) {
+                        c->setPair(run, Pair::Done);
+                        return;
+                    }
+                }
+                c->setPair(run, Pair::Failed, "配对码已过期，请重新发起。");
+            } catch (const std::exception& e) {
+                c->setPair(run, Pair::Failed, e.what());
+            }
         }).detach();
     }
 
@@ -57,7 +122,7 @@ struct Connection {
         c->title = endpoint.host;
         c->verified = endpoint.scheme == "https";
         std::thread([c, endpoint] {
-            std::string error;
+            std::string error, forget;
             try {
                 c->api = std::make_unique<HostApi>(endpoint);
                 c->host = c->api->load(endpoint.token);
@@ -68,15 +133,19 @@ struct Connection {
                     Answer answer = c->api->offer(c->host.defaultDisplay(), offer, "H265");
                     c->sessionID = answer.sessionID;
                     c->codec = answer.sdp.find(" H265/90000") != std::string::npos ? "H.265" : "H.264";
-                    // TODO(配对)：已配对的主机在这里调用 verifyHostSignature，不符就断开。
+                    c->verified |= c->api->paired();
                     if (!c->cancelled) c->session->apply(ipv4Answer(answer.sdp));
                 }
+            } catch (const PairingError& e) {
+                error = e.what();
+                forget = e.fingerprint;
             } catch (const std::exception& e) {
                 error = e.what();
             }
             {
                 std::lock_guard lock(c->mutex);
                 c->error = error;
+                c->forget = forget;
                 c->done = true;
             }
             wakeUp();
@@ -118,7 +187,13 @@ public:
         SDL_SetAppMetadata("CC 远程控制端", CC_VERSION, "com.ifccod.ccremote.viewer");
         if (!SDL_Init(SDL_INIT_VIDEO)) return false;
         wakeEvent = SDL_RegisterEvents(1);
-        if (!SDL_CreateWindowAndRenderer("CC 远程", 1100, 700, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY, &window_, &renderer_)) return false;
+        // 按可用工作区缩小，标题栏和任务栏都要留出来。
+        SDL_Rect area = {0, 0, 1280, 800};
+        SDL_GetDisplayUsableBounds(SDL_GetPrimaryDisplay(), &area);
+        const int title = 40, w = std::min(1100, area.w - 40), h = std::min(700, area.h - title - 40);
+        if (!SDL_CreateWindowAndRenderer("CC 远程", w, h, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN, &window_, &renderer_)) return false;
+        SDL_SetWindowPosition(window_, area.x + (area.w - w) / 2, area.y + title + (area.h - title - h) / 2);  // 位置不含标题栏
+        SDL_ShowWindow(window_);
         SDL_SetRenderVSync(renderer_, 1);
         ImGui::CreateContext();
         ImGui::GetIO().IniFilename = nullptr;
@@ -170,6 +245,7 @@ private:
             SDL_memset(address_, 0, sizeof(address_));
             SDL_strlcpy(address_, endpoint.origin().c_str(), sizeof(address_));
             status_ = "正在连接…";
+            forget_.clear();
             connection_ = Connection::open(endpoint);
             started_ = SDL_GetTicks();
         } catch (const std::exception& e) {
@@ -204,7 +280,10 @@ private:
             {
                 std::lock_guard lock(connection_->mutex);
                 if (!connection_->done) return false;
-                if (!connection_->error.empty()) throw ViewerError(connection_->error);
+                if (!connection_->error.empty()) {
+                    forget_ = connection_->forget;
+                    throw ViewerError(connection_->error);
+                }
             }
             Session& session = *connection_->session;
             session.poll();
@@ -217,9 +296,15 @@ private:
                 SDL_SetWindowKeyboardGrab(window_, (SDL_GetWindowFlags(window_) & SDL_WINDOW_INPUT_FOCUS) != 0);
                 bar_ = true;
                 barUntil_ = SDL_GetTicks() + 3000;
+                // 画面出来后后台线程已结束，之后只有配对线程会改 api。
+                canPair_ = !connection_->host.pairingFingerprint.empty() && !connection_->api->paired();
                 status_.clear();
             }
             if (!live_ && SDL_GetTicks() - started_ > 25000) throw ViewerError("未收到画面或输入通道未就绪，请检查 UDP 网络后重试。");
+            if (connection_->pairChanged.exchange(false)) {
+                interface_ = bar_ = true;
+                barUntil_ = SDL_GetTicks() + 8000;
+            }
             if (bar_ && SDL_GetTicks() > barUntil_ && !overBar_) { bar_ = false; interface_ = true; }
             return changed;
         } catch (const std::exception& e) {
@@ -356,7 +441,7 @@ private:
         ImGui::SetNextItemWidth(-1);
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
         go |= ImGui::InputTextWithHint("##address", "192.168.1.8:7444 或 https://主机名.ts.net:7443", address_, sizeof(address_), ImGuiInputTextFlags_EnterReturnsTrue);
-        ImGui::TextUnformatted("访问口令（Tailscale 不用填）");
+        ImGui::TextUnformatted("访问口令（Tailscale 和已配对的主机不用填）");
         ImGui::SetNextItemWidth(-1);
         go |= ImGui::InputText("##code", code_, sizeof(code_), ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_Password);
         ImGui::EndDisabled();
@@ -367,6 +452,15 @@ private:
             connect();
         }
         if (!status_.empty()) ImGui::TextWrapped("%s", status_.c_str());
+        if (!busy && !forget_.empty() && ImGui::Button("忘记旧配对", {-1, 0})) {
+            try {
+                pairings::forget(forget_);
+                status_ = "已忘记旧配对。请用主机当前的口令或 Tailscale 链接重新连接，再重新配对。";
+            } catch (const std::exception& e) {
+                status_ = e.what();
+            }
+            forget_.clear();
+        }
         ImGui::End();
     }
 
@@ -377,15 +471,41 @@ private:
                                           ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing);
         ImGui::AlignTextToFramePadding();
         ImGui::Text("%s  %s%s", connection_->title.c_str(), connection_->codec.c_str(), connection_->session->hardware() ? "" : " 软件解码");
+        Connection::Pair pair;
+        std::string text;
+        {
+            std::lock_guard lock(connection_->pairMutex);
+            pair = connection_->pair;
+            text = connection_->pairText;
+        }
+        const ImVec4 amber = {1, 0.75f, 0.3f, 1};
         if (!connection_->verified) {
             ImGui::SameLine();
-            ImGui::TextColored({1, 0.75f, 0.3f, 1}, "未配对，无法核实主机身份");
+            // 刚配对时，这次会话仍是配对前建立的。
+            ImGui::TextColored(amber, pair == Connection::Pair::Done ? "下次连接起核实主机身份" : "未配对，无法核实主机身份");
+        }
+        if (canPair_ && (pair == Connection::Pair::None || pair == Connection::Pair::Failed)) {
+            ImGui::SameLine();
+            if (ImGui::Button("配对")) Connection::startPairing(connection_);
         }
         ImGui::SameLine();
         const bool full = SDL_GetWindowFlags(window_) & SDL_WINDOW_FULLSCREEN;
         if (ImGui::Button(full ? "退出全屏" : "全屏")) SDL_SetWindowFullscreen(window_, !full);
         ImGui::SameLine();
         const bool leave = ImGui::Button("断开");
+        switch (pair) {
+        case Connection::Pair::None: break;
+        case Connection::Pair::Asking: ImGui::TextUnformatted("正在向主机发起配对…"); break;
+        case Connection::Pair::Waiting:
+            ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 2);
+            ImGui::TextUnformatted((text.substr(0, 3) + " " + text.substr(3)).c_str());
+            ImGui::PopFont();
+            ImGui::TextUnformatted("主机会弹出确认窗口。两边数字一致，才在主机上点“允许”；不一致请取消。5 分钟内有效。");
+            if (ImGui::Button("取消配对")) connection_->stopPairing();
+            break;
+        case Connection::Pair::Done: ImGui::TextUnformatted("配对完成，以后连接这台主机不用口令。"); break;
+        case Connection::Pair::Failed: ImGui::TextColored(amber, "%s", text.c_str()); break;
+        }
         const ImVec2 p = ImGui::GetWindowPos(), s = ImGui::GetWindowSize();
         barRect_ = {p.x, p.y, s.x, s.y};
         ImGui::End();
@@ -398,11 +518,11 @@ private:
     SDL_Colorspace color_ = SDL_COLORSPACE_UNKNOWN;
     RemoteInput input_;
     std::shared_ptr<Connection> connection_;
-    std::string status_;
+    std::string status_, forget_;
     char address_[512] = "", code_[512] = "";
     Uint64 started_ = 0, barUntil_ = 0;
     SDL_FRect barRect_ = {};
-    bool live_ = false, bar_ = false, overBar_ = false, interface_ = true, quit_ = false;
+    bool live_ = false, bar_ = false, canPair_ = false, overBar_ = false, interface_ = true, quit_ = false;
 };
 }  // namespace
 

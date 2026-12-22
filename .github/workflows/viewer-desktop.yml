@@ -7,6 +7,9 @@ on:
     paths: &paths
       - 'viewer-desktop/**'
       - 'tailrtc/**'
+      - 'shared/cc_pairing*'
+      - 'shared/monocypher*'
+      - 'windows/Packaging/*'
       - 'tests/windows/mingw-x64.cmake'
       - '.github/workflows/viewer-desktop.yml'
   pull_request:

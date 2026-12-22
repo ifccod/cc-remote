@@ -2,8 +2,6 @@
 #include "gate.h"
 #include "input.h"
 
-#include "monocypher-ed25519.h"
-
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -103,39 +101,6 @@ static void gates() {
     CHECK(!size.admit(true, 1, 300 * ms) && !size.reserveKeyframe(900 * ms));
 }
 
-static std::string base64(const uint8_t* p, size_t n) {
-    static const char* t = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    std::string out;
-    for (size_t i = 0; i < n; i += 3) {
-        unsigned v = p[i] << 16 | (i + 1 < n ? p[i + 1] << 8 : 0) | (i + 2 < n ? p[i + 2] : 0);
-        out += t[v >> 18];
-        out += t[v >> 12 & 63];
-        out += i + 1 < n ? t[v >> 6 & 63] : '=';
-        out += i + 2 < n ? t[v & 63] : '=';
-    }
-    return out;
-}
-
-static void signatures() {
-    CHECK(sha256Hex("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
-    uint8_t seed[32], secret[64], key[32], sig[64];
-    for (int i = 0; i < 32; ++i) seed[i] = (uint8_t)i;
-    crypto_ed25519_key_pair(secret, key, seed);
-    const std::string offer = "v=0\r\n", answer = "v=0\r\na=fingerprint:sha-256 AA\r\na=fingerprint:sha-256 AA\r\n";
-    const std::string message = "cc-offer-answer-v1\ns_1\n" + sha256Hex(offer) + "\n" + sha256Hex(answer) + "\nnonce";
-    crypto_ed25519_sign(sig, secret, (const uint8_t*)message.data(), message.size());
-    const std::string pub((char*)key, 32), good = base64(sig, 64);
-    verifyHostSignature(pub, "s_1", offer, answer, good, "nonce");
-    CHECK(rejects([&] { verifyHostSignature(pub, "s_2", offer, answer, good, "nonce"); }));
-    CHECK(rejects([&] { verifyHostSignature(pub, "s_1", offer + " ", answer, good, "nonce"); }));
-    CHECK(rejects([&] { verifyHostSignature(pub, "s_1", offer, answer + "a=fingerprint:sha-256 BB\r\n", good, "nonce"); }));
-    CHECK(rejects([&] { verifyHostSignature(pub, "s_1", offer, answer, good, "other"); }));
-    CHECK(rejects([&] { verifyHostSignature(pub, "s_1", offer, answer, "", "nonce"); }));
-    CHECK(rejects([&] { verifyHostSignature("", "s_1", offer, answer, good, "nonce"); }));
-    sig[5] ^= 1;
-    CHECK(rejects([&] { verifyHostSignature(pub, "s_1", offer, answer, base64(sig, 64), "nonce"); }));
-}
-
 static void responses() {
     const HostInfo h = HostInfo::parse(R"({"name":"x","platform":"macos","inputFeatures":["wheel-phase",1],"displays":[
         {"id":"v","pixelWidth":800,"pixelHeight":600,"isVirtual":true,"primary":true},{"id":"bad","pixelWidth":0,"pixelHeight":1},
@@ -155,7 +120,6 @@ int main(int argc, char** argv) {
     endpoints();
     inputs(argv[1]);
     gates();
-    signatures();
     responses();
     std::puts("控制端单元测试通过");
 }

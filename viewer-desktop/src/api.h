@@ -1,6 +1,7 @@
 #pragma once
 #include "endpoint.h"
 #include "http.h"
+#include "pairing.h"
 
 #include <set>
 #include <string>
@@ -16,6 +17,7 @@ struct HostInfo {
     std::string name, platform;
     std::vector<Display> displays;
     std::set<std::string> inputFeatures;
+    std::string pairingFingerprint;  // 为空表示主机不支持配对
 
     static HostInfo parse(const std::string& json);  // 主机不能连接时抛 ViewerError
     const Display& defaultDisplay() const;
@@ -25,26 +27,29 @@ struct Answer {
     std::string sessionID, sdp;
 };
 
-// 登录、状态和媒体协商，流程同 viewer-macos/Connection.swift 的 HostAPI。
+// 登录、状态、配对和媒体协商，流程同 viewer-macos/Connection.swift 的 HostAPI。
 class HostApi {
 public:
     explicit HostApi(const Endpoint& endpoint);
+    // 这个地址已配对时只用签名，不发口令。
     HostInfo load(const std::string& token);
+    // 已配对时会核对主机对协商内容的签名，不符就结束会话并抛 PairingError。
     Answer offer(const Display& display, const std::string& sdp, const std::string& codec);
     void retire(const std::string& sessionID) noexcept;
 
+    bool paired() const { return pairing_.has_value(); }
+    std::string requestPairing();  // 返回要与主机核对的 6 位码
+    bool pollPairing();            // 主机已允许时保存配对并返回 true
+
 private:
-    HttpResponse request(const std::string& method, const std::string& path, const std::string* body = nullptr);
+    HttpResponse request(const std::string& method, const std::string& path, const std::string* body = nullptr,
+                         std::map<std::string, std::string> headers = {}, std::string* nonce = nullptr);
 
     Http http_;
-    std::string origin_, clientID_;
+    std::string origin_, clientID_, hostFingerprint_;
+    std::optional<Pairing> pairing_, pending_;
     bool tailnet_, passcodeAccepted_ = false;
 };
 
-// 已配对主机对 offer/answer 的签名，不符时抛 ViewerError。公钥为 32 字节原始数据。
-void verifyHostSignature(const std::string& publicKey, const std::string& sessionID, const std::string& offerSDP,
-                         const std::string& answerSDP, const std::string& signatureBase64, const std::string& nonce);
-
 // 去掉 IPv6 候选。没有可用候选时抛 ViewerError。
 std::string ipv4Answer(const std::string& sdp);
-std::string sha256Hex(const std::string& data);

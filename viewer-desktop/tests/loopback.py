@@ -2,8 +2,11 @@
 
 用法：loopback.py <media_host> <probe>
 """
+import base64
+import hashlib
 import http.server
 import json
+import os
 from pathlib import Path
 import random
 import re
@@ -17,6 +20,9 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
+
+import ed25519
 
 HERE = Path(__file__).resolve().parent
 CODE = "ABC234"
@@ -55,15 +61,75 @@ class Proxy(threading.Thread):
         self.back.close()
 
 
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def b64(data):
+    return base64.b64encode(data).decode()
+
+
+class Identity:
+    """主机的配对身份和它允许的设备，按 docs/cc-remote-pairing.md 独立实现。"""
+
+    def __init__(self):
+        self.seed = secrets.token_bytes(32)
+        self.key = ed25519.public(self.seed)
+        self.devices, self.pending = {}, None
+        self.allow = True         # 核对一次后自动允许
+        self.tamper = None        # 冒充或改动的方式
+
+    def names(self):
+        return {"hostPublicKey": b64(self.key), "hostFingerprint": sha(self.key)}
+
+    def request(self, body):
+        assert body["name"] and len(base64.b64decode(body["publicKey"])) == 32
+        self.pending = {**body, "id": "R-" + secrets.token_hex(4), "nonce": secrets.token_bytes(32), "polls": 0}
+        return {"requestID": self.pending["id"], "hostNonce": b64(self.pending["nonce"]), **self.names()}
+
+    def reveal(self, nonce):
+        p, nonce = self.pending, base64.b64decode(nonce)
+        assert p["commitment"] == sha(b"cc-pair-commit-v1\n" + p["publicKey"].encode() + nonce)
+        digest = hashlib.sha256(b"cc-pair-sas-v2\n" + b64(self.key).encode() + p["publicKey"].encode() + p["nonce"] + nonce).digest()
+        p["code"] = "%06d" % (int.from_bytes(digest[:4], "big") % 1000000)
+
+    def poll(self, device):
+        p = self.pending
+        if p and p["deviceID"] == device and "code" in p:
+            p["polls"] += 1
+            if self.allow and p["polls"] > 1:
+                self.devices[device] = base64.b64decode(p["publicKey"])
+        return {"trusted": device in self.devices, "devices": [], **self.names()}
+
+    def proof(self, method, path, body, headers):
+        """None 表示没带签名，否则返回 (是否认得, nonce)。"""
+        name = "X-TailRemote-Device-"
+        if name + "ID" not in headers:
+            return None
+        stamp, nonce = headers[name + "Timestamp"], headers[name + "Nonce"]
+        key = self.devices.get(headers[name + "ID"])
+        if not key:
+            return False, nonce
+        assert abs(float(stamp) - time.time()) < 5 and len(nonce) >= 16
+        message = f"{stamp}\n{nonce}\n{method}\n{path}\n{sha(body)}".encode()
+        assert ed25519.verify(key, base64.b64decode(headers[name + "Signature"]), message), "请求签名不对"
+        return True, nonce
+
+    def sign(self, session, offer, answer, nonce):
+        if self.tamper == "nonce":
+            nonce = "0" * 32
+        return b64(ed25519.sign(self.seed, f"cc-offer-answer-v1\n{session}\n{sha(offer.encode())}\n{sha(answer.encode())}\n{nonce}".encode()))
+
+
 class Host:
     """HTTP 信令端，每次 offer 启动一个媒体进程。"""
 
-    def __init__(self, media, codec, loss=0.0):
-        self.media, self.codec, self.loss = media, codec, loss
+    def __init__(self, media, codec, loss=0.0, identity=None):
+        self.media, self.codec, self.loss, self.identity = media, codec, loss, identity
         self.cookie = secrets.token_hex(8)
         self.child = self.proxy = None
         self.messages, self.retired, self.offer = [], [], None
-        self.logins = 0
+        self.logins = self.proofs = 0
         host = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -81,10 +147,19 @@ class Host:
                 self.wfile.write(data)
 
             def body(self):
-                return json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or "{}")
+                self.raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                self.nonce = None
+                return json.loads(self.raw or "{}")
 
             def allowed(self):
                 assert self.headers["Origin"] == f"http://127.0.0.1:{host.port}"
+                proof = host.identity and host.identity.proof(self.command, self.path, self.raw, self.headers)
+                if proof:
+                    host.proofs += 1
+                    self.nonce = proof[1]
+                    if not proof[0]:
+                        self.reply(401, {"code": "pairing_revoked"})
+                    return proof[0]
                 if self.headers.get("Cookie") == f"session={host.cookie}":
                     return True
                 self.reply(401)
@@ -105,22 +180,41 @@ class Host:
                         self.reply(401)
                 elif self.path == "/api/offer" and self.allowed():
                     host.offer = body
-                    self.reply(200, {"sessionID": "mock_1-A", "sdp": host.start(body["sdp"])})
-                elif self.path != "/api/offer":
+                    answer, extra, tamper = host.start(body["sdp"]), {}, host.identity and host.identity.tamper
+                    if host.identity and tamper != "unsigned" and self.nonce:
+                        extra["X-TailRemote-Host-Signature"] = host.identity.sign("mock_1-A", body["sdp"], answer, self.nonce)
+                    if tamper in ("answer", "nul"):
+                        answer += ("\0" if tamper == "nul" else "") + "a=x-injected\r\n"
+                    self.reply(200, {"sessionID": "mock_1-A", "sdp": answer}, **extra)
+                elif self.path == "/api/pairing/request" and self.allowed():
+                    self.reply(200, host.identity.request(body))
+                elif self.path.endswith("/reveal") and self.allowed():
+                    assert self.path == f"/api/pairing/{host.identity.pending['id']}/reveal"
+                    host.identity.reveal(body["nonce"])
+                    self.reply(200)
+                elif not self.path.startswith(("/api/offer", "/api/pairing/")):
                     raise AssertionError("意外请求 " + self.path)
 
             def do_GET(self):
-                assert self.path == "/api/status"
-                if self.allowed():
-                    self.reply(200, {"name": "模拟主机", "platform": "macos", "inputFeatures": ["wheel-phase"],
+                self.body()  # 连接会复用，清掉上一个请求留下的内容
+                if self.path == "/api/pairing" and self.allowed():
+                    self.reply(200, host.identity.poll(self.headers["X-TailRemote-Pairing-Device-ID"]))
+                elif self.path == "/api/status" and self.allowed():
+                    pairing = {}
+                    if host.identity and host.identity.tamper != "silent":
+                        pairing = {"pairingSupported": True, "pairingHostFingerprint": sha(host.identity.key)}
+                    self.reply(200, {**pairing, "name": "模拟主机", "platform": "macos", "inputFeatures": ["wheel-phase"],
                                      "displays": [{"id": "d1", "name": "屏幕", "pixelWidth": 640, "pixelHeight": 360, "primary": True}]})
 
             def do_DELETE(self):
+                self.body()
                 if self.allowed():
                     host.retired.append(self.path)
                     self.reply(200)
 
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.handle_error = self.failed
+        self.failures = []
         self.port = self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
@@ -158,14 +252,19 @@ class Host:
             self.proxy.stopped = True
             self.child = None
 
+    def failed(self, *_):
+        if isinstance(sys.exc_info()[1], (AssertionError, KeyError, AttributeError)):
+            self.failures.append(traceback.format_exc())
+
     def close(self):
         self.stop_media()
         self.server.shutdown()
         self.server.server_close()
+        assert not self.failures, "".join(self.failures)
 
 
-def probe(program, host, frames, seconds, code=CODE):
-    p = subprocess.Popen([program, f"127.0.0.1:{host.port}", str(frames), str(seconds)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8")
+def probe(program, host, frames, seconds, code=CODE, *extra):
+    p = subprocess.Popen([program, f"127.0.0.1:{host.port}", str(frames), str(seconds), *extra], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8")
     p.stdin.write(code + "\n")
     p.stdin.close()
     return p
@@ -206,6 +305,68 @@ def untrusted_certificate(program):
     print("自签名 HTTPS 证书被拒绝，口令没有发出")
 
 
+def pairing(media, program, state):
+    """配对、免口令重连、换地址，以及主机被冒充、撤销和记录损坏时都要停下。"""
+    def failed(code=""):
+        host.offer, host.logins, host.retired = None, 0, []
+        r = result(probe(program, host, 1, 5, code))
+        assert r["frames"] == 0 and r["error"] and host.logins == 0, (r, host.logins)
+        return r["error"]
+
+    def works(code="", logins=0):
+        host.logins = host.proofs = 0
+        r = result(probe(program, host, 10, 15, code))
+        assert r["error"] == "" and r["frames"] == 10 and r["paired"] and host.logins == logins and host.proofs >= 2, (r, host.logins, host.proofs)
+
+    host = Host(media, "H264", identity=Identity())
+    host.identity.allow = False
+    r = result(probe(program, host, 1, 1, CODE, "pair"))
+    assert "没有允许" in r["error"] and not any(state.rglob("pairings.*")), r
+    host.identity.allow = True
+    p = probe(program, host, 1, 10, CODE, "pair")
+    code = p.stdout.readline().strip()
+    assert result(p)["error"] == "" and code == host.identity.pending["code"], code
+    (saved,) = state.rglob("pairings.*")
+    if os.name == "nt":
+        assert b"privateKey" not in saved.read_bytes(), "配对记录没有加密"
+    else:
+        assert (saved.stat().st_mode & 0o777, saved.parent.stat().st_mode & 0o777) == (0o600, 0o700)
+    works()
+    works("WRONG1")  # 已配对就不发口令
+    print("配对码两边一致，之后免口令连接，请求和响应都有签名")
+
+    moved = Host(media, "H264", identity=host.identity)
+    host.close()
+    host = moved
+    works(CODE, logins=1)
+    works()
+    print("主机换地址后仍认得，核实身份后新地址也免口令")
+
+    before = saved.read_bytes()
+    for host.identity.tamper in ("unsigned", "nonce", "answer"):
+        assert "身份与配对时不一致" in failed(CODE) and host.retired == ["/api/sessions/mock_1-A"], host.retired
+    host.identity.tamper = "nul"
+    assert "响应无效" in failed()
+    real, host.identity.tamper = host.identity, None
+    host.identity = Identity()
+    host.identity.devices = real.devices
+    assert "身份与配对时不一致" in failed(CODE) and host.offer is None
+    host.identity.tamper = "silent"
+    assert "身份与配对时不一致" in failed(CODE)
+    host.identity.devices = {}
+    assert "不再认得" in failed(CODE)
+    host.identity = real
+    assert saved.read_bytes() == before
+    works()
+    print("冒充、改动协商内容和撤销都会停下，不发口令，也不动配对记录")
+
+    saved.write_bytes(before[:-9])
+    assert "无法读取" in failed(CODE) and saved.read_bytes() == before[:-9]
+    saved.write_bytes(before)
+    host.close()
+    print("配对记录损坏时停止连接，不覆盖原文件")
+
+
 def result(p, seconds=60):
     try:
         code = p.wait(timeout=seconds)
@@ -214,11 +375,13 @@ def result(p, seconds=60):
         raise
     line = p.stdout.read()
     assert code in (0, 1), f"控制端异常退出：{code}"
-    return json.loads(line)
+    return json.loads(line.splitlines()[-1])
 
 
 def main():
     media, program = (str(Path(p).resolve(strict=True)) for p in sys.argv[1:3])
+    home = tempfile.TemporaryDirectory()  # 测试不碰真实的配对记录
+    os.environ["XDG_CONFIG_HOME"] = os.environ["LOCALAPPDATA"] = home.name
 
     for codec in ("H264", "H265"):
         host = Host(media, codec)
@@ -249,6 +412,7 @@ def main():
     host.close()
     print("错误口令、重定向和缺少口令均被拒绝，不回应 NTLM 质询")
     untrusted_certificate(program)
+    pairing(media, program, Path(home.name))
 
     for codec in ("H264", "H265"):
         host = Host(media, codec, loss=0.03)
@@ -286,6 +450,7 @@ def main():
     assert "连接已断开" in r["error"], r
     print(f"主机主动断开后 {time.monotonic() - began:.1f} 秒提示断开")
     host.close()
+    home.cleanup()
     print("控制端回环测试通过")
 
 
