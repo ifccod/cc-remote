@@ -122,6 +122,8 @@ int main(int argc, char** argv) {
         }
         listener.finish();
         out["cursor"] = session.cursor();
+        const std::string follow = session.takeWindowDisplay();
+        if (!follow.empty()) api->switchDisplay(sessionID, follow);
         out["audio"] = {{"chunks", listener.chunks}, {"audible", listener.audible}, {"tones", listener.tones}};
         const std::string copied = "剪贴板 \"引号\"\n第二行\t😀";
         api->setClipboard(copied);

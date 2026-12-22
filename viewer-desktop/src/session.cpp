@@ -93,9 +93,10 @@ void Session::poll() {
         if (e[0] == '{') {
             const nlohmann::json j = nlohmann::json::parse(e, nullptr, false);
             if (!j.is_object()) continue;
-            const auto type = j.find("type"), shape = j.find("cursor"), embedded = j.find("embedded");
+            const auto type = j.find("type"), shape = j.find("cursor"), embedded = j.find("embedded"), id = j.find("id");
             if (type == j.end()) continue;
             if (*type == "cursor-shape" && shape != j.end() && shape->is_string()) cursor_ = shape->get<std::string>();
+            if (*type == "window-display" && id != j.end() && id->is_string()) windowDisplay_ = id->get<std::string>();
             if (*type == "cursor-embedded" && embedded != j.end() && embedded->is_boolean()) embedded_ = embedded->get<bool>();
         }
         if (e == "!open input") {

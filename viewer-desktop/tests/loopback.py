@@ -189,13 +189,16 @@ class Host:
                 elif self.path == "/api/clipboard" and self.allowed():
                     host.clip = body["text"] + "!"
                     self.reply(200)
+                elif self.path == "/api/sessions/mock_1-A/display" and self.allowed():
+                    host.switched = body["displayId"]
+                    self.reply(200)
                 elif self.path == "/api/pairing/request" and self.allowed():
                     self.reply(200, host.identity.request(body))
                 elif self.path.endswith("/reveal") and self.allowed():
                     assert self.path == f"/api/pairing/{host.identity.pending['id']}/reveal"
                     host.identity.reveal(body["nonce"])
                     self.reply(200)
-                elif not self.path.startswith(("/api/offer", "/api/pairing/", "/api/clipboard")):
+                elif not self.path.startswith(("/api/offer", "/api/pairing/", "/api/clipboard", "/api/sessions/")):
                     raise AssertionError("意外请求 " + self.path)
 
             def do_GET(self):
@@ -209,7 +212,8 @@ class Host:
                     if host.identity and host.identity.tamper != "silent":
                         pairing = {"pairingSupported": True, "pairingHostFingerprint": sha(host.identity.key)}
                     self.reply(200, {**pairing, "name": "模拟主机", "platform": "macos", "inputFeatures": ["wheel-phase"],
-                                     "displays": [{"id": "d1", "name": "屏幕", "pixelWidth": 640, "pixelHeight": 360, "primary": True}]})
+                                     "displays": [{"id": "d1", "name": "屏幕", "pixelWidth": 640, "pixelHeight": 360, "primary": True},
+                                                  {"id": "d2", "name": "副屏", "pixelWidth": 640, "pixelHeight": 360}]})
 
             def do_DELETE(self):
                 self.body()
@@ -397,7 +401,8 @@ def main():
         assert host.offer["audio"] is True
         # 相邻画面平均约 33 ms，明显更久说明在攒帧。
         assert r["maxGapMs"] < 400, r
-        assert host.offer["displayID"] == "d1" and host.offer["showCursor"] is False and r["cursor"] == "text" and host.offer["preferredCodec"] == "H265"
+        assert host.offer["displayID"] == "d1" and host.offer["showCursor"] is False and r["cursor"] == "text"
+        assert host.switched == "d2" and host.offer["preferredCodec"] == "H265"
         text = {s.encode().hex() for s in ("request-keyframe", "video-ready")}
         assert text <= set(host.messages), host.messages
         keys = [m for m in host.messages if m not in text]

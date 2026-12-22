@@ -197,6 +197,11 @@ Answer HostApi::offer(const Display& display, const std::string& sdp, const std:
     return a;
 }
 
+void HostApi::switchDisplay(const std::string& sessionID, const std::string& displayID) {
+    const std::string body = json{{"displayId", displayID}, {"fps", 60}}.dump(-1, ' ', false, json::error_handler_t::replace);
+    request("POST", "api/sessions/" + sessionID + "/display", &body);
+}
+
 std::string HostApi::clipboard() { return field<std::string>(object(request("GET", "api/clipboard")), "text", ""); }
 
 void HostApi::setClipboard(const std::string& text) {

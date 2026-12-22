@@ -11,6 +11,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 
 // 一次收流。除回调外都在同一个线程（界面线程）使用。
 class Session {
@@ -33,6 +34,8 @@ public:
     bool hasAudio() const { return audio_ != nullptr; }
     bool ready() const { return ready_; }
     bool hardware();
+    // 主机上刚点开的窗口只在另一块屏幕时，取走那块屏幕的标识，否则为空。
+    std::string takeWindowDisplay() { return std::exchange(windowDisplay_, {}); }
     // 主机光标的形状（CSS 名称），“none” 表示主机已画进画面或隐藏了光标。
     std::string cursor() const { return embedded_ ? "none" : cursor_; }
     tailrtc_client_stats_t stats();
@@ -64,6 +67,6 @@ private:
     bool gotPicture_ = false, hardware_ = false;
 
     bool inputOpen_ = false, mouseOpen_ = false, ready_ = false, embedded_ = false;
-    std::string cursor_ = "default";
+    std::string cursor_ = "default", windowDisplay_;
     std::thread decoder_;
 };

@@ -97,7 +97,7 @@ int main(int argc, char** argv) {
         if (!connected) continue;
         if (restart.exchange(false)) index = 0;
         if (shape.exchange(false))
-            for (const std::string m : {R"({"type":"cursor-embedded","embedded":true})", R"({"type":"cursor-shape","cursor":"text"})", "{坏的", R"({"type":"cursor-embedded","embedded":false})"})
+            for (const std::string m : {R"({"type":"cursor-embedded","embedded":true})", R"({"type":"cursor-shape","cursor":"text"})", "{坏的", R"({"type":"cursor-embedded","embedded":false})", R"({"type":"window-display","id":"d2"})"})
                 tailrtc_send_datachannel(host, m.c_str(), m.size());
         tailrtc_video_frame_t f = {};
         f.codec = h265 ? TAILRTC_CODEC_H265 : TAILRTC_CODEC_H264;

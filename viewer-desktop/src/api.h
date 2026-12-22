@@ -35,6 +35,7 @@ public:
     HostInfo load(const std::string& token);
     // 已配对时会核对主机对协商内容的签名，不符就结束会话并抛 PairingError。
     Answer offer(const Display& display, const std::string& sdp, const std::string& codec);
+    void switchDisplay(const std::string& sessionID, const std::string& displayID);  // 会话不断，画面随后变成新屏幕
     void retire(const std::string& sessionID) noexcept;
 
     std::string clipboard();  // 主机剪贴板里的文本，可能为空

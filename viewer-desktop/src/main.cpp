@@ -46,6 +46,8 @@ struct Connection {
     enum class Pair { None, Asking, Waiting, Done, Failed };
     std::mutex apiMutex;   // 画面出来以后，配对和结束会话都要用 api
     std::mutex pairMutex;  // 保护以下成员
+    std::string displayID, displayError;
+    bool switching = false;
     Pair pair = Pair::None;
     std::string pairText;  // 配对码或错误
     unsigned pairRun = 0;  // 每次发起或取消加一，旧线程据此退出
@@ -80,6 +82,33 @@ struct Connection {
         pairChanged = true;
         wakeUp();
         return true;
+    }
+
+    // 上一次切换没完成时不叠加。自动跟随失败时不打扰用户。
+    static void switchDisplay(std::shared_ptr<Connection> c, const std::string& id, bool automatic) {
+        {
+            std::lock_guard lock(c->pairMutex);
+            if (c->switching || c->displayID == id) return;
+            c->switching = true;
+            c->displayError.clear();
+        }
+        std::thread([c, id, automatic] {
+            std::string error;
+            try {
+                std::lock_guard lock(c->apiMutex);
+                if (!c->cancelled) c->api->switchDisplay(c->sessionID, id);
+            } catch (const std::exception& e) {
+                error = e.what();
+            }
+            {
+                std::lock_guard lock(c->pairMutex);
+                c->switching = false;
+                if (error.empty()) c->displayID = id;
+                else if (!automatic) c->displayError = "切换屏幕失败：" + error;
+            }
+            if (!automatic) c->pairChanged = true;
+            wakeUp();
+        }).detach();
     }
 
     void stopPairing() {
@@ -138,7 +167,9 @@ struct Connection {
                 if (!c->cancelled) {
                     c->session = std::make_unique<Session>(wakeUp);
                     const std::string offer = c->session->offer("H265");
-                    Answer answer = c->api->offer(c->host.defaultDisplay(), offer, "H265");
+                    const Display& display = c->host.defaultDisplay();
+                    c->displayID = display.id;
+                    Answer answer = c->api->offer(display, offer, "H265");
                     c->sessionID = answer.sessionID;
                     c->codec = answer.sdp.find(" H265/90000") != std::string::npos ? "H.265" : "H.264";
                     c->verified |= c->api->paired();
@@ -368,6 +399,9 @@ private:
             Session& session = *connection_->session;
             session.poll();
             showCursor();
+            if (const std::string id = session.takeWindowDisplay(); !id.empty())
+                for (const Display& d : connection_->host.displays)
+                    if (d.id == id) Connection::switchDisplay(connection_, id, true);
             bool changed = false;
             if (Picture picture = session.takePicture()) { upload(*picture); changed = true; }
             if (!live_ && session.ready()) {
@@ -460,12 +494,12 @@ private:
         const bool mouse = e.type >= SDL_EVENT_MOUSE_MOTION && e.type <= SDL_EVENT_MOUSE_WHEEL;
         const bool keyboard = e.type >= SDL_EVENT_KEY_DOWN && e.type <= SDL_EVENT_TEXT_INPUT;
         if (!keyboard) ImGui_ImplSDL3_ProcessEvent(&e);
-        if (!mouse && !keyboard) interface_ = true;
+        if (mouse ? bar_ : !keyboard) interface_ = true;  // 画面静止时，点按工具条也要重画
         if (e.type == SDL_EVENT_MOUSE_MOTION) {
             // 鼠标贴住窗口顶边时显示工具条。
             if (e.motion.y <= 2 && !e.motion.state) { bar_ = true; barUntil_ = SDL_GetTicks() + 1500; }
             overBar_ = bar_ && e.motion.x >= barRect_.x && e.motion.x < barRect_.x + barRect_.w && e.motion.y < barRect_.y + barRect_.h;
-            if (bar_) interface_ = true;
+            if (bar_) interface_ = true;  // 可能刚由这次移动呼出
             inside_ = true;
             const SDL_FPoint p = remote(e.motion.x, e.motion.y);
             onPicture_ = p.x >= 0 && p.x < 1 && p.y >= 0 && p.y < 1;
@@ -575,11 +609,15 @@ private:
         ImGui::AlignTextToFramePadding();
         ImGui::Text("%s  %s%s", connection_->title.c_str(), connection_->codec.c_str(), connection_->session->hardware() ? "" : " 软件解码");
         Connection::Pair pair;
-        std::string text;
+        std::string text, displayID, displayError;
+        bool switching;
         {
             std::lock_guard lock(connection_->pairMutex);
             pair = connection_->pair;
             text = connection_->pairText;
+            displayID = connection_->displayID;
+            displayError = connection_->displayError;
+            switching = connection_->switching;
         }
         const ImVec4 amber = {1, 0.75f, 0.3f, 1};
         if (!connection_->verified) {
@@ -603,6 +641,20 @@ private:
         if (ImGui::Button(full ? "退出全屏" : "全屏")) SDL_SetWindowFullscreen(window_, !full);
         ImGui::SameLine();
         const bool leave = ImGui::Button("断开");
+        if (const auto& displays = connection_->host.displays; displays.size() > 1) {
+            ImGui::BeginDisabled(switching);
+            for (size_t i = 0; i < displays.size(); ++i) {
+                const Display& d = displays[i];
+                if (i % 4) ImGui::SameLine();  // 每行四块，屏幕多时不会超出窗口
+                const std::string name = (d.name.empty() ? "屏幕 " + std::to_string(i + 1) : d.name) + " " + std::to_string(d.width) + "×" + std::to_string(d.height);
+                const bool current = d.id == displayID;
+                if (current) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+                if (ImGui::Button((name + "##display" + std::to_string(i)).c_str())) Connection::switchDisplay(connection_, d.id, false);
+                if (current) ImGui::PopStyleColor();
+            }
+            ImGui::EndDisabled();
+            if (!displayError.empty()) ImGui::TextColored(amber, "%s", displayError.c_str());
+        }
         switch (pair) {
         case Connection::Pair::None: break;
         case Connection::Pair::Asking: ImGui::TextUnformatted("正在向主机发起配对…"); break;
