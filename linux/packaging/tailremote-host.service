@@ -1,6 +1,6 @@
 [Unit]
 Description=TailRemote Native Linux/Omarchy Host
-Documentation=https://github.com/LewisOrton/tailremote
+Documentation=https://github.com/ifccod/cc-remote
 After=graphical-session.target pipewire.service wireplumber.service
 PartOf=graphical-session.target
 

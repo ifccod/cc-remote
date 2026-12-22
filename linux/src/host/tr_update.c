@@ -201,8 +201,8 @@ bool tr_update_is_safe_url(const char *url) {
 
 static bool is_trusted_pkg_url(const char *url) {
     if (!tr_update_is_safe_url(url)) return false;
-    return strncmp(url, "https://github.com/LewisOrton/tailremote/releases/download/", 59) == 0 ||
-           strncmp(url, "https://dl.tailremote.com/releases/", 35) == 0;
+    static const char prefix[] = TR_RELEASES_URL "/download/";
+    return strncmp(url, prefix, sizeof(prefix) - 1) == 0;
 }
 
 bool tr_update_parse_manifest(const char *json, size_t json_len,
@@ -244,7 +244,10 @@ bool tr_update_parse_manifest(const char *json, size_t json_len,
     }
 
     snprintf(out->latest, sizeof(out->latest), "%s", norm_ver);
-    out->available = current_version && tr_update_semver_is_newer(norm_ver, current_version);
+    /* The manifest is shared with macOS. Without a Linux entry its top-level
+     * version is a release this host cannot install. */
+    out->available = tr_jv_is_obj(linux_plat) && current_version &&
+                     tr_update_semver_is_newer(norm_ver, current_version);
 
     const char *notes = tr_jv_str(tr_jv_get(root, "notes"), NULL);
     if (notes && notes[0]) {
@@ -256,7 +259,7 @@ bool tr_update_parse_manifest(const char *json, size_t json_len,
         snprintf(out->release_url, sizeof(out->release_url), "%s", rel_url);
     } else {
         snprintf(out->release_url, sizeof(out->release_url),
-                 "https://github.com/LewisOrton/tailremote/releases/tag/v%s", norm_ver);
+                 TR_RELEASES_URL "/tag/" TR_RELEASE_TAG_PREFIX "%s", norm_ver);
     }
 
     if (tr_jv_is_obj(linux_plat)) {
@@ -293,7 +296,7 @@ bool tr_update_format_command(const char *latest_version, const char *pkg_url,
         snprintf(url_buf, sizeof(url_buf), "%s", pkg_url);
     } else {
         snprintf(url_buf, sizeof(url_buf),
-                 "https://github.com/LewisOrton/tailremote/releases/download/v%s/tailremote-%s-1-x86_64.pkg.tar.zst",
+                 TR_RELEASES_URL "/download/" TR_RELEASE_TAG_PREFIX "%s/tailremote-%s-1-x86_64.pkg.tar.zst",
                  norm_ver, norm_ver);
     }
 

@@ -2,6 +2,7 @@
 #include "tr_capture.h"
 #include "tr_json.h"
 #include "tr_settings.h"
+#include "host/tr_update.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -532,7 +533,7 @@ void tr_panel_populate_preview_state(tr_panel_state_t *st) {
         st->update_available = true;
         snprintf(st->update_latest, sizeof(st->update_latest), "%s", preview_upd);
         snprintf(st->update_release_url, sizeof(st->update_release_url),
-                 "https://github.com/LewisOrton/tailremote/releases/tag/v%s", preview_upd);
+                 TR_RELEASES_URL "/tag/" TR_RELEASE_TAG_PREFIX "%s", preview_upd);
     }
 
     st->share_tab = TR_TAB_TAILSCALE;

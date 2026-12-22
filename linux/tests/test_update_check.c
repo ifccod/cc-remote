@@ -83,7 +83,7 @@ static void test_semver_comparisons(void) {
 static void test_manifest_parsing(void) {
     tr_update_info_t info;
 
-    /* Valid full latest.json matching updates.tailremote.com schema */
+    /* Valid full latest.json matching the release schema */
     const char *full_json =
         "{"
         "  \"version\": \"2.2.0\","
@@ -91,7 +91,7 @@ static void test_manifest_parsing(void) {
         "  \"platforms\": {"
         "    \"linux-arch-x86_64\": {"
         "      \"version\": \"2.2.0\","
-        "      \"urls\": [\"https://github.com/LewisOrton/tailremote/releases/download/v2.2.0/tailremote-2.2.0-1-x86_64.pkg.tar.zst\"],"
+        "      \"urls\": [\"https://github.com/ifccod/cc-remote/releases/download/lanremote-v2.2.0/tailremote-2.2.0-1-x86_64.pkg.tar.zst\"],"
         "      \"sha256\": \"0123456789abcdef\""
         "    }"
         "  }"
@@ -101,8 +101,8 @@ static void test_manifest_parsing(void) {
     CHECK(strcmp(info.current, "2.1.0") == 0);
     CHECK(strcmp(info.latest, "2.2.0") == 0);
     CHECK(strcmp(info.notes, "Linux update notifications and bug fixes.") == 0);
-    CHECK(strcmp(info.release_url, "https://github.com/LewisOrton/tailremote/releases/tag/v2.2.0") == 0);
-    CHECK(strcmp(info.pkg_url, "https://github.com/LewisOrton/tailremote/releases/download/v2.2.0/tailremote-2.2.0-1-x86_64.pkg.tar.zst") == 0);
+    CHECK(strcmp(info.release_url, "https://github.com/ifccod/cc-remote/releases/tag/lanremote-v2.2.0") == 0);
+    CHECK(strcmp(info.pkg_url, "https://github.com/ifccod/cc-remote/releases/download/lanremote-v2.2.0/tailremote-2.2.0-1-x86_64.pkg.tar.zst") == 0);
 
     /* Up-to-date and downgrade cases */
     CHECK(tr_update_parse_manifest(full_json, strlen(full_json), "2.2.0", &info));
@@ -114,7 +114,7 @@ static void test_manifest_parsing(void) {
 
     /* Minimal manifest with custom releaseUrl */
     const char *min_json =
-        "{\"version\":\"v2.2.1\",\"releaseUrl\":\"https://tailremote.com/releases/v2.2.1\"}";
+        "{\"version\":\"v2.2.1\",\"platforms\":{\"linux-arch-x86_64\":{}},\"releaseUrl\":\"https://tailremote.com/releases/v2.2.1\"}";
     CHECK(tr_update_parse_manifest(min_json, strlen(min_json), "2.1.0", &info));
     CHECK(info.available == true);
     CHECK(strcmp(info.latest, "2.2.1") == 0);
@@ -129,10 +129,22 @@ static void test_manifest_parsing(void) {
 
     /* Unsafe releaseUrl is ignored and falls back to GitHub tag URL */
     const char *unsafe_url_json =
-        "{\"version\":\"2.2.0\",\"releaseUrl\":\"javascript:alert(1)\"}";
+        "{\"version\":\"2.2.0\",\"platforms\":{\"linux-arch-x86_64\":{}},\"releaseUrl\":\"javascript:alert(1)\"}";
     CHECK(tr_update_parse_manifest(unsafe_url_json, strlen(unsafe_url_json), "2.1.0", &info));
     CHECK(info.available == true);
-    CHECK(strcmp(info.release_url, "https://github.com/LewisOrton/tailremote/releases/tag/v2.2.0") == 0);
+    CHECK(strcmp(info.release_url, "https://github.com/ifccod/cc-remote/releases/tag/lanremote-v2.2.0") == 0);
+
+    /* A release without a Linux package is not an update for this host. */
+    const char *mac_only =
+        "{\"version\":\"9.0.0\",\"platforms\":{\"macos-arm64\":{\"url\":\"https://example.com/a.zip\"}}}";
+    CHECK(tr_update_parse_manifest(mac_only, strlen(mac_only), "2.1.0", &info));
+    CHECK(info.available == false);
+
+    /* Packages from anywhere but our own releases are replaced. */
+    char foreign[512];
+    CHECK(tr_update_format_command("2.2.0", "https://github.com/LewisOrton/tailremote/releases/download/v2.2.0/p.pkg.tar.zst",
+                                   foreign, sizeof(foreign)));
+    CHECK(strstr(foreign, "LewisOrton") == NULL);
 
     /* Malformed JSON & invalid manifests */
     CHECK(!tr_update_parse_manifest("", 0, "2.1.0", &info));
@@ -149,19 +161,19 @@ static void test_command_formatting(void) {
     /* Trusted GitHub pkg URL is preserved and single-quoted */
     CHECK(tr_update_format_command(
         "2.2.0",
-        "https://github.com/LewisOrton/tailremote/releases/download/v2.2.0/tailremote-2.2.0-1-x86_64.pkg.tar.zst?download=1",
+        "https://github.com/ifccod/cc-remote/releases/download/lanremote-v2.2.0/tailremote-2.2.0-1-x86_64.pkg.tar.zst?download=1",
         cmd, sizeof(cmd)));
-    CHECK(strstr(cmd, "sudo pacman -U 'https://github.com/LewisOrton/tailremote/releases/download/v2.2.0/tailremote-2.2.0-1-x86_64.pkg.tar.zst?download=1'") != NULL);
+    CHECK(strstr(cmd, "sudo pacman -U 'https://github.com/ifccod/cc-remote/releases/download/lanremote-v2.2.0/tailremote-2.2.0-1-x86_64.pkg.tar.zst?download=1'") != NULL);
     CHECK(strstr(cmd, "systemctl --user restart tailremote-host.service") != NULL);
 
     /* Single quote in pkg URL is rejected and falls back to canonical GitHub URL */
-    CHECK(!tr_update_is_safe_url("https://github.com/LewisOrton/tailremote/releases/download/v2.2.0/a'b.pkg.tar.zst"));
+    CHECK(!tr_update_is_safe_url("https://github.com/ifccod/cc-remote/releases/download/lanremote-v2.2.0/a'b.pkg.tar.zst"));
     CHECK(tr_update_format_command(
         "2.2.0",
-        "https://github.com/LewisOrton/tailremote/releases/download/v2.2.0/a'b.pkg.tar.zst",
+        "https://github.com/ifccod/cc-remote/releases/download/lanremote-v2.2.0/a'b.pkg.tar.zst",
         cmd, sizeof(cmd)));
     CHECK(strstr(cmd, "a'b") == NULL);
-    CHECK(strstr(cmd, "'https://github.com/LewisOrton/tailremote/releases/download/v2.2.0/tailremote-2.2.0-1-x86_64.pkg.tar.zst'") != NULL);
+    CHECK(strstr(cmd, "'https://github.com/ifccod/cc-remote/releases/download/lanremote-v2.2.0/tailremote-2.2.0-1-x86_64.pkg.tar.zst'") != NULL);
 
     /* Untrusted / shell-injection pkg URL falls back to canonical GitHub URL */
     CHECK(tr_update_format_command(
@@ -169,7 +181,7 @@ static void test_command_formatting(void) {
         "https://evil.example.com/pkg;rm -rf /",
         cmd, sizeof(cmd)));
     CHECK(strstr(cmd, "evil.example.com") == NULL);
-    CHECK(strstr(cmd, "'https://github.com/LewisOrton/tailremote/releases/download/v2.2.0/tailremote-2.2.0-1-x86_64.pkg.tar.zst'") != NULL);
+    CHECK(strstr(cmd, "'https://github.com/ifccod/cc-remote/releases/download/lanremote-v2.2.0/tailremote-2.2.0-1-x86_64.pkg.tar.zst'") != NULL);
 
     /* Invalid version fails */
     CHECK(!tr_update_format_command("2.2.0;id", NULL, cmd, sizeof(cmd)));
