@@ -11,6 +11,20 @@ TailRemote links against the following third-party open-source libraries:
 | **Monocypher 4.0.2** | Windows, Linux (`shared/monocypher*`) | BSD-2-Clause OR CC0-1.0 | https://monocypher.org |
 | **x264** | Linux, optional system library with TAILREMOTE_ENABLE_X264=ON | GPL-2.0-or-later | https://www.videolan.org/developers/x264.html |
 
+### Desktop viewer (`viewer-desktop/`, Windows / Linux)
+
+| Component | Use | License | Source |
+|---|---|---|---|
+| **SDL 3.4.22** | statically linked | Zlib | https://github.com/libsdl-org/SDL |
+| **Dear ImGui 1.93.1** | statically linked | MIT, Copyright (c) 2014-2026 Omar Cornut | https://github.com/ocornut/imgui |
+| **FFmpeg 9.1** (libavcodec, libavutil) | statically linked on Windows, system library on Linux | LGPL-2.1-or-later | https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz |
+| **nlohmann/json 3.12.0** | header only | MIT, Copyright (c) 2013-2025 Niels Lohmann | https://github.com/nlohmann/json |
+| **Monocypher 4.0.3** | statically linked | BSD-2-Clause OR CC0-1.0 | https://github.com/LoupVaillant/Monocypher |
+| **libcurl**, **OpenSSL** | system libraries on Linux | curl, Apache-2.0 | https://curl.se, https://openssl.org |
+
+The Windows FFmpeg build contains only the H.264 and H.265 decoders. Its exact configuration is in
+`viewer-desktop/cmake/ffmpeg-win.sh`, and `viewer-desktop/build-win.sh` rebuilds and relinks the whole program.
+
 ### Optional Runtime Downloads (Not Bundled)
 
 - **Virtual Display Driver** (Windows, MIT, https://github.com/VirtualDrivers/Virtual-Display-Driver): optionally downloaded and installed on demand when the user enables virtual displays.

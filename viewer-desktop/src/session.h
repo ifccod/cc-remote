@@ -1,0 +1,61 @@
+#pragma once
+#include "decoder.h"
+#include "gate.h"
+#include "input.h"
+#include "tailrtc_client.h"
+
+#include <condition_variable>
+#include <deque>
+#include <functional>
+#include <mutex>
+#include <string>
+#include <thread>
+
+// 一次收流。除回调外都在同一个线程（界面线程）使用。
+class Session {
+public:
+    // wake 可能在任意线程调用，用来提醒界面线程调用 poll()。
+    explicit Session(std::function<void()> wake, bool allowHardware = true);
+    ~Session();
+    Session(const Session&) = delete;
+
+    std::string offer(const std::string& codec);
+    void apply(const std::string& answer);
+    void send(const RemoteInput::Bytes& data, bool replaceable);
+
+    // 处理事件。连接失败时抛 ViewerError。
+    void poll();
+    // 取走最新画面，没有新画面时为空。
+    Picture takePicture();
+    bool ready() const { return ready_; }
+    bool hardware();
+    tailrtc_client_stats_t stats();
+
+private:
+    struct Unit {
+        Packet packet;
+        AVCodecID codec;
+        size_t size;
+    };
+    static Session& self(void* p) { return *static_cast<Session*>(p); }
+    void onVideo(tailrtc_video_codec_t codec, const uint8_t* data, size_t size, uint32_t timestamp, bool key);
+    void event(std::string name);
+    void requestKeyframe();
+    void decodeLoop();
+    void sendText(const char* text);
+
+    const std::function<void()> wake_;
+    const bool allowHardware_;
+    tailrtc_client_t* client_ = nullptr;
+
+    std::mutex mutex_;  // 保护以下成员
+    std::condition_variable filled_;
+    Gate gate_;
+    std::deque<Unit> units_;
+    std::deque<std::string> events_;
+    Picture latest_;
+    bool gotPicture_ = false, hardware_ = false;
+
+    bool inputOpen_ = false, mouseOpen_ = false, ready_ = false;
+    std::thread decoder_;
+};

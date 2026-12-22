@@ -1,0 +1,91 @@
+name: Desktop Viewer
+
+on:
+  push:
+    branches:
+      - main
+    paths: &paths
+      - 'viewer-desktop/**'
+      - 'tailrtc/**'
+      - 'tests/windows/mingw-x64.cmake'
+      - '.github/workflows/viewer-desktop.yml'
+  pull_request:
+    branches:
+      - main
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Linux build & tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build pkg-config libssl-dev libcurl4-openssl-dev libavcodec-dev \
+            libwayland-dev libxkbcommon-dev wayland-protocols libegl-dev libgles-dev libdrm-dev libgbm-dev libdecor-0-dev libdbus-1-dev \
+            libx11-dev libxext-dev libxcursor-dev libxi-dev libxrandr-dev libxfixes-dev libxss-dev libxtst-dev
+      - name: Build and test
+        run: |
+          cmake -S viewer-desktop -B build -G Ninja
+          cmake --build build
+          ctest --test-dir build --output-on-failure
+      - name: Test with ASan and UBSan
+        env:
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: |
+          cmake -S viewer-desktop -B build-asan -G Ninja -DCC_BUILD_APP=OFF -DCC_SANITIZE=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          cmake --build build-asan
+          ctest --test-dir build-asan --output-on-failure
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: viewer-linux-x64-unsigned
+          path: build/cc-remote-viewer
+          if-no-files-found: error
+
+  windows-build:
+    name: Windows cross build
+    runs-on: ubuntu-latest
+    container: ubuntu:26.04
+    steps:
+      - name: Install toolchain
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq cmake ninja-build nasm xz-utils bzip2 curl ca-certificates make gcc libc6-dev g++-mingw-w64-x86-64-posix
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Build
+        run: bash viewer-desktop/build-win.sh out
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: viewer-windows-x64-unsigned
+          path: out/dist
+          if-no-files-found: error
+
+  windows-test:
+    name: Windows tests
+    needs: windows-build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: viewer-windows-x64-unsigned
+          path: viewer
+      - name: Run tests
+        shell: pwsh
+        working-directory: viewer/tests
+        env:
+          PYTHONUTF8: '1'
+        run: |
+          ./unit.exe input-golden.txt
+          if ($LASTEXITCODE -ne 0) { throw 'unit tests failed' }
+          python loopback.py ./media_host.exe ./probe.exe
+          if ($LASTEXITCODE -ne 0) { throw 'loopback tests failed' }

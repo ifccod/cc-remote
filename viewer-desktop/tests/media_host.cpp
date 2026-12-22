@@ -1,0 +1,90 @@
+// 模拟主机的媒体端：从标准输入读 offer，写出 answer，然后循环发送图案。
+// 用法：media_host <H264|H265> <Annex B 文件>。收到的数据通道消息以 “M 十六进制” 输出；标准输入收到 Q 或关闭时主动断开。
+extern "C" {
+#include "tailrtc.h"
+}
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <iterator>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
+
+static std::mutex outputMutex;
+static std::atomic<bool> connected{false}, restart{false}, quit{false};
+
+static void line(const std::string& s) {
+    std::lock_guard lock(outputMutex);
+    std::fwrite(s.data(), 1, s.size(), stdout);
+    std::fflush(stdout);
+}
+
+int main(int argc, char** argv) {
+    if (argc != 3) return 2;
+#ifdef _WIN32
+    _setmode(_fileno(stdin), _O_BINARY);
+    _setmode(_fileno(stdout), _O_BINARY);
+#endif
+    const bool h265 = std::string(argv[1]) == "H265";
+    std::ifstream file(argv[2], std::ios::binary);
+    const std::string stream((std::istreambuf_iterator<char>(file)), {});
+    // 每帧以 AUD 开头。
+    const std::string aud = h265 ? std::string("\0\0\0\1\x46", 5) : std::string("\0\0\0\1\x09", 5);
+    std::vector<std::string> frames;
+    for (size_t at = stream.find(aud); at != std::string::npos;) {
+        size_t next = stream.find(aud, at + 1);
+        frames.push_back(stream.substr(at, next == std::string::npos ? next : next - at));
+        at = next;
+    }
+    if (frames.size() != 30) return 3;
+
+    tailrtc_config_t config = {};
+    config.on_connected = [](void*) { connected = true; };
+    config.on_request_keyframe = [](void*) { restart = true; };
+    config.on_datachannel_message = [](void*, const uint8_t* data, size_t size) {
+        std::string s = "M ";
+        for (size_t i = 0; i < size; ++i) { s += "0123456789abcdef"[data[i] >> 4]; s += "0123456789abcdef"[data[i] & 15]; }
+        if (std::string((const char*)data, size) == "request-keyframe") restart = true;
+        line(s + "\n");
+    };
+    tailrtc_t* host = tailrtc_create(&config);
+    unsigned char n[2];
+    if (!host || std::fread(n, 1, 2, stdin) != 2) return 4;
+    std::string offer((size_t)n[0] * 256 + n[1], '\0'), answer(16384, '\0');
+    if (std::fread(offer.data(), 1, offer.size(), stdin) != offer.size()) return 4;
+    const char* ip = "127.0.0.1";
+    tailrtc_set_preferred_codec(host, argv[1]);
+    if (tailrtc_handle_offer(host, offer.c_str(), &ip, 1, answer.data(), answer.size()) != 0) return 5;
+    answer.resize(answer.find('\0'));
+    line(std::string{(char)(answer.size() >> 8), (char)answer.size()} + answer);
+
+    std::thread input([] { for (int c; (c = std::getchar()) != EOF && c != 'Q';) {} quit = true; });
+    uint32_t tick = 0;
+    size_t index = 0;
+    auto due = std::chrono::steady_clock::now();
+    while (!quit) {
+        due += std::chrono::microseconds(33333);
+        std::this_thread::sleep_until(due);
+        if (!connected) continue;
+        if (restart.exchange(false)) index = 0;
+        tailrtc_video_frame_t f = {};
+        f.codec = h265 ? TAILRTC_CODEC_H265 : TAILRTC_CODEC_H264;
+        f.data = (const uint8_t*)frames[index].data();
+        f.len = frames[index].size();
+        f.is_keyframe = index == 0;
+        f.rtp_timestamp_90khz = ++tick * 3000 + (uint32_t)index;  // 低位带帧号，供接收方核对
+        tailrtc_send_video_frame_ex(host, &f);
+        index = (index + 1) % frames.size();
+    }
+    tailrtc_destroy(host);
+    input.join();
+    return 0;
+}
