@@ -728,6 +728,42 @@ static void loss_controller_update(tailrtc_bwe_t *bwe, int64_t now_us, uint32_t 
     bwe->loss_win_start_us = now_us;
 }
 
+/* While a link pauses, almost nothing is delivered, and that rate says nothing
+ * about its capacity. The backlog does: it drains at link speed afterwards.
+ * Once the queue is empty, return to half the rate before the pause, if the
+ * drain showed the link can carry it. A link that really slowed down drains
+ * slowly too. Half, because a full-rate return makes the next pause visible;
+ * pauses in quick succession halve it again. */
+static void stall_recovery_update(tailrtc_bwe_t *bwe, int64_t now_us)
+{
+    if (bwe->collapse_us == 0) {
+        if (bwe->rate_state != 2 && bwe->qdelay_ms < 25.0) {
+            bwe->healthy_acked_bps = bwe->acked_bps;
+            return;
+        }
+        if ((double)bwe->delay_target_bps >= 0.5 * bwe->healthy_acked_bps) return;
+        bwe->collapse_us = now_us;
+        bwe->drain_peak_bps = 0.0;
+    }
+    if (bwe->fast_acked_bps > bwe->drain_peak_bps) bwe->drain_peak_bps = bwe->fast_acked_bps;
+    if (now_us - bwe->collapse_us > 3000000LL) {
+        bwe->collapse_us = 0;
+        return;
+    }
+    if (bwe->qdelay_ms >= 25.0 || bwe->last_loss_rate >= 0.08) return;
+
+    double bps = 0.85 * bwe->drain_peak_bps;
+    if (bps > 0.5 * bwe->healthy_acked_bps) bps = 0.5 * bwe->healthy_acked_bps;
+    uint32_t restored = clamp_u32(bps, bwe->min_bps, bwe->max_bps);
+    if (restored > bwe->delay_target_bps) {
+        bwe->delay_target_bps = restored;
+        bwe->last_rate_update_us = now_us;
+    }
+    if (restored > bwe->loss_target_bps) bwe->loss_target_bps = restored;
+    bwe->rate_state = 0; /* INCREASE */
+    bwe->collapse_us = 0;
+}
+
 int tailrtc_bwe_on_twcc_feedback(tailrtc_bwe_t *bwe,
                                  const uint8_t *pkt,
                                  size_t len,
@@ -932,6 +968,7 @@ int tailrtc_bwe_on_twcc_feedback(tailrtc_bwe_t *bwe,
     ack_estimator_update(bwe, now_us, acked_bytes);
     aimd_update(bwe, now_us, burst_spread);
     loss_controller_update(bwe, now_us, recv_cnt, lost_cnt);
+    stall_recovery_update(bwe, now_us);
 
     uint32_t combined = (bwe->delay_target_bps < bwe->loss_target_bps) ? bwe->delay_target_bps : bwe->loss_target_bps;
     int sustained_qdelay = (bwe->has_owd && (now_us - bwe->last_owd_change_us) < 500000LL &&

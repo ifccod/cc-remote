@@ -666,6 +666,53 @@ static int run_trajectory(uint64_t seed, double total_sec)
     return 0;
 }
 
+/* A 15 Mbps Wi-Fi link that stops for 400 ms every 2.5 s keeps its backlog and
+ * then drains it at full speed. The rate must not stay on the floor. */
+static double run_periodic_stall(int fps, double demand_bps, double loss_rate)
+{
+    sim_net_t net = {.cap_bps = 15e6, .prop_one_way_ms = 4.0, .queue_max_ms = 1500.0,
+                     .loss_rate = loss_rate, .demand_bps = demand_bps, .vbr_fill = 1.0};
+    sim_init(&g_sim, 7u, fps);
+    double sum = 0.0;
+    int n = 0;
+    int64_t next_stall_us = g_sim.now_us + 10000000LL;
+    for (int f = 0; f < 50 * fps; f++) {
+        if (g_sim.now_us >= next_stall_us) {
+            if (g_sim.queue_drain_us < g_sim.now_us) g_sim.queue_drain_us = g_sim.now_us;
+            g_sim.queue_drain_us += 400000LL;
+            next_stall_us += 2500000LL;
+        }
+        sim_sample_t smp;
+        sim_step_frame(&g_sim, &net, &smp);
+        if (f >= 10 * fps) {
+            sum += smp.target_bps;
+            n++;
+        }
+    }
+    return sum / n;
+}
+
+/* The same cut must still hold when the link really is slower afterwards. */
+static void run_real_drop(int fps, double *worst_queue_ms, double *late_target_bps)
+{
+    sim_net_t net = {.cap_bps = 15e6, .prop_one_way_ms = 4.0, .queue_max_ms = 1500.0,
+                     .demand_bps = 12e6, .vbr_fill = 1.0};
+    sim_init(&g_sim, 7u, fps);
+    *worst_queue_ms = *late_target_bps = 0.0;
+    int n = 0;
+    for (int f = 0; f < 30 * fps; f++) {
+        if (f == 10 * fps) net.cap_bps = 2e6;
+        sim_sample_t smp;
+        sim_step_frame(&g_sim, &net, &smp);
+        if (f >= 13 * fps) {
+            if (smp.queue_ms > *worst_queue_ms) *worst_queue_ms = smp.queue_ms;
+            *late_target_bps += smp.target_bps;
+            n++;
+        }
+    }
+    *late_target_bps /= n;
+}
+
 int main(int argc, char **argv)
 {
     int num_seeds = (argc > 1) ? atoi(argv[1]) : DEFAULT_NUM_SEEDS;
@@ -685,5 +732,20 @@ int main(int argc, char **argv)
     printf("test_bwe_chaos: %d/%d PASS (%.1f sim-min across 30/60/120 fps in %.1f ms)\n",
            num_seeds - failed, num_seeds, (num_seeds * traj_sec) / 60.0, wall_ms);
     CHECK(failed == 0);
+
+    static const int fps_choices[3] = { 30, 60, 120 };
+    static const double demands[3] = { 5e6, 10e6, 50e6 };
+    for (int i = 0; i < 3; i++) {
+        for (int d = 0; d < 3; d++) {
+            for (int loss = 0; loss < 2; loss++) {
+                double avg = run_periodic_stall(fps_choices[i], demands[d], loss ? 0.02 : 0.0);
+                /* without the recovery: about 1 Mbps, 1.6 at 30 fps */
+                CHECK(avg > (i == 0 ? 1.7e6 : 1.8e6));
+            }
+        }
+        double queue_ms, target;
+        run_real_drop(fps_choices[i], &queue_ms, &target);
+        CHECK(queue_ms < 300.0 && target < 3e6);
+    }
     return 0;
 }

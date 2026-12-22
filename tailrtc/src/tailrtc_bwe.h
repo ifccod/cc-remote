@@ -120,6 +120,11 @@ typedef struct tailrtc_bwe_s {
     int64_t sent_bucket_start_us;
     double sent_bps;
 
+    /* Recovery from a short stall: rates before it, and how fast its backlog drained */
+    double healthy_acked_bps;
+    double drain_peak_bps;
+    int64_t collapse_us;
+
     /* Loss-based controller */
     uint32_t loss_win_recv;
     uint32_t loss_win_lost;
