@@ -42,14 +42,13 @@ enum WindowFollow {
 
     /// 点中的是 Dock 里的应用图标时，返回该应用的路径。应用已在最前时系统不发激活通知，只能靠这里。
     static func dockApp(at point: CGPoint) -> URL? {
-        guard AXIsProcessTrusted() else { return nil }
-        let system = AXUIElementCreateSystemWide()
-        AXUIElementSetMessagingTimeout(system, 0.15)
+        guard AXIsProcessTrusted(),
+              let pid = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first?.processIdentifier else { return nil }
+        // 每次点击都会走到这里，只查询 Dock，不打扰被点的应用。
+        let dock = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(dock, 0.15)
         var hit: AXUIElement?
-        var pid: pid_t = 0
-        guard AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &hit) == .success, let hit,
-              AXUIElementGetPid(hit, &pid) == .success,
-              NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.apple.dock" else { return nil }
+        guard AXUIElementCopyElementAtPosition(dock, Float(point.x), Float(point.y), &hit) == .success, let hit else { return nil }
         AXUIElementSetMessagingTimeout(hit, 0.15)
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(hit, kAXURLAttribute as CFString, &value) == .success,

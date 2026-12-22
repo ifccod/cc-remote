@@ -1221,6 +1221,7 @@ import VideoToolbox
         }
     }
 
+    private var following = false
     private func automaticRate(_ target: Display) -> Int {
         let cap = min(Double(window.screen?.maximumFramesPerSecond ?? 60), (target.refreshRate ?? 60).rounded())
         return [120, 90, 60, 30].first { Double($0) <= cap } ?? 60
@@ -1228,12 +1229,15 @@ import VideoToolbox
 
     // 主机报告刚点开的应用只在另一块屏上。原地换画面，不重连；虚拟屏适配中不离开，以免主机回收临时屏。
     private func followWindow(to id: String) {
-        guard let peer = receiver, peer.ready, window.attachedSheet == nil, !smart, let api, let host, let sessionID,
+        // 上一次切换未完成时不叠加，否则菜单会与实际画面不一致。
+        guard !following, let peer = receiver, peer.ready, window.attachedSheet == nil, !smart, let api, let host, let sessionID,
               let index = host.displays.firstIndex(where: { $0.id == id }), index != display.indexOfSelectedItem else { return }
         let picked = display.indexOfSelectedItem
         let selectedRate = [0, 30, 60, 90, 120][fps.indexOfSelectedItem]
         let rate = selectedRate == 0 ? automaticRate(host.displays[index]) : selectedRate
+        following = true
         Task { [weak self] in
+            defer { self?.following = false }
             let switched = (try? await api.request("api/sessions/\(sessionID)/display", ["displayId": id, "fps": rate])) != nil
             // 等待期间用户自己换了屏或重连，以用户的选择为准。
             guard let self, self.receiver === peer, peer.ready, self.display.indexOfSelectedItem == picked else { return }
