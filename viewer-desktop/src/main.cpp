@@ -289,6 +289,7 @@ public:
             SDL_Event e;
             // 有输入框时按 500 ms 刷新光标；看画面时只在有事件时醒来。
             bool woke = SDL_WaitEventTimeout(&e, redraw > 0 ? 0 : streaming() ? 1000 : 500);
+            checkClipboard();
             if (woke) do handle(e); while (SDL_PollEvent(&e));
             if (update() || !streaming()) redraw = std::max(redraw, 1);
             if (interface_) redraw = 3;
@@ -339,8 +340,27 @@ private:
         if (streaming() && connection_->clipboard && (SDL_GetWindowFlags(window_) & SDL_WINDOW_INPUT_FOCUS)) connection_->clipboard->push(clipChange_, shareableText);
     }
 
+    // SDL 在 Windows 上只在窗口得失焦点时检查剪贴板，所以每次醒来自己比对序号。别的程序还占着剪贴板时下次再看。
+    void checkClipboard() {
+#ifdef _WIN32
+        const DWORD now = GetClipboardSequenceNumber();
+        if (now == clipSeq_ || !OpenClipboard(nullptr)) return;
+        CloseClipboard();
+        clipSeq_ = now;
+        ++clipChange_;
+        pushClipboard();
+#endif
+    }
+
     void pullClipboard() {
         if (connection_->clipboard) connection_->clipboard->pull(clipChange_);
+    }
+
+    void writeClipboard(const std::string& text) {
+        SDL_SetClipboardText(text.c_str());
+#ifdef _WIN32
+        clipSeq_ = GetClipboardSequenceNumber();  // 自己写入的不算本机新复制
+#endif
     }
 
     // 画面上用本机的硬件光标显示远端形状；工具条和黑边上用普通箭头。
@@ -466,7 +486,7 @@ private:
             }
             if (!live_ && SDL_GetTicks() - started_ > 25000) throw RetryableError("未收到画面或输入通道未就绪，请检查 UDP 网络后重试。");
             if (connection_->clipboard)
-                if (std::optional<std::string> text = connection_->clipboard->take(clipChange_)) SDL_SetClipboardText(text->c_str());
+                if (std::optional<std::string> text = connection_->clipboard->take(clipChange_)) writeClipboard(*text);
             if (connection_->pairChanged.exchange(false)) {
                 interface_ = bar_ = true;
                 barUntil_ = SDL_GetTicks() + 8000;
@@ -528,7 +548,9 @@ private:
         if (e.type == wakeEvent) return;
         if (e.type == SDL_EVENT_QUIT) { quit_ = true; return; }
         if (e.type == SDL_EVENT_CLIPBOARD_UPDATE) {
+#ifndef _WIN32  // Windows 由 checkClipboard() 负责
             if (!e.clipboard.owner) { ++clipChange_; pushClipboard(); }  // 自己写入的不算
+#endif
             return;
         }
         if (!streaming()) {
@@ -770,6 +792,9 @@ private:
     Uint64 lostAt_ = 0, reconnectAt_ = 0;
     char address_[512] = "", code_[512] = "";
     int64_t clipChange_ = 0;  // 本机剪贴板的变化次数
+#ifdef _WIN32
+    DWORD clipSeq_ = 0;  // 上次看到的系统剪贴板序号
+#endif
     Uint64 started_ = 0, barUntil_ = 0;
     SDL_FRect barRect_ = {};
     std::map<SDL_SystemCursor, SDL_Cursor*> cursors_;
