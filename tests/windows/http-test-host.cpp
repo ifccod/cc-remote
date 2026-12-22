@@ -21,4 +21,5 @@ int wmain(int argc, wchar_t** argv) {
     }
     input.join();
     RoUninitialize();
+    return 0;
 }

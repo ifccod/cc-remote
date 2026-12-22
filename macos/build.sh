@@ -2,6 +2,13 @@
 set -eu
 cd "$(dirname "$0")"
 
+# Keep the experimental native viewer out of the production signing and packaging path.
+native=0
+if [[ -n "${CC_VIEWER_DIR:-}" && "${CC_TAILRTC_VIEWER:-0}" == 1 ]]; then
+    native=1
+    SIGN_IDENTITY=-
+    HARDENED_RUNTIME=0
+fi
 source ./signing.sh
 configuration=${CONFIGURATION:-release}
 ui_test=${TAILREMOTE_UI_TEST:-0}
@@ -22,7 +29,7 @@ build_flags=(
   -Xlinker -platform_version -Xlinker macos -Xlinker 13.0 -Xlinker "$sdk_version"
 )
 if [[ "$configuration" == "release" ]]; then
-    export TAILRTC_DTLS_SERVER_ONLY=1
+    export TAILRTC_DTLS_SERVER_ONLY=$((1 - native))
     build_flags+=(-Xswiftc -DTAILREMOTE_RELEASE_APP -Xswiftc -Osize -Xswiftc -whole-module-optimization -Xswiftc -Xfrontend -Xswiftc -enable-single-module-llvm-emission -Xswiftc -Xfrontend -Xswiftc -disable-reflection-metadata -Xswiftc -enforce-exclusivity=unchecked -Xcc -Oz -Xcc -flto=thin -Xcc -ffunction-sections -Xcc -fdata-sections -Xcc -fno-unwind-tables -Xcc -fno-asynchronous-unwind-tables -Xlinker -dead_strip -Xlinker -dead_strip_dylibs -Xlinker -no_exported_symbols -Xlinker -no_function_starts -Xlinker -no_compact_unwind -Xlinker -merge_zero_fill_sections)
     if [[ "$ui_test" == "1" ]]; then
         build_flags+=(-Xswiftc -DTAILREMOTE_UI_TEST)
@@ -70,9 +77,15 @@ if [[ "$configuration" == "release" ]]; then
     rm -rf "$ld_probe_dir"
 fi
 if [[ -n "${CC_VIEWER_DIR:-}" ]]; then
-    build_flags+=(-Xswiftc -DCC_UNIFIED -Xswiftc -I -Xswiftc "$CC_VIEWER_DIR" -Xswiftc -F -Xswiftc "$CC_WEBRTC_SDK"
-        -Xlinker "$CC_VIEWER_DIR/CCViewer.o" -Xlinker -F -Xlinker "$CC_WEBRTC_SDK" -Xlinker -framework -Xlinker WebRTC
-        -Xlinker -rpath -Xlinker '@executable_path/../Frameworks')
+    build_flags+=(-Xswiftc -DCC_UNIFIED -Xswiftc -I -Xswiftc "$CC_VIEWER_DIR" -Xlinker "$CC_VIEWER_DIR/CCViewer.o")
+    if [[ $native == 1 ]]; then
+        build_flags+=(-Xswiftc -DCC_TAILRTC_VIEWER -Xswiftc -I -Xswiftc "$PWD/../viewer-macos/TailRTC"
+            -Xlinker "$CC_VIEWER_DIR/tailrtc_client.o" -Xlinker "$CC_VIEWER_DIR/tailrtc_client_os.o"
+            -Xlinker "$CC_VIEWER_DIR/video_depacketizer.o")
+    else
+        build_flags+=(-Xswiftc -F -Xswiftc "$CC_WEBRTC_SDK" -Xlinker -F -Xlinker "$CC_WEBRTC_SDK"
+            -Xlinker -framework -Xlinker WebRTC -Xlinker -rpath -Xlinker '@executable_path/../Frameworks')
+    fi
 fi
 # SwiftPM 跳过可选依赖时会删除跟踪的锁文件，构建结束后恢复。
 if [[ -f Package.resolved ]]; then
@@ -84,6 +97,7 @@ export TAILREMOTE_SKIP_WEBRTC=1
 swift build -c "$configuration" --arch "$arch" --product TailRemote "${build_flags[@]}"
 products=$(swift build -c "$configuration" --arch "$arch" --show-bin-path)
 app="$PWD/.build/LanRemote.app"
+if [[ $native == 1 ]]; then app="$PWD/.build/NativePreview/LanRemote.app"; fi
 
 rm -rf "$app/Contents/Frameworks"
 mkdir -p "$app/Contents/"{MacOS,Resources,Library/LaunchDaemons}
@@ -133,6 +147,10 @@ else
     sign_flags+=(--timestamp=none)
 fi
 if [[ -n "${CC_VIEWER_DIR:-}" ]]; then
+    cp ../LICENSE "$app/Contents/Resources/AGPL-3.0.txt"
+    cp ../THIRD_PARTY_LICENSES.md "$app/Contents/Resources/"
+fi
+if [[ -n "${CC_VIEWER_DIR:-}" && $native == 0 ]]; then
     mkdir -p "$app/Contents/Frameworks"
     framework="$app/Contents/Frameworks/WebRTC.framework"
     ditto "$CC_WEBRTC_SDK/WebRTC.framework" "$framework"
@@ -142,8 +160,6 @@ if [[ -n "${CC_VIEWER_DIR:-}" ]]; then
     rm -rf "$framework/Versions/A/Headers" "$framework/Versions/A/Modules"
     rm -f "$framework/Headers" "$framework/Modules"
     strip -x "$framework/Versions/A/WebRTC"
-    cp ../LICENSE "$app/Contents/Resources/AGPL-3.0.txt"
-    cp ../THIRD_PARTY_LICENSES.md "$app/Contents/Resources/"
     cp "$CC_WEBRTC_SDK/../LICENSE" "$app/Contents/Resources/WebRTC-LICENSE.txt"
     codesign "${sign_flags[@]}" "$framework"
 fi

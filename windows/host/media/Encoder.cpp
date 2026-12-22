@@ -11,6 +11,14 @@
 #include <algorithm>
 #include <cstdio>
 
+#if defined(TV_MINGW_ENUM2_DECL)
+// Windows SDK mfapi.h, Win10 RS1. Use the normal MFPlat entry point.
+extern "C" HRESULT WINAPI MFTEnum2(GUID, UINT32, const MFT_REGISTER_TYPE_INFO*,
+                                   const MFT_REGISTER_TYPE_INFO*, IMFAttributes*, IMFActivate***, UINT32*);
+static constexpr GUID MFT_ENUM_ADAPTER_LUID =
+    {0x1d39518c, 0xe220, 0x4da8, {0xa0, 0x7f, 0xba, 0x17, 0x25, 0x52, 0xd6, 0xb1}};
+#endif
+
 namespace tv {
 namespace {
 
@@ -345,7 +353,12 @@ bool Encoder::open(ID3D11Device* device, const std::string& backend, int w, int 
         }
     }
 
+#if defined(__MINGW32__)
+    // MinGW provides IID_ICodecAPI in strmiids without __uuidof metadata.
+    st_->mft->QueryInterface(IID_ICodecAPI, reinterpret_cast<void**>(codecApi_.ReleaseAndGetAddressOf()));
+#else
     st_->mft.As(&codecApi_);
+#endif
     const UINT32 rcMode = (vbrRateControl_ || nvencVbr_)
         ? eAVEncCommonRateControlMode_PeakConstrainedVBR
         : eAVEncCommonRateControlMode_CBR;

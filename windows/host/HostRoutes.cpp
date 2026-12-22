@@ -6,7 +6,7 @@
 #include "WakeOnLAN.h"
 #include "WinFs.h"
 #include <objbase.h>
-#include <wincodec.h>
+#include "WicScaling.h"
 #include <wrl/client.h>
 #include <algorithm>
 
@@ -60,7 +60,7 @@ std::string renderAppleTouchIconPng() {
 
     ComPtr<IWICBitmapScaler> scaler;
     if (FAILED(factory->CreateBitmapScaler(&scaler)) ||
-        FAILED(scaler->Initialize(converter.Get(), 180, 180, WICBitmapInterpolationModeHighQualityCubic))) return {};
+        FAILED(scaler->Initialize(converter.Get(), 180, 180, kIconScaling))) return {};
 
     ComPtr<IStream> outStream;
     if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &outStream))) return {};

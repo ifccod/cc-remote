@@ -108,6 +108,16 @@ int tailrtc_vdep_push_rtp(tailrtc_vdep_t *vdep, const uint8_t *pkt, size_t len);
 int tailrtc_vdep_pop_frame(tailrtc_vdep_t *vdep, tailrtc_vdep_frame_t *out_frame);
 
 /*
+ * As above, but before dropping an incomplete access unit to reach a later
+ * inter frame, return TAILRTC_VDEP_GAP and its first missing sequence number.
+ * The caller can wait for a pending retransmission, or call the normal pop
+ * immediately. Self-contained keyframes and a 75% full ring bypass this wait.
+ */
+#define TAILRTC_VDEP_GAP 5
+int tailrtc_vdep_pop_frame_guarded(tailrtc_vdep_t *vdep, tailrtc_vdep_frame_t *out_frame,
+                                   uint16_t *missing_seq);
+
+/*
  * Copies current counters and memory bounds into *out_stats.
  */
 void tailrtc_vdep_get_stats(const tailrtc_vdep_t *vdep, tailrtc_vdep_stats_t *out_stats);

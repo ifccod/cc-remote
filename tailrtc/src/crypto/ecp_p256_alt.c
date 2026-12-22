@@ -124,13 +124,11 @@ int mbedtls_ecp_group_copy(mbedtls_ecp_group *dst, const mbedtls_ecp_group *src)
     }
     int ret = mbedtls_ecp_group_load(dst, src->id);
     if (ret != 0) return ret;
-#if defined(__APPLE__)
     if (src->has_cached_key) {
         memcpy(dst->cached_d, src->cached_d, sizeof(dst->cached_d));
         memcpy(dst->cached_pub, src->cached_pub, sizeof(dst->cached_pub));
         dst->has_cached_key = 1u;
     }
-#endif
     return 0;
 }
 

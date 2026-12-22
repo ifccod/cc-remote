@@ -1,5 +1,5 @@
 #include "PanelState.h"
-#include <UIAutomation.h>
+#include <uiautomation.h>
 #include <atomic>
 
 namespace panel_ui {

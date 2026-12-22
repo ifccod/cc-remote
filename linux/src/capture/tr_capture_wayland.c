@@ -332,47 +332,6 @@ void tr_capture_release_dmabufs(tr_capture_t *cap) {
     }
 }
 
-/* wl_output listener (v4 provides output name directly) */
-static void output_handle_geometry(void *data, struct wl_output *o, int32_t x, int32_t y,
-                                   int32_t pw, int32_t ph, int32_t subpixel,
-                                   const char *make, const char *model, int32_t transform) {
-    (void)data; (void)o; (void)x; (void)y; (void)pw; (void)ph;
-    (void)subpixel; (void)make; (void)model; (void)transform;
-}
-static void output_handle_mode(void *data, struct wl_output *o, uint32_t flags,
-                               int32_t w, int32_t h, int32_t refresh) {
-    (void)o; (void)w; (void)h;
-    wl_output_entry_t *entry = (wl_output_entry_t *)data;
-    if ((flags & WL_OUTPUT_MODE_CURRENT) && refresh > 0) {
-        entry->refresh_hz = (refresh + 500) / 1000;
-    }
-}
-static void output_handle_done(void *data, struct wl_output *o) {
-    (void)data; (void)o;
-}
-static void output_handle_scale(void *data, struct wl_output *o, int32_t factor) {
-    (void)data; (void)o; (void)factor;
-}
-static void output_handle_name(void *data, struct wl_output *o, const char *name) {
-    (void)o;
-    wl_output_entry_t *entry = (wl_output_entry_t *)data;
-    if (name) {
-        snprintf(entry->name, sizeof(entry->name), "%s", name);
-    }
-}
-static void output_handle_description(void *data, struct wl_output *o, const char *desc) {
-    (void)data; (void)o; (void)desc;
-}
-
-static const struct wl_output_listener k_output_listener = {
-    .geometry    = output_handle_geometry,
-    .mode        = output_handle_mode,
-    .done        = output_handle_done,
-    .scale       = output_handle_scale,
-    .name        = output_handle_name,
-    .description = output_handle_description,
-};
-
 /* wl_registry listener */
 static void registry_handle_global(void *data, struct wl_registry *reg,
                                    uint32_t name, const char *iface, uint32_t version) {
@@ -397,20 +356,25 @@ static void registry_handle_global(void *data, struct wl_registry *reg,
             wl_registry_bind(reg, name, &zwlr_screencopy_manager_v1_interface, bind_ver);
         cap->screencopy_ver = bind_ver;
     } else if (strcmp(iface, wl_output_interface.name) == 0) {
-        if (cap->output_count < TR_MAX_OUTPUTS) {
-            uint32_t bind_ver = version < 4 ? version : 4;
-            wl_output_entry_t *e = &cap->outputs[cap->output_count++];
-            memset(e, 0, sizeof(*e));
-            e->global_name = name;
-            e->output = (struct wl_output *)
-                wl_registry_bind(reg, name, &wl_output_interface, bind_ver);
-            wl_output_add_listener(e->output, &k_output_listener, e);
+        if (cap->output_count < TR_MAX_OUTPUTS &&
+            tr_capture_bind_output(&cap->outputs[cap->output_count], reg, name, version)) {
+            cap->output_count++;
         }
     }
 }
 
 static void registry_handle_global_remove(void *data, struct wl_registry *reg, uint32_t name) {
-    (void)data; (void)reg; (void)name;
+    (void)reg;
+    tr_capture_t *cap = data;
+    for (int i = 0; i < cap->output_count; ++i) {
+        wl_output_entry_t *entry = &cap->outputs[i];
+        if (entry->global_name != name) continue;
+        entry->removed = true;
+        if (entry->output == cap->target_output) {
+            cap->target_output = NULL;
+            atomic_store(&cap->stop_req, true);
+        }
+    }
 }
 
 static const struct wl_registry_listener k_registry_listener = {
@@ -576,16 +540,22 @@ static struct wl_output *select_target_output(tr_capture_t *cap) {
 
     if (want[0] != '\0') {
         for (int i = 0; i < cap->output_count; i++) {
-            if (strcmp(cap->outputs[i].name, want) == 0) {
+            if (!cap->outputs[i].removed && strcmp(cap->outputs[i].name, want) == 0) {
                 cap->monitor_hz = cap->outputs[i].refresh_hz;
                 atomic_store(&cap->is_headless, is_headless_display_id(cap->outputs[i].name));
                 return cap->outputs[i].output;
             }
         }
     }
-    cap->monitor_hz = cap->outputs[0].refresh_hz;
-    atomic_store(&cap->is_headless, is_headless_display_id(cap->outputs[0].name));
-    return cap->outputs[0].output;
+    /* Never silently capture a different display after hot-unplug. */
+    if (cap->display_id[0]) return NULL;
+    for (int i = 0; i < cap->output_count; ++i) {
+        if (cap->outputs[i].removed) continue;
+        cap->monitor_hz = cap->outputs[i].refresh_hz;
+        atomic_store(&cap->is_headless, is_headless_display_id(cap->outputs[i].name));
+        return cap->outputs[i].output;
+    }
+    return NULL;
 }
 
 void tr_capture_close_wayland(tr_capture_t *cap) {
@@ -670,9 +640,11 @@ bool tr_capture_open_wayland(tr_capture_t *cap) {
     }
 
     cap->registry = wl_display_get_registry(cap->dpy);
-    wl_registry_add_listener(cap->registry, &k_registry_listener, cap);
-    wl_display_roundtrip(cap->dpy); /* globals */
-    wl_display_roundtrip(cap->dpy); /* wl_output.name and mode events */
+    if (!cap->registry || wl_registry_add_listener(cap->registry, &k_registry_listener, cap) < 0 ||
+        !tr_capture_sync_outputs(cap->dpy)) {
+        tr_capture_close_wayland(cap);
+        return false;
+    }
 
     if (!cap->shm || !cap->screencopy_mgr) {
         fprintf(stderr, "[capture] compositor missing wl_shm or zwlr_screencopy_manager_v1\n");
@@ -682,7 +654,7 @@ bool tr_capture_open_wayland(tr_capture_t *cap) {
 
     cap->target_output = select_target_output(cap);
     if (!cap->target_output) {
-        fprintf(stderr, "[capture] no Wayland outputs available\n");
+        fprintf(stderr, "[capture] requested Wayland output unavailable\n");
         tr_capture_close_wayland(cap);
         return false;
     }

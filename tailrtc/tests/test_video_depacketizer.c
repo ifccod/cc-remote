@@ -490,6 +490,11 @@ static void test_packet_loss_and_recovery(void)
 
     /* Frame 2 (seq 4) arrives; predecessor seq 3 has ts=1000 != 4000 -> immediately drops Frame 1 & emits Frame 2 */
     CHECK(tailrtc_vdep_push_rtp(vdep, cap->pkts[3], cap->lens[3]) == TAILRTC_VDEP_FRAME_READY);
+    uint16_t missing = 0;
+    CHECK(tailrtc_vdep_pop_frame_guarded(vdep, &frame, &missing) == TAILRTC_VDEP_GAP);
+    CHECK(missing == (uint16_t)((cap->pkts[1][2] << 8) | cap->pkts[1][3]));
+    CHECK(tailrtc_vdep_pop_frame_guarded(vdep, &frame, &missing) == TAILRTC_VDEP_GAP);
+    /* Expiring the wait preserves the original immediate-drop contract. */
     CHECK(tailrtc_vdep_pop_frame(vdep, &frame) == 1);
     CHECK(frame.rtp_timestamp == 4000u && frame.discontinuous == 1);
     CHECK(frame.len == 36u && memcmp(frame.data + 4u, small_p + 4u, 32u) == 0);
@@ -518,7 +523,7 @@ static void test_packet_loss_and_recovery(void)
     CHECK(tailrtc_vdep_push_rtp(vdep, cap->pkts[5], cap->lens[5]) == TAILRTC_VDEP_OK); /* seq 10 FU */
     CHECK(tailrtc_vdep_push_rtp(vdep, cap->pkts[6], cap->lens[6]) == TAILRTC_VDEP_FRAME_READY); /* seq 11 FU E=1 M=1 */
 
-    CHECK(tailrtc_vdep_pop_frame(vdep, &frame) == 1);
+    CHECK(tailrtc_vdep_pop_frame_guarded(vdep, &frame, &missing) == 1); /* standalone IDR bypasses wait */
     CHECK(frame.rtp_timestamp == 10000u && frame.is_keyframe == 1 && frame.has_param_sets == 1);
     CHECK(frame.discontinuous == 1 && frame.first_seq == 8u && frame.last_seq == 11u);
 
@@ -539,6 +544,24 @@ static void test_packet_loss_and_recovery(void)
     CHECK(tailrtc_vdep_push_rtp(vdep, raw, rlen) == TAILRTC_VDEP_FRAME_READY);
     CHECK(tailrtc_vdep_pop_frame(vdep, &frame) == 1);
     CHECK(frame.rtp_timestamp == 25000u && frame.first_seq == 20013u && frame.discontinuous == 1);
+
+    /* 4e. While waiting for the missing FU, an inter frame is buffered and
+     * then a complete IDR arrives. Don't let the inter frame hide the IDR. */
+    tailrtc_vdep_reset(vdep);
+    CHECK(tailrtc_vdep_push_rtp(vdep, cap->pkts[0], cap->lens[0]) == TAILRTC_VDEP_OK);
+    CHECK(tailrtc_vdep_push_rtp(vdep, cap->pkts[2], cap->lens[2]) == TAILRTC_VDEP_OK);
+    rlen = build_raw_rtp(raw, sizeof(raw), 0x80u, 1, 104u, 8u, 8500u, 0x33445566u, p_nal, sizeof(p_nal));
+    CHECK(tailrtc_vdep_push_rtp(vdep, raw, rlen) == TAILRTC_VDEP_FRAME_READY);
+    CHECK(tailrtc_vdep_pop_frame_guarded(vdep, &frame, &missing) == TAILRTC_VDEP_GAP && missing == 6u);
+    for (size_t i = 3; i <= 6; i++) {
+        wr_be16(cap->pkts[i] + 2, (uint16_t)(i + 6u));
+        CHECK(tailrtc_vdep_push_rtp(vdep, cap->pkts[i], cap->lens[i]) == TAILRTC_VDEP_FRAME_READY);
+        if (i < 6) CHECK(tailrtc_vdep_pop_frame_guarded(vdep, &frame, &missing) == TAILRTC_VDEP_GAP);
+    }
+    CHECK(tailrtc_vdep_pop_frame_guarded(vdep, &frame, &missing) == 1);
+    CHECK(frame.is_keyframe && frame.has_param_sets && frame.discontinuous);
+    CHECK(frame.rtp_timestamp == 10000u && frame.first_seq == 9u && frame.last_seq == 12u);
+    CHECK(tailrtc_vdep_pop_frame(vdep, &frame) == 0);
 
     free(cap);
     tailrtc_vdep_destroy(vdep);

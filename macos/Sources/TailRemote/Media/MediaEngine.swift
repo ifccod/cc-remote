@@ -565,7 +565,7 @@ private final class ActiveSession {
                 }
                 self.captureStarted = true
                 if self.connected {
-                    self.capture.requestKeyframe()
+                    self.capture.requestStartupKeyframe()
                     self.didStart?()
                 }
             } catch {
@@ -678,7 +678,7 @@ private final class ActiveSession {
             self.connected = true
             self.startCursorPolling()
             if self.captureStarted {
-                self.capture.requestKeyframe()
+                self.capture.requestStartupKeyframe()
                 self.didStart?()
             }
         }

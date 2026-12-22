@@ -418,12 +418,12 @@ std::wstring pressAndTranslate(Input& input, RecordedSink& sink, HKL hkl, std::s
     return translateEmittedKey(hkl, sink.events[0], shift, altGr);
 }
 
-void testLayoutTranslationMatrix() {
+void testLayoutTranslationMatrix(bool spanish, bool english) {
     RecordedSink sink;
     Input input(RECT{0, 0, 1920, 1080}, &RecordedSink::callback, &sink);
 
     // Spanish (Spain) 0000040A
-    {
+    if (spanish) {
         ScopedKeyboardLayout es(L"0000040A");
         CHECK(es.hkl != nullptr);
         CHECK(pressAndTranslate(input, sink, es.hkl, "Semicolon", false) == L"\u00F1"); // ñ
@@ -457,7 +457,7 @@ void testLayoutTranslationMatrix() {
     }
 
     // US English 00000409
-    {
+    if (english) {
         ScopedKeyboardLayout us(L"00000409");
         CHECK(us.hkl != nullptr);
         CHECK(pressAndTranslate(input, sink, us.hkl, "Semicolon", false) == L";");
@@ -781,15 +781,27 @@ void testMagnify() {
 } // namespace
 
 int main(int argc, char** argv) {
-    testScanCodeMapping();
-    testHeldKeysRepeatReleaseAndMalformed();
-    testMouseButtonsAndXButtons();
-    testLayoutTranslationMatrix();
-    testFractionalWheelAndClose();
-    testMagnify();
-    if (argc > 1 && std::strcmp(argv[1], "--live") == 0) {
+    // Keep the default suite strict. Run isolated groups when diagnosing a
+    // desktop that can't load multiple layouts in the same process.
+    const std::string_view mode = argc == 2 ? argv[1] : "";
+    const bool all = argc == 1 || mode == "--live";
+    if (!all && mode != "--events" && mode != "--layout-es" && mode != "--layout-us") {
+        std::fprintf(stderr, "usage: test_input [--events|--layout-es|--layout-us|--live]\n");
+        return 2;
+    }
+    if (all || mode == "--events") {
+        testScanCodeMapping();
+        testHeldKeysRepeatReleaseAndMalformed();
+        testMouseButtonsAndXButtons();
+        testFractionalWheelAndClose();
+        testMagnify();
+    }
+    if (mode != "--events") testLayoutTranslationMatrix(all || mode == "--layout-es", all || mode == "--layout-us");
+    if (mode == "--live") {
         testLiveSendInput();
         std::printf("PASS test_input + --live (%d checks)\n", g_checks);
+    } else if (!all) {
+        std::printf("PASS test_input %s (%d checks)\n", argv[1], g_checks);
     } else {
         std::printf("PASS test_input (%d checks)\n", g_checks);
     }

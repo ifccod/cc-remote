@@ -37,7 +37,7 @@ typedef void (*tr_packet_cb)(const tr_encoded_pkt_t *pkt, void *userdata);
 
 typedef struct tr_encoder tr_encoder_t;
 
-/* Create hardware encoder (auto-selects NVENC on NVIDIA, VA-API on Intel/AMD). */
+/* Prefer NVENC and VA-API. Optional x264 is a last resort for H.264 SHM. */
 tr_encoder_t *tr_encoder_create(const tr_encoder_cfg_t *cfg,
                                 tr_packet_cb on_pkt, void *userdata);
 
@@ -47,20 +47,20 @@ int tr_encoder_encode(tr_encoder_t *enc, const tr_frame_t *frame, bool force_idr
 /* Update target bitrate dynamically (called from TailRTC BWE callback). Returns 0 on success. */
 int tr_encoder_set_bitrate(tr_encoder_t *enc, uint32_t bitrate_bps);
 
-/* Human-readable backend tag for diagnostics ("nvenc_h264", "nvenc_hevc", "vaapi_h264", "vaapi_hevc"). */
+/* Human-readable backend tag for diagnostics, e.g. "vaapi_h264" or "x264". */
 const char *tr_encoder_backend_name(const tr_encoder_t *enc);
 
 /* Probe whether a hardware HEVC encoder is available on this machine. */
 bool tr_encoder_supports_hevc(void);
 
 typedef struct {
-    const char *backend; /* "nvenc", "vaapi", or "none" */
+    const char *backend; /* "nvenc", "vaapi", "x264", or "none" */
     bool h264;
     bool hevc;
     char vendor[64];
 } tr_encoder_probe_t;
 
-/* Probe available hardware encoder backend, codecs, and driver vendor. */
+/* Probe available encoder backend, codecs, and driver vendor. */
 void tr_encoder_probe(tr_encoder_probe_t *out);
 
 void tr_encoder_destroy(tr_encoder_t *enc);

@@ -17,6 +17,13 @@ private func tailrtcVTOutputCallback(
     let refconBits = UInt64(UInt(bitPattern: sourceFrameRefCon))
     let wasForcedKeyFrame = (refconBits & 1) != 0
     let encodeStartUs = refconBits >> 1
+    #if CC_TAILRTC_VIEWER
+    defer {
+        if wasForcedKeyFrame {
+            session.stateLock.withLock { $0.completeRefresh(startUs: encodeStartUs) }
+        }
+    }
+    #endif
     if status == noErr, infoFlags.contains(.frameDropped) {
         if wasForcedKeyFrame {
             session.armKeyFrameAfterDrop()
@@ -195,6 +202,43 @@ extension TailRTCSession {
         vtHeight = 0
         vtWideGamut = false
 
+        let plan = EncoderPlan(width: width, height: height, wideGamut: wideGamut,
+                               hevc: isHEVC, fps: targetFps, profile: profileLevel)
+        guard let encoder = createEncoder(plan) else { return (nil, oldEncoder, false) }
+        installEncoderLocked(encoder, plan)
+        return (encoder.session, oldEncoder, encoder.isLowLatencyRateControl)
+    }
+
+    private struct EncoderPlan {
+        let width, height: Int32
+        let wideGamut, hevc: Bool
+        let fps: Int
+        let profile: CFString
+    }
+
+    #if CC_TAILRTC_VIEWER
+    // VideoToolbox may spend hundreds of milliseconds creating a first
+    // encoder. Do not hold the session lock across this speculative work.
+    func prepareInitialEncoder(width: Int32, height: Int32, wideGamut: Bool) {
+        let plan = encodeLock.withLock { () -> EncoderPlan? in
+            guard !isClosed, vtEncoder == nil else { return nil }
+            return EncoderPlan(width: width, height: height, wideGamut: wideGamut,
+                               hevc: isHEVC, fps: targetFps, profile: profileLevel)
+        }
+        guard let plan, let encoder = createEncoder(plan) else { return }
+        let installed = encodeLock.withLock {
+            guard !isClosed, vtEncoder == nil, plan.hevc == isHEVC,
+                  plan.fps == targetFps, CFEqual(plan.profile, profileLevel) else { return false }
+            installEncoderLocked(encoder, plan)
+            return true
+        }
+        if !installed { encoder.invalidateAndRelease() }
+    }
+    #endif
+
+    private func createEncoder(_ plan: EncoderPlan) -> OwnedVTEncoder? {
+        let width = plan.width, height = plan.height, wideGamut = plan.wideGamut
+        let isHEVC = plan.hevc, targetFps = plan.fps, profileLevel = plan.profile
         let codecType: CMVideoCodecType = isHEVC ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264
         let is4K = Int(width) * Int(height) > 2560 * 1440
         let useLowLatencyRateControl = !isHEVC
@@ -265,7 +309,7 @@ extension TailRTCSession {
         guard status == noErr, let created = newSession else {
             encBox.detach()
             encBoxRef.release()
-            return (nil, oldEncoder, false)
+            return nil
         }
 
         let initExpectedFps = max(1, targetFps)
@@ -307,23 +351,35 @@ extension TailRTCSession {
 
         VTCompressionSessionPrepareToEncodeFrames(created)
 
-        vtEncoder = OwnedVTEncoder(
+        return OwnedVTEncoder(
             session: created,
             callbackBox: encBox,
             callbackBoxRef: encBoxRef,
             isLowLatencyRateControl: lowLatencyRateControl
         )
+    }
+
+    private func installEncoderLocked(_ encoder: OwnedVTEncoder, _ plan: EncoderPlan) {
+        let width = plan.width, height = plan.height
+        vtEncoder = encoder
         vtWidth = width
         vtHeight = height
-        vtWideGamut = wideGamut
+        vtWideGamut = plan.wideGamut
         lastEncodeTimestampNs = 0
-        appliedExpectedFps = initExpectedFps
+        #if CC_TAILRTC_VIEWER
+        stateLock.withLock {
+            $0.refreshStartUs = 0
+            $0.largeKeyframe = nil
+            $0.retriedRefresh = false
+            $0.waitingForVideoQueue = false
+        }
+        #endif
+        appliedExpectedFps = max(1, plan.fps)
         appliedSettleActive = false
         statsLock.withLock { stats in
             stats.width = Int(width)
             stats.height = Int(height)
         }
-        return (created, oldEncoder, lowLatencyRateControl)
     }
 
     func setPostStopSettle(_ active: Bool) {
@@ -339,19 +395,157 @@ extension TailRTCSession {
         return CFEqual(raw, kCVImageBufferColorPrimaries_P3_D65)
     }
 
-    func pushVideoFrame(_ pixelBuffer: CVPixelBuffer, timestampNs: Int64, forceKeyFrame: Bool) {
+    #if CC_TAILRTC_VIEWER
+    // Detailed text can queue multiple frames in VideoToolbox even when
+    // the network queue is empty. Drop only unencoded motion samples.
+    private static func checkPendingVideo(pixels: Int, largeAVC: Bool) -> Bool {
+        pixels > 3840 * 2160 || (largeAVC && pixels > 2560 * 1440)
+    }
+
+    static func limitPendingVideo(pixels: Int, hevc: Bool, key: Bool, settling: Bool,
+                                  lastNs: Int64, currentNs: Int64, largeAVC: Bool = false,
+                                  pending: @autoclosure () -> Int) -> Bool {
+        checkPendingVideo(pixels: pixels, largeAVC: largeAVC) && !hevc && !key && !settling &&
+            lastNs > 0 && currentNs > lastNs && currentNs - lastNs < 100_000_000 && pending() >= 2
+    }
+
+    func coalesceHighRateCapture(pixels: Int, capturedNs: Int64, nowNs: Int64,
+                                 viewerHasPicture: Bool) -> Bool {
+        guard pixels > 2560 * 1440 else { return false }
+        let merge = stateLock.withLock {
+            $0.shouldMergeMotion(pixels: pixels, capturedNs: capturedNs, nowNs: nowNs,
+                                 viewerHasPicture: viewerHasPicture)
+        }
+        return merge && encodeLock.withLock {
+            !isClosed && !isHEVC && targetFps >= 30 && vtEncoder?.isLowLatencyRateControl == true
+        }
+    }
+
+    private static func pendingFrames(in session: VTCompressionSession) -> Int {
+        // The VT call may block. Keep it outside both the encoder and state locks.
+        var value: Unmanaged<CFTypeRef>?
+        let status = withUnsafeMutablePointer(to: &value) {
+            VTSessionCopyProperty(session, key: kVTCompressionPropertyKey_NumberOfPendingFrames,
+                                  allocator: nil, valueOut: UnsafeMutableRawPointer($0))
+        }
+        guard status == noErr, let count = value?.takeRetainedValue() as? NSNumber else { return 0 }
+        return count.intValue
+    }
+
+    // Roughly 50 ms of the video target at the host MTU of 1200 bytes.
+    // Use a small floor at low rates and never reserve more than a quarter
+    // of the 1024 slots as a budget for stale work.
+    static func videoPacketBudget50ms(bitrate: Int) -> Int {
+        max(8, min(256, bitrate / (1_200 * 8 * 20)))
+    }
+
+    private var pendingVideoPackets: Int {
+        // Do not block capture behind packetization or race session teardown.
+        guard packetizeLock.try() else { return 0 }
+        defer { packetizeLock.unlock() }
+        guard let packetizeRTC else { return 0 }
+        return Int(tr_mac_pending_video_packets(packetizeRTC))
+    }
+
+    private func hevcPacerBusy(width: Int32, height: Int32, wideGamut: Bool,
+                               timestampNs: Int64) -> Bool {
+        let motion = encodeLock.withLock {
+            !isClosed && isHEVC && vtWidth == width && vtHeight == height && vtWideGamut == wideGamut &&
+            vtEncoder != nil && !isPostStopSettle && targetFps >= 30 &&
+            lastEncodeTimestampNs > 0 && timestampNs > lastEncodeTimestampNs &&
+            timestampNs - lastEncodeTimestampNs < 100_000_000
+        }
+        guard motion else { return false }
+        let pending = pendingVideoPackets
+        guard pending > 0 else { return false }
+        return stateLock.withLock { state in
+            state.queuedKeyFrame && !state.pendingKeyFrame && state.keyFrameDropCount == 0 &&
+            state.fixedBenchmarkBitrateBps == nil &&
+            pending >= Self.videoPacketBudget50ms(bitrate: state.targetBitrateBps)
+        }
+    }
+
+    var waitingForVideoQueue: Bool {
+        stateLock.withLock { $0.waitingForVideoQueue }
+    }
+
+    private func refreshPacerBusy(width: Int32, height: Int32, wideGamut: Bool,
+                                  largeKey: LargeKeyframeCodec?, forceKeyFrame: Bool, encodingKey: Bool) -> Bool {
+        let sameEncoder = encodeLock.withLock {
+            !isClosed && vtEncoder != nil && vtWidth == width && vtHeight == height &&
+            vtWideGamut == wideGamut && (largeKey == nil || (largeKey == .hevc) == isHEVC)
+        }
+        guard sameEncoder else { return false }
+        let pending = pendingVideoPackets
+        return stateLock.withLock {
+            $0.deferVideoFrame(pending: pending, forceKeyFrame: forceKeyFrame, encodingKey: encodingKey)
+        }
+    }
+
+    private func videoQueueFull(width: Int32, height: Int32, wideGamut: Bool,
+                                timestampNs: Int64, forceKeyFrame: Bool) -> Bool {
+        let pixels = Int(width) * Int(height)
+        // Observe a pending encode before sampling the packet queue. Its
+        // callback can fill the queue while the snapshot is being taken.
+        let (largeKey, encodingKey) = stateLock.withLock { state in
+            let busy = state.refreshInFlight(nowUs: DispatchTime.now().uptimeNanoseconds / 1_000)
+            return (state.largeKeyframe, busy)
+        }
+        if (largeKey != nil || encodingKey) &&
+            refreshPacerBusy(width: width, height: height, wideGamut: wideGamut,
+                             largeKey: largeKey, forceKeyFrame: forceKeyFrame, encodingKey: encodingKey) {
+            return true
+        }
+        if pixels >= 3840 * 2160 && !forceKeyFrame &&
+            hevcPacerBusy(width: width, height: height, wideGamut: wideGamut, timestampNs: timestampNs) {
+            return true
+        }
+        let largeAVC = largeKey == .h264
+        guard Self.checkPendingVideo(pixels: pixels, largeAVC: largeAVC) else { return false }
+        let snapshot = encodeLock.withLock { () -> (VTCompressionSession, Int64, Bool, Bool)? in
+            guard !isClosed, vtWidth == width, vtHeight == height, vtWideGamut == wideGamut,
+                  let vtEncoder, vtEncoder.isLowLatencyRateControl else { return nil }
+            return (vtEncoder.session, lastEncodeTimestampNs, isHEVC, isPostStopSettle)
+        }
+        guard let (session, previous, hevc, settling) = snapshot else { return false }
+        return Self.limitPendingVideo(pixels: pixels, hevc: hevc, key: forceKeyFrame, settling: settling,
+                                      lastNs: previous, currentNs: timestampNs, largeAVC: largeAVC,
+                                      pending: Self.pendingFrames(in: session))
+            && !stateLock.withLock { $0.pendingKeyFrame }
+    }
+    #endif
+
+    func pushVideoFrame(_ pixelBuffer: CVPixelBuffer, timestampNs: Int64, forceKeyFrame: Bool,
+                        viewerHasPicture: Bool = false) {
         let width = Int32(CVPixelBufferGetWidth(pixelBuffer))
         let height = Int32(CVPixelBufferGetHeight(pixelBuffer))
         guard width > 0, height > 0 else { return }
         let frameWideGamut = Self.isWideGamutPixelBuffer(pixelBuffer)
+        #if CC_TAILRTC_VIEWER
+        if videoQueueFull(width: width, height: height, wideGamut: frameWideGamut,
+                          timestampNs: timestampNs, forceKeyFrame: forceKeyFrame) {
+            // Retry the latest picture through capture, even after motion stops.
+            // The bitrate, requested keyframe and last submission stay intact.
+            notifyFrameDropped()
+            return
+        }
+        #endif
 
         let (session, oldEncoder, lowLatency, shouldForceKF, frameDurationNs, expectedFpsUpdate, settleActive): (VTCompressionSession?, OwnedVTEncoder?, Bool, Bool, Int64, Int?, Bool) = encodeLock.withLock {
             guard !isClosed else { return (nil, nil, false, false, 0, nil, false) }
             let (enc, old, isLL) = ensureEncoderLocked(width: width, height: height, wideGamut: frameWideGamut)
-            let (kf, kfDropped, currentBps): (Bool, Bool, Int) = stateLock.withLock { state in
+            let (kf, kfDropped, currentBps, fasterRetry) = stateLock.withLock { state in
                 let result = forceKeyFrame || state.pendingKeyFrame
+                #if CC_TAILRTC_VIEWER
+                state.waitingForVideoQueue = false
+                let quick = result && state.useFasterRefreshRetry(
+                    lowLatency: isLL, pixels: Int(width) * Int(height),
+                    settling: isPostStopSettle, viewerHasPicture: viewerHasPicture)
+                #else
+                let quick = false
+                #endif
                 state.pendingKeyFrame = false
-                return (result, state.keyFrameDropCount > 0, state.targetBitrateBps)
+                return (result, state.keyFrameDropCount > 0, state.targetBitrateBps, quick)
             }
             guard enc != nil else { return (nil, old, false, kf, 0, nil, false) }
 
@@ -391,7 +585,10 @@ extension TailRTCSession {
                 }
                 settleActiveResult = true
             } else if kf {
-                if isPostStopSettle || kfDropped || currentBps < 1_500_000 {
+                if fasterRetry {
+                    desiredExpectedFps = min(encFps, 30)
+                    settleActiveResult = true
+                } else if isPostStopSettle || kfDropped || currentBps < 1_500_000 {
                     desiredExpectedFps = min(encFps, currentBps < 2_000_000 ? 6 : 12)
                     settleActiveResult = true
                 } else {
@@ -426,12 +623,16 @@ extension TailRTCSession {
         guard let session else { return }
 
         // Apply pending encoder property updates outside encodeLock.
+        let framePixels = Int(width) * Int(height)
         let newBps: Int? = stateLock.withLock { state in
+            #if CC_TAILRTC_VIEWER
+            return state.consumeVideoBitrate(refresh: lowLatency && shouldForceKF && framePixels > 2560 * 1440)
+            #else
             let b = state.pendingBitrateBps
             state.pendingBitrateBps = nil
             return b
+            #endif
         }
-        let framePixels = Int(width) * Int(height)
         if let newBps {
             applyBitrateProperties(session, bps: newBps, isSettle: settleActive, isKeyFrame: shouldForceKF, pixels: framePixels, lowLatency: lowLatency)
         }
@@ -448,6 +649,18 @@ extension TailRTCSession {
         let encodeStartUs = DispatchTime.now().uptimeNanoseconds / 1_000
         let refconBits = (encodeStartUs << 1) | (shouldForceKF ? 1 : 0)
         let sourceRefcon = UnsafeMutableRawPointer(bitPattern: UInt(truncatingIfNeeded: refconBits))
+        #if CC_TAILRTC_VIEWER
+        // The next request may arrive before the first keyframe callback
+        // has reported how much of the packet queue it consumed.
+        if shouldForceKF && ((lowLatency && framePixels > 2560 * 1440) ||
+                            (!lowLatency && encodeLock.withLock { !isClosed && isHEVC })) {
+            stateLock.withLock { state in
+                if state.directPath && state.fixedBenchmarkBitrateBps == nil {
+                    state.refreshStartUs = encodeStartUs
+                }
+            }
+        }
+        #endif
         let encStatus = VTCompressionSessionEncodeFrame(
             session,
             imageBuffer: pixelBuffer,
@@ -458,6 +671,9 @@ extension TailRTCSession {
             infoFlagsOut: nil
         )
         if encStatus != noErr && shouldForceKF {
+            #if CC_TAILRTC_VIEWER
+            stateLock.withLock { $0.completeRefresh(startUs: encodeStartUs) }
+            #endif
             armKeyFrame()
         }
     }
@@ -547,6 +763,9 @@ extension TailRTCSession {
         }
 
         let nowNs = DispatchTime.now().uptimeNanoseconds
+        #if CC_TAILRTC_VIEWER
+        var retryRefresh = false
+        #endif
         let sentOK: Bool = packetizeLock.withLock {
             guard let activeRTC = self.packetizeRTC else { return false }
             var frame = tailrtc_video_frame_t()
@@ -586,15 +805,25 @@ extension TailRTCSession {
                     return tailrtc_send_video_frame_ex(activeRTC, &frame)
                 }
             }
+            #if CC_TAILRTC_VIEWER
+            if isKeyframe || sendRc < 0 {
+                retryRefresh = stateLock.withLock {
+                    $0.recordVideoFrame(key: isKeyframe, packets: sendRc, nowNs: nowNs, hevc: sampleIsHEVC)
+                }
+            }
+            #endif
             if sendRc <= 0 {
                 stateLock.withLock { $0.pendingKeyFrame = true }
                 return false
             }
             return true
         }
+        #if CC_TAILRTC_VIEWER
+        if retryRefresh { notifyFrameDropped() }
+        #endif
         if sentOK {
             if isKeyframe {
-                clearKeyFrameDropCount()
+                recordQueuedKeyframe()
             }
             statsLock.withLock { stats in
                 if stats.firstFrameUptimeNs == 0 {

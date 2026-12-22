@@ -1,0 +1,4 @@
+module CCNativeRTC {
+    header "../../tailrtc/include/tailrtc_client.h"
+    export *
+}

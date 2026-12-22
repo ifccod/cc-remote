@@ -18,6 +18,7 @@
 #define STUN_ATTR_USE_CANDIDATE            0x0025u
 #define STUN_ATTR_FINGERPRINT              0x8028u
 #define STUN_ATTR_ICE_CONTROLLED           0x8029u
+#define STUN_ATTR_ICE_CONTROLLING          0x802Au
 
 static uint16_t rd_be16(const uint8_t *p)
 {
@@ -569,6 +570,21 @@ int tailrtc_stun_build_binding_request(const char *remote_ufrag,
                                        uint8_t *out_buf,
                                        size_t out_cap)
 {
+    return tailrtc_stun_build_binding_request_ex(remote_ufrag, local_ufrag, remote_pwd, tie_breaker,
+                                                 0, 0, tx_id, out_buf, out_cap);
+}
+
+/* controlling=1 is used by the TailRTC client (offerer, full ICE agent); use_candidate nominates. */
+int tailrtc_stun_build_binding_request_ex(const char *remote_ufrag,
+                                          const char *local_ufrag,
+                                          const char *remote_pwd,
+                                          uint64_t tie_breaker,
+                                          int controlling,
+                                          int use_candidate,
+                                          const uint8_t tx_id[12],
+                                          uint8_t *out_buf,
+                                          size_t out_cap)
+{
     if (!remote_ufrag || !local_ufrag || !remote_pwd || !tx_id || !out_buf) {
         return -1;
     }
@@ -585,8 +601,8 @@ int tailrtc_stun_build_binding_request(const char *remote_ufrag,
     size_t uname_len = rlen + 1u + llen;
     size_t uname_padded = (uname_len + 3u) & ~3u;
 
-    /* Header(20) + USERNAME(4+padded) + PRIORITY(8) + ICE-CONTROLLED(12) + MI(24) + FP(8) */
-    size_t mi_off = 20u + 4u + uname_padded + 8u + 12u;
+    /* Header(20) + USERNAME(4+padded) + PRIORITY(8) + [USE-CANDIDATE(4)] + ICE-CONTROLL(ED|ING)(12) + MI(24) + FP(8) */
+    size_t mi_off = 20u + 4u + uname_padded + 8u + (use_candidate ? 4u : 0u) + 12u;
     size_t fp_off = mi_off + 24u;
     size_t total = fp_off + 8u;
     if (total > out_cap) {
@@ -612,8 +628,14 @@ int tailrtc_stun_build_binding_request(const char *remote_ufrag,
     wr_be32(out_buf + pos + 4, 0x6E0001FFu);
     pos += 8;
 
-    /* ICE-CONTROLLED */
-    wr_be16(out_buf + pos, STUN_ATTR_ICE_CONTROLLED);
+    if (use_candidate) {
+        wr_be16(out_buf + pos, STUN_ATTR_USE_CANDIDATE);
+        wr_be16(out_buf + pos + 2, 0);
+        pos += 4;
+    }
+
+    /* ICE-CONTROLLED / ICE-CONTROLLING */
+    wr_be16(out_buf + pos, controlling ? STUN_ATTR_ICE_CONTROLLING : STUN_ATTR_ICE_CONTROLLED);
     wr_be16(out_buf + pos + 2, 8);
     wr_be64(out_buf + pos + 4, tie_breaker);
     pos += 12;

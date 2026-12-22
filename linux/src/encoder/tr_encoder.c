@@ -3,6 +3,9 @@
 #endif
 
 #include "tr_encoder.h"
+#ifdef TAILREMOTE_HAS_X264
+#include "tr_encoder_x264.h"
+#endif
 
 #include <stdlib.h>
 #include <string.h>
@@ -60,6 +63,13 @@ static const tr_encoder_ops_t *const k_backends[] = {
     &k_nvenc_ops,
 #ifdef TAILREMOTE_HAS_VAAPI
     &k_vaapi_ops,
+#endif
+#ifdef TAILREMOTE_HAS_X264
+    &(const tr_encoder_ops_t){
+        .create = tr_x264_create, .encode = tr_x264_encode,
+        .set_bitrate = tr_x264_set_bitrate, .backend_name = tr_x264_backend_name,
+        .destroy = tr_x264_destroy,
+    },
 #endif
 };
 
@@ -138,6 +148,10 @@ void tr_encoder_probe(tr_encoder_probe_t *out) {
         out->backend = "vaapi";
         return;
     }
+#endif
+#ifdef TAILREMOTE_HAS_X264
+    out->h264 = true;
+    out->backend = "x264";
 #endif
 }
 

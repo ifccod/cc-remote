@@ -516,6 +516,13 @@ final class PlatformDisplays {
             if let requested {
                 info["requestedPixelWidth"] = requested.width * requestedScale
                 info["requestedPixelHeight"] = requested.height * requestedScale
+                info["requestedRefreshRate"] = requested.refreshRate
+                // An intentionally matched mode can differ from the saved baseline.
+                // Keep modeStatus relative to that baseline for restore and health checks.
+                if temporarySpec == nil, settings.originalModes?["virtual"] != nil,
+                   settings.appliedModes?["virtual"]?.matches(mode) == true {
+                    info["matchesAppliedMode"] = true
+                }
                 info["modeStatus"] = Self.matches(mode, spec: requested) ? "ok" : "degraded"
             } else {
                 info["modeStatus"] = "unknown"

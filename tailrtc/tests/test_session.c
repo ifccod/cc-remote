@@ -515,7 +515,7 @@ static void run_session_scenario(int destroy_inside_callback)
         deadline = tailrtc_now_ms() + 2000ULL;
         while (tailrtc_now_ms() < deadline) {
             tailrtc_sock_t probe = socket(AF_INET, SOCK_DGRAM, 0);
-            CHECK(probe >= 0);
+            CHECK(tailrtc_sock_is_valid(probe));
             struct sockaddr_in addr;
             memset(&addr, 0, sizeof(addr));
             addr.sin_family = AF_INET;
@@ -1528,6 +1528,28 @@ static void run_candidate_less_offer_stun_rtt_and_bwe_start_scenario(void)
     tailrtc_sock_close(peer_sock);
 }
 
+static void test_hevc_rtx_credit(void)
+{
+    tailrtc_bwe_t bwe;
+    tailrtc_bwe_init(&bwe, 300000u, 25000000u);
+    const int64_t observed = 1000000LL;
+    bwe.last_owd_change_us = observed;
+    bwe.qdelay_ms = 100.0;
+    CHECK(!tailrtc_rtx_limit_credit(TAILRTC_CODEC_H265, &bwe, observed));
+    bwe.has_owd = 1;
+    CHECK(!tailrtc_rtx_limit_credit(TAILRTC_CODEC_H264, &bwe, observed));
+    CHECK(!tailrtc_rtx_limit_credit(TAILRTC_CODEC_H265, &bwe, observed - 1));
+    bwe.qdelay_ms = 74.75;
+    CHECK(!tailrtc_rtx_limit_credit(TAILRTC_CODEC_H265, &bwe, observed));
+    bwe.qdelay_ms = 75.0;
+    CHECK(tailrtc_rtx_limit_credit(TAILRTC_CODEC_H265, &bwe, observed));
+    CHECK(tailrtc_rtx_limit_credit(TAILRTC_CODEC_H265, &bwe, observed + 499999LL));
+    CHECK(!tailrtc_rtx_limit_credit(TAILRTC_CODEC_H265, &bwe, observed + 500000LL));
+    bwe.last_owd_change_us += 501000LL;
+    bwe.qdelay_ms = 5.0;
+    CHECK(!tailrtc_rtx_limit_credit(TAILRTC_CODEC_H265, &bwe, observed + 501000LL));
+}
+
 int main(void)
 {
 #if defined(_WIN32)
@@ -1535,6 +1557,8 @@ int main(void)
     CHECK(WSAStartup(MAKEWORD(2, 2), &wsa) == 0);
 #endif
     CHECK(tailrtc_srtp_global_init() == 0);
+
+    test_hevc_rtx_credit();
 
     /* Scenario 1: Normal teardown after peer DTLS close_notify + PLI + oversized DTLS guard */
     run_session_scenario(0);

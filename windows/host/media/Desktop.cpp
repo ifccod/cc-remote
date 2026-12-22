@@ -16,12 +16,6 @@ Desktop::~Desktop() {
     releaseSoftwareGdi();
 }
 
-std::string formatHr(HRESULT result, const char* operation) {
-    char message[200];
-    std::snprintf(message, sizeof(message), "%s (HRESULT 0x%08lx)", operation, static_cast<unsigned long>(result));
-    return message;
-}
-
 namespace {
 struct DisplayOwner {
     std::wstring deviceName;

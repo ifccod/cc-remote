@@ -253,5 +253,7 @@ jobs:
           bash viewer-macos/build.sh --test-native
           bash viewer-macos/build.sh --test
           bash viewer-macos/build.sh --unified
+          bash viewer-macos/build.sh --test-tailrtc
+          bash viewer-macos/build.sh --unified-tailrtc
           bash -n scripts/release-lanremote.sh
           codesign --verify --deep --strict macos/.build/LanRemote.app

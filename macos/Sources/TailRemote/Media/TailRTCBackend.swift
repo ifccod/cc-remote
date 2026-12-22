@@ -78,6 +78,9 @@ final class TailRTCSession {
     @MainActor private var connected = false
     @MainActor private var negotiatedHostIPs: [String] = []
     @MainActor private var livenessTask: Task<Void, Never>?
+    #if CC_TAILRTC_VIEWER
+    @MainActor private var firstPictureRate = FirstPictureRate()
+    #endif
     @MainActor var systemAudioOutput: TailRTCSystemAudioOutput?
     @MainActor var systemAudioCaptureTask: Task<SCStream, Error>?
 
@@ -104,6 +107,10 @@ final class TailRTCSession {
         var encoderDisplayName: String = "VideoToolbox Low Latency"
     }
 
+    #if CC_TAILRTC_VIEWER
+    enum LargeKeyframeCodec: Sendable { case h264, hevc }
+    #endif
+
     struct SessionState: @unchecked Sendable {
         var onFrameDropped: (() -> Void)?
         var onKeyframeRequest: (() -> Void)?
@@ -111,6 +118,112 @@ final class TailRTCSession {
         var lastKeyframeRequestCallbackNs: UInt64 = 0
         var pendingKeyFrame = false
         var keyFrameDropCount: Int = 0
+        #if CC_TAILRTC_VIEWER
+        var queuedKeyFrame = false
+        var canSendMotion: Bool { queuedKeyFrame && !pendingKeyFrame && keyFrameDropCount == 0 }
+
+        // Keep the UHD policy. At smaller sizes the serial capture queue
+        // can still grow faster than VideoToolbox can drain it. Use its
+        // existing latest-picture path only once measured lag is present.
+        func shouldMergeMotion(pixels: Int, capturedNs: Int64, nowNs: Int64,
+                               viewerHasPicture: Bool) -> Bool {
+            guard canSendMotion else { return false }
+            if pixels >= 3840 * 2160 { return true }
+            guard pixels > 2560 * 1440, viewerHasPicture, largeAVCKeyframe,
+                  directPath, fixedBenchmarkBitrateBps == nil,
+                  capturedNs > 0, nowNs >= capturedNs else { return false }
+            return nowNs - capturedNs >= 17_000_000
+        }
+
+        var largeKeyframe: LargeKeyframeCodec?
+        var largeAVCKeyframe: Bool { largeKeyframe == .h264 }
+        var waitingForVideoQueue = false
+        var refreshStartUs: UInt64 = 0
+        var retriedRefresh = false
+
+        func refreshInFlight(nowUs: @autoclosure () -> UInt64) -> Bool {
+            // A missing encoder callback must not block capture indefinitely.
+            refreshStartUs != 0 && (nowUs() &- refreshStartUs) < 250_000
+        }
+
+        mutating func completeRefresh(startUs: UInt64) {
+            if refreshStartUs == startUs { refreshStartUs = 0 }
+        }
+
+        // Count packets, including parameter sets, rather than estimating
+        // size from the display dimensions. HEVC can have a large first
+        // burst even at 1080p. Keep the marker until the next complete key.
+        @discardableResult
+        mutating func recordVideoFrame(key: Bool, packets: Int32, nowNs: UInt64, hevc: Bool = false) -> Bool {
+            guard directPath, fixedBenchmarkBitrateBps == nil else { return false }
+            if packets < 0 {
+                // The packetizer may have queued part of the frame. Its
+                // keyframe callback can be rate limited. In that case ask
+                // capture for one retry, even when the image is static.
+                largeKeyframe = hevc ? .hevc : .h264
+                let retry = !retriedRefresh && lastKeyframeRequestCallbackNs < nowNs
+                retriedRefresh = true
+                return retry
+            }
+            if key && packets > 0 {
+                let codec: LargeKeyframeCodec = hevc ? .hevc : .h264
+                largeKeyframe = packets >= (hevc ? 96 : 256) ? codec : nil
+                retriedRefresh = false
+            }
+            return false
+        }
+
+        mutating func consumeVideoBitrate(refresh: Bool) -> Int? {
+            // High-rate forced refreshes can exceed the entire packet queue.
+            // Bound this encode only. Preserve the negotiated target and
+            // restore it on the next ordinary submission.
+            if refresh && largeAVCKeyframe && directPath && fixedBenchmarkBitrateBps == nil {
+                let target = min(pendingBitrateBps ?? targetBitrateBps, maxBitrateCapBps)
+                let budget = retriedRefresh ? 8_000_000 : 10_000_000
+                if target > budget {
+                    pendingBitrateBps = target
+                    return budget
+                }
+            }
+            let requested = pendingBitrateBps
+            pendingBitrateBps = nil
+            return requested
+        }
+
+        // Reducing the expected frame rate to 12 for every dropped
+        // refresh can double a large keyframe and delay the next picture.
+        // Until the viewer acknowledges its first picture, keep the
+        // startup fallback. Static content and repeated failures also
+        // need the original settings.
+        func useFasterRefreshRetry(lowLatency: Bool, pixels: Int, settling: Bool,
+                                   viewerHasPicture: Bool) -> Bool {
+            viewerHasPicture && lowLatency && pixels > 2560 * 1440 && !settling && directPath &&
+            fixedBenchmarkBitrateBps == nil && largeKeyframe == .h264 &&
+            targetBitrateBps >= 4_000_000 && (1...3).contains(keyFrameDropCount)
+        }
+
+        mutating func deferVideoFrame(pending: Int, forceKeyFrame: Bool, encodingKey: Bool = false) -> Bool {
+            guard directPath, fixedBenchmarkBitrateBps == nil else { return false }
+            let key = forceKeyFrame || pendingKeyFrame
+            let hasLargeKey = largeKeyframe != nil
+            let limit: Int
+            if largeKeyframe == .hevc {
+                // Keep enough headroom for another HEVC refresh and shed
+                // unencoded frames before older queued packets go stale.
+                let budget = TailRTCSession.videoPacketBudget50ms(bitrate: targetBitrateBps)
+                limit = key ? min(64, budget) : budget
+            } else {
+                limit = targetBitrateBps < 4_000_000
+                    ? TailRTCSession.videoPacketBudget50ms(bitrate: targetBitrateBps)
+                    : (key ? 64 : 320)
+            }
+            let overlap = encodingKey && (key || hasLargeKey)
+            guard overlap || (hasLargeKey && pending >= limit) else { return false }
+            waitingForVideoQueue = true
+            if forceKeyFrame { pendingKeyFrame = true }
+            return true
+        }
+        #endif
         var cachedRttMs: Double = 0
         var targetBitrateBps: Int = 4_000_000
         var maxBitrateCapBps: Int = 25_000_000
@@ -273,9 +386,21 @@ final class TailRTCSession {
         }
     }
 
-    func clearKeyFrameDropCount() {
-        stateLock.withLock { $0.keyFrameDropCount = 0 }
+    func recordQueuedKeyframe() {
+        stateLock.withLock { state in
+            state.keyFrameDropCount = 0
+            #if CC_TAILRTC_VIEWER
+            // Set only after the transport accepted a whole keyframe.
+            state.queuedKeyFrame = true
+            #endif
+        }
     }
+
+    #if CC_TAILRTC_VIEWER
+    var hasStartupKeyframe: Bool {
+        stateLock.withLock { $0.canSendMotion }
+    }
+    #endif
 
     func notifyFrameDropped() {
         let callback = stateLock.withLock { $0.onFrameDropped }
@@ -352,6 +477,12 @@ final class TailRTCSession {
     private func handleDataChannelMessageFromC(_ data: Data) {
         guard !closed else { return }
         noteInboundActivity()
+        #if CC_TAILRTC_VIEWER
+        if !firstPictureRate.finished, data == Data("video-ready".utf8), firstPictureRate.finish(), let rtc {
+            let ceiling = stateLock.withLock { $0.maxBitrateCapBps }
+            tailrtc_set_bitrate_limits(rtc, 300_000, UInt32(ceiling))
+        }
+        #endif
         onDataChannelMessage?(data)
     }
 
@@ -418,6 +549,47 @@ final class TailRTCSession {
         }
     }
 
+    #if CC_TAILRTC_VIEWER
+    // After repeated loss of a large first picture, the normal pacing
+    // multiplier can keep sending faster than a narrow link will accept.
+    // Try one short recovery interval. Never change the configured ceiling.
+    struct FirstPictureRate {
+        private var startedNs: UInt64?
+        private(set) var finished = false
+
+        mutating func tick(nowNs: UInt64, firstNs: UInt64, largeKey: LargeKeyframeCodec?,
+                           nacks: UInt64, plis: UInt64, target: Int, ceiling: Int) -> Int? {
+            guard !finished else { return nil }
+            if let startedNs {
+                guard nowNs >= startedNs, nowNs - startedNs >= 4_000_000_000 else { return nil }
+                _ = finish()
+                return ceiling
+            }
+            guard firstNs > 0, nowNs >= firstNs else { return nil }
+            let age = nowNs - firstNs
+            if age >= 5_000_000_000 {
+                finished = true
+                return nil
+            }
+            guard let largeKey, nacks > 0, plis >= 2, ceiling >= 4_000_000, target > 2_000_000 else { return nil }
+            // Use the existing one-second liveness check. Allow HEVC to
+            // recover at the first check after repeated large-picture loss.
+            let hevc = largeKey == .hevc
+            guard age >= (hevc ? 600_000_000 : 1_500_000_000),
+                  target <= (hevc ? 4_000_000 : 3_000_000) else { return nil }
+            startedNs = nowNs
+            return 2_000_000
+        }
+
+        // True only when a temporary rate limit needs to be restored.
+        mutating func finish() -> Bool {
+            let restore = !finished && startedNs != nil
+            finished = true
+            return restore
+        }
+    }
+    #endif
+
     @MainActor
     private func startLivenessWatchdog() {
         livenessTask?.cancel()
@@ -445,6 +617,20 @@ final class TailRTCSession {
                     continue
                 }
 
+                #if CC_TAILRTC_VIEWER
+                if !self.firstPictureRate.finished {
+                    let first = self.statsLock.withLock { $0.firstFrameUptimeNs }
+                    let (large, rate, ceiling) = self.stateLock.withLock { state in
+                        let eligible = state.directPath && state.fixedBenchmarkBitrateBps == nil
+                        return (eligible ? state.largeKeyframe : nil, state.targetBitrateBps, state.maxBitrateCapBps)
+                    }
+                    if let limit = self.firstPictureRate.tick(nowNs: nowNs, firstNs: first, largeKey: large,
+                                                              nacks: st.nack_count, plis: st.pli_count,
+                                                              target: rate, ceiling: ceiling) {
+                        tailrtc_set_bitrate_limits(activeRTC, 300_000, UInt32(limit))
+                    }
+                }
+                #endif
                 let feedback = st.pli_count &+ st.fir_count &+ st.nack_count
                 if st.rtcp_rr_received != lastRtcpRR || feedback != lastFeedback {
                     if st.rtcp_rr_received > 0 {
@@ -663,6 +849,10 @@ final class TailRTCSession {
             return capBps
         }
         if let newCapBps, let activeRTC {
+            #if CC_TAILRTC_VIEWER
+            // An explicit stream update supersedes temporary recovery.
+            _ = firstPictureRate.finish()
+            #endif
             tailrtc_set_bitrate_limits(activeRTC, 300_000, UInt32(newCapBps))
         }
         return true

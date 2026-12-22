@@ -56,6 +56,35 @@ if(MSVC)
 endif()
 
 add_library(noeh_stubs OBJECT host/NoEhStubs.cpp)
+if(MINGW)
+  # Some MinGW releases ship the MFPlat import but omit its declarations.
+  include(CheckCXXSourceCompiles)
+  check_cxx_source_compiles([=[
+    #include <windows.h>
+    #include <mfapi.h>
+    #include <mfidl.h>
+    #include <mftransform.h>
+    int main() { return sizeof(&MFTEnum2) + sizeof(MFT_ENUM_ADAPTER_LUID) == 0; }
+  ]=] TV_HEADERS_HAVE_MFT_ENUM2)
+  if(NOT TV_HEADERS_HAVE_MFT_ENUM2)
+    set_property(SOURCE host/media/Encoder.cpp APPEND PROPERTY COMPILE_DEFINITIONS TV_MINGW_ENUM2_DECL)
+  endif()
+  check_cxx_source_compiles([=[
+    #include <windows.h>
+    #include <windows.foundation.h>
+    int main() { return 0; }
+  ]=] TV_FOUNDATION_COMPILES)
+  if(NOT TV_FOUNDATION_COMPILES)
+    check_cxx_source_compiles([=[
+      #include <windows.h>
+      #include <type_traits>
+      #define ____FIReference_1_boolean_INTERFACE_DEFINED__
+      #include <windows.foundation.h>
+      static_assert(std::is_same_v<BYTE, boolean>);
+      int main() { return 0; }
+    ]=] TV_MINGW_REPEATS_BYTE_REFERENCE)
+  endif()
+endif()
 add_library(media STATIC
   host/media/WgcTrayBridge.cpp
   host/media/Desktop.cpp
@@ -71,8 +100,17 @@ target_include_directories(media PUBLIC host host/json)
 target_compile_definitions(media PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
 if(MSVC)
   target_link_options(media PUBLIC $<$<NOT:$<CONFIG:Debug>>:/NODEFAULTLIB:libucrt.lib>)
+  target_link_libraries(media PUBLIC $<$<NOT:$<CONFIG:Debug>>:ucrt.lib>)
 endif()
-target_link_libraries(media PUBLIC $<$<NOT:$<CONFIG:Debug>>:ucrt.lib> advapi32 d3d11 d3dcompiler dxgi shcore windowsapp mfplat mfuuid ole32 oleaut32 winmm)
+target_link_libraries(media PUBLIC advapi32 d3d11 d3dcompiler dxgi shcore windowsapp mfplat mfuuid ole32 oleaut32 winmm)
+if(MINGW)
+  target_link_libraries(media PUBLIC strmiids)
+  if(NOT TV_FOUNDATION_COMPILES AND TV_MINGW_REPEATS_BYTE_REFERENCE)
+    # Affected MinGW headers define the same IReference<unsigned char>
+    # specialization twice (BYTE and boolean). Capture uses neither alias.
+    target_compile_definitions(media PRIVATE ____FIReference_1_boolean_INTERFACE_DEFINED__)
+  endif()
+endif()
 
 set(TAILRTC_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(TAILRTC_DTLS_SERVER_ONLY ON CACHE BOOL "" FORCE)
@@ -89,11 +127,11 @@ add_library(rtc STATIC
 target_include_directories(rtc PRIVATE ../shared)
 set_target_properties(rtc PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
 target_compile_definitions(rtc PUBLIC _WIN32_WINNT=0x0A00)
-target_compile_options(rtc PUBLIC /utf-8)
 target_link_libraries(rtc PUBLIC media tailrtc ws2_32 iphlpapi
   ole32 oleaut32 crypt32 bcrypt advapi32 shell32 user32 gdi32 shlwapi uuid mf mfplat mfuuid d3dcompiler dwmapi winmm wtsapi32)
 
 if(MSVC)
+  target_compile_options(rtc PUBLIC /utf-8)
   # Keep /Ob1 on hot per-frame / per-packet TUs; compile cold control-plane TUs with /Ob0 for size.
   set(_tv_hot_tus
     DesktopCapture.cpp DesktopColor.cpp Encoder.cpp EncoderFrame.cpp TailOpus.c
@@ -178,12 +216,20 @@ add_executable(TailRemote WIN32
 tv_add_version_rc(TailRemote "TailRemote" "TailRemote" "TailRemote.exe")
 target_include_directories(TailRemote PRIVATE host panel installer ../shared)
 target_link_libraries(TailRemote PRIVATE host comctl32 d2d1 dwrite uiautomationcore)
+if(MINGW)
+  target_link_options(TailRemote PRIVATE -municode)
+endif()
 
 add_executable(tailremote-cli host/cli/CliMain.c)
 tv_add_version_rc(tailremote-cli "TailRemote CLI" "tailremote" "tailremote.com")
 target_compile_definitions(tailremote-cli PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
-target_compile_options(tailremote-cli PRIVATE /GS- /utf-8)
-target_link_options(tailremote-cli PRIVATE /NODEFAULTLIB /ENTRY:mainCRTStartup /SUBSYSTEM:CONSOLE)
+if(MINGW)
+  target_compile_options(tailremote-cli PRIVATE $<$<COMPILE_LANGUAGE:C>:-ffreestanding>)
+  target_link_options(tailremote-cli PRIVATE -nostartfiles -Wl,--entry,mainCRTStartup)
+else()
+  target_compile_options(tailremote-cli PRIVATE /GS- /utf-8)
+  target_link_options(tailremote-cli PRIVATE /NODEFAULTLIB /ENTRY:mainCRTStartup /SUBSYSTEM:CONSOLE)
+endif()
 target_link_libraries(tailremote-cli PRIVATE kernel32)
 set_target_properties(tailremote-cli PROPERTIES OUTPUT_NAME "tailremote" SUFFIX ".com")
 
@@ -194,20 +240,48 @@ add_custom_target(sync_web ALL
 
 add_executable(TailRemote.Setup WIN32 Packaging/Icon.rc installer/SetupBootstrap.c installer/LzmaBcj.c installer/TarUnpack.c installer/app.manifest)
 tv_add_version_rc(TailRemote.Setup "TailRemote Setup" "TailRemote.Setup" "TailRemote-Setup.exe")
-target_compile_options(TailRemote.Setup PRIVATE /O1 /GS- /utf-8)
 target_compile_definitions(TailRemote.Setup PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
-target_link_options(TailRemote.Setup PRIVATE /NODEFAULTLIB /ENTRY:wWinMainCRTStartup /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF=10 /INCREMENTAL:NO)
+if(MINGW)
+  target_compile_options(TailRemote.Setup PRIVATE $<$<COMPILE_LANGUAGE:C>:-ffreestanding>)
+  target_link_options(TailRemote.Setup PRIVATE -nostartfiles -Wl,--entry,wWinMainCRTStartup)
+else()
+  target_compile_options(TailRemote.Setup PRIVATE /O1 /GS- /utf-8)
+  target_link_options(TailRemote.Setup PRIVATE /NODEFAULTLIB /ENTRY:wWinMainCRTStartup /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF=10 /INCREMENTAL:NO)
+endif()
 target_link_libraries(TailRemote.Setup PRIVATE kernel32 user32)
 
 option(TAILREMOTE_HTTP_TESTS "Build isolated raw TCP HTTP contract fixture" OFF)
 if(TAILREMOTE_HTTP_TESTS)
   add_executable(tailremote-http-test ../tests/windows/http-test-host.cpp Packaging/Icon.rc)
   target_link_libraries(tailremote-http-test PRIVATE host)
+  if(MINGW)
+    target_link_options(tailremote-http-test PRIVATE -municode)
+  endif()
 endif()
 
 option(TAILREMOTE_BUILD_TESTS "Build Windows unit tests" OFF)
 if(TAILREMOTE_BUILD_TESTS)
   enable_testing()
+
+  # These tests exercise individual host components. The GNU cross-toolchain
+  # can build them without the WinRT capture SDK. MSVC continues to test the
+  # exact libraries linked by the application.
+  function(tv_add_component_test name component)
+    add_executable(${name} tests/${name}.cpp)
+    if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+      cmake_parse_arguments(UNIT "" "" "SOURCES;LIBRARIES" ${ARGN})
+      target_sources(${name} PRIVATE ${UNIT_SOURCES})
+      target_include_directories(${name} PRIVATE host host/json)
+      target_compile_definitions(${name} PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE _WIN32_WINNT=0x0A00)
+      # Discard unused application paths from shared translation units.
+      target_compile_options(${name} PRIVATE -flto=1 -ffunction-sections -fdata-sections)
+      target_link_options(${name} PRIVATE -flto=1 -Wl,--gc-sections)
+      target_link_libraries(${name} PRIVATE ${UNIT_LIBRARIES})
+    else()
+      target_link_libraries(${name} PRIVATE ${component})
+    endif()
+    add_test(NAME ${name} COMMAND ${name})
+  endfunction()
 
   add_executable(test_json tests/test_json.cpp host/json/Json.cpp)
   target_include_directories(test_json PRIVATE host host/json)
@@ -226,13 +300,12 @@ if(TAILREMOTE_BUILD_TESTS)
   target_include_directories(test_software_fallback PRIVATE host)
   add_test(NAME test_software_fallback COMMAND test_software_fallback)
 
-  add_executable(test_software_pipeline tests/test_software_pipeline.cpp)
-  target_link_libraries(test_software_pipeline PRIVATE media gdi32 user32)
-  add_test(NAME test_software_pipeline COMMAND test_software_pipeline)
-
-  add_executable(test_encoder_async tests/test_encoder_async.cpp)
-  target_link_libraries(test_encoder_async PRIVATE media)
-  add_test(NAME test_encoder_async COMMAND test_encoder_async)
+  foreach(_test test_software_pipeline test_encoder_async)
+    tv_add_component_test(${_test} media
+      SOURCES host/media/Encoder.cpp host/media/EncoderFrame.cpp host/media/EncoderSelection.cpp host/media/DesktopColor.cpp
+      LIBRARIES d3d11 d3dcompiler dxgi shcore mfplat mfuuid mf ole32 oleaut32 uuid winmm strmiids)
+  endforeach()
+  target_link_libraries(test_software_pipeline PRIVATE gdi32 user32)
 
   add_executable(test_transfer_path tests/test_transfer_path.cpp)
   target_include_directories(test_transfer_path PRIVATE host)
@@ -250,21 +323,21 @@ if(TAILREMOTE_BUILD_TESTS)
   set_target_properties(test_lzma_bcj PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
   add_test(NAME test_lzma_bcj COMMAND test_lzma_bcj)
 
-  add_executable(test_wake_on_lan tests/test_wake_on_lan.cpp)
-  target_link_libraries(test_wake_on_lan PRIVATE host)
-  add_test(NAME test_wake_on_lan COMMAND test_wake_on_lan)
-
-  add_executable(test_direct_network tests/test_direct_network.cpp)
-  target_link_libraries(test_direct_network PRIVATE host)
-  add_test(NAME test_direct_network COMMAND test_direct_network)
+  tv_add_component_test(test_wake_on_lan host
+    SOURCES host/WakeOnLAN.cpp
+    LIBRARIES ws2_32)
+  tv_add_component_test(test_direct_network host
+    SOURCES host/DirectNetwork.cpp host/SettingsStore.cpp host/json/Json.cpp
+    LIBRARIES ws2_32 iphlpapi advapi32 shell32 ole32 uuid wtsapi32 bcrypt crypt32)
 
   add_executable(test_input tests/test_input.cpp host/rtc/Input.cpp host/json/Json.cpp $<TARGET_OBJECTS:noeh_stubs>)
   target_include_directories(test_input PRIVATE host host/json)
   target_compile_definitions(test_input PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE _WIN32_WINNT=0x0A00)
   if(MSVC)
     target_link_options(test_input PRIVATE $<$<NOT:$<CONFIG:Debug>>:/NODEFAULTLIB:libucrt.lib>)
+    target_link_libraries(test_input PRIVATE $<$<NOT:$<CONFIG:Debug>>:ucrt.lib>)
   endif()
-  target_link_libraries(test_input PRIVATE $<$<NOT:$<CONFIG:Debug>>:ucrt.lib> user32)
+  target_link_libraries(test_input PRIVATE user32)
   add_test(NAME test_input COMMAND test_input)
 
   add_executable(test_virtual_display_mode tests/test_virtual_display_mode.cpp)
@@ -283,17 +356,18 @@ if(TAILREMOTE_BUILD_TESTS)
   target_include_directories(test_setup_error PRIVATE host)
   add_test(NAME test_setup_error COMMAND test_setup_error)
 
-  add_executable(test_session_bitrate tests/test_session_bitrate.cpp)
-  target_link_libraries(test_session_bitrate PRIVATE host)
-  add_test(NAME test_session_bitrate COMMAND test_session_bitrate)
+  tv_add_component_test(test_session_bitrate host
+    SOURCES host/TailHTTP.cpp host/Service.cpp
+    LIBRARIES rtc)
 
-  add_executable(test_transfer_download tests/test_transfer_download.cpp)
-  target_link_libraries(test_transfer_download PRIVATE host)
-  add_test(NAME test_transfer_download COMMAND test_transfer_download)
+  tv_add_component_test(test_transfer_download host
+    SOURCES host/transfer/Transfer.cpp host/transfer/TransferClipboardBridge.cpp host/TailHTTP.cpp host/I18n.cpp host/json/Json.cpp
+    LIBRARIES ws2_32 shell32 ole32 user32 advapi32 uuid wtsapi32)
 
-  add_executable(test_privileged_boundaries tests/test_privileged_boundaries.cpp)
-  target_link_libraries(test_privileged_boundaries PRIVATE host)
-  add_test(NAME test_privileged_boundaries COMMAND test_privileged_boundaries)
+  tv_add_component_test(test_privileged_boundaries host
+    SOURCES host/Firewall.cpp host/DirectNetwork.cpp host/VirtualDisplayPackage.cpp
+      host/updater/UpdaterApply.cpp host/json/Json.cpp host/I18n.cpp
+    LIBRARIES ws2_32 iphlpapi shell32 ole32 oleaut32 user32 advapi32 uuid bcrypt crypt32 winhttp wintrust)
 
   if(MSVC)
     foreach(_tv_test test_json test_i18n test_capture_fit test_software_fallback test_software_pipeline test_encoder_async test_transfer_path test_miniqr test_tailopus test_lzma_bcj test_wake_on_lan test_direct_network test_input test_virtual_display_mode test_tailnet_serve test_browser_select test_setup_error test_session_bitrate test_transfer_download test_privileged_boundaries)

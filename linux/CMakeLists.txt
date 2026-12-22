@@ -8,7 +8,19 @@ set(CMAKE_C_EXTENSIONS ON)
 # Reuse shared pure-C11 TailRTC with system OpenSSL 3
 set(TAILRTC_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(TAILRTC_CRYPTO_BACKEND "openssl" CACHE STRING "" FORCE)
-set(TAILRTC_DTLS_SERVER_ONLY ON CACHE BOOL "" FORCE)
+include(CTest)
+option(TAILREMOTE_ENABLE_X264 "Allow a system x264 fallback for H.264 on CPU-only hosts" OFF)
+option(TAILREMOTE_TEST_MEDIA "Build the CPU encoder, TailRTC and decoder loopback" OFF)
+if(TAILREMOTE_TEST_MEDIA)
+  if(NOT BUILD_TESTING OR NOT TAILREMOTE_ENABLE_X264)
+    message(FATAL_ERROR "TAILREMOTE_TEST_MEDIA requires BUILD_TESTING and TAILREMOTE_ENABLE_X264")
+  endif()
+  # Local variables keep a previous test build from changing the next host configuration.
+  set(TAILRTC_BUILD_CLIENT ON)
+  set(TAILRTC_DTLS_SERVER_ONLY OFF)
+else()
+  set(TAILRTC_DTLS_SERVER_ONLY ON)
+endif()
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../tailrtc" "${CMAKE_CURRENT_BINARY_DIR}/tailrtc")
 
 find_package(PkgConfig REQUIRED)
@@ -17,6 +29,9 @@ pkg_check_modules(WAYLAND_PROTOCOLS REQUIRED wayland-protocols)
 pkg_get_variable(WAYLAND_PROTOCOLS_DIR wayland-protocols pkgdatadir)
 find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
 pkg_check_modules(PIPEWIRE QUIET IMPORTED_TARGET libpipewire-0.3)
+if(TAILREMOTE_ENABLE_X264)
+  pkg_check_modules(X264 REQUIRED IMPORTED_TARGET x264)
+endif()
 
 set(TR_WL_GENERATED_HDRS "")
 set(TR_WL_GENERATED_SRCS "")
@@ -115,6 +130,7 @@ set(TR_LINUX_SOURCES
   src/host/tr_update.c
   src/capture/tr_capture_hypr.c
   src/capture/tr_capture_displays.c
+  src/capture/tr_capture_outputs.c
   src/capture/tr_capture_wayland.c
   src/encoder/tr_encoder_nvenc.c
   src/encoder/tr_encoder_nvenc_probe.c
@@ -192,9 +208,22 @@ if(PIPEWIRE_FOUND)
   target_compile_definitions(tailremote PRIVATE TAILREMOTE_HAS_PIPEWIRE=1)
   target_link_libraries(tailremote PRIVATE PkgConfig::PIPEWIRE)
 endif()
+if(TAILREMOTE_ENABLE_X264)
+  target_sources(tailremote PRIVATE src/encoder/tr_encoder_x264.c)
+  target_compile_definitions(tailremote PRIVATE TAILREMOTE_HAS_X264=1)
+  target_link_libraries(tailremote PRIVATE PkgConfig::X264)
+endif()
 
-include(CTest)
 if(BUILD_TESTING)
+  if(TAILREMOTE_TEST_MEDIA)
+    pkg_check_modules(TEST_DECODER REQUIRED IMPORTED_TARGET libavcodec libavutil)
+    add_executable(test_software_stream tests/test_software_stream.c src/encoder/tr_encoder_x264.c)
+    target_compile_options(test_software_stream PRIVATE -Wall -Wextra -Werror)
+    target_include_directories(test_software_stream PRIVATE include src ../tailrtc/tests)
+    target_link_libraries(test_software_stream PRIVATE tailrtc_client PkgConfig::X264 PkgConfig::TEST_DECODER)
+    add_test(NAME test_software_stream COMMAND test_software_stream)
+    set_tests_properties(test_software_stream PROPERTIES TIMEOUT 30)
+  endif()
   add_executable(test_transfer_pacer tests/test_transfer_pacer.c)
   add_test(NAME test_transfer_pacer COMMAND test_transfer_pacer)
 
@@ -246,6 +275,7 @@ if(BUILD_TESTING)
   add_executable(test_vdisp_lifecycle
     tests/test_vdisp_lifecycle.c
     src/capture/tr_capture_displays.c
+    src/capture/tr_capture_outputs.c
     src/util/tr_hypr.c
     src/tr_json.c
     src/tr_proc.c
@@ -260,8 +290,34 @@ if(BUILD_TESTING)
     -Wall -Wextra -Werror
     $<$<C_COMPILER_ID:GNU>:-Wno-format-truncation>
   )
-  target_link_libraries(test_vdisp_lifecycle PRIVATE pthread m)
+  target_link_libraries(test_vdisp_lifecycle PRIVATE pthread m PkgConfig::WAYLAND_CLIENT)
   add_test(NAME test_vdisp_lifecycle COMMAND test_vdisp_lifecycle)
+
+  # Opt-in integration test. Its runner creates two private, headless Sway
+  # outputs. Never connect to a developer's real desktop during ctest.
+  add_executable(test_wayland_capture EXCLUDE_FROM_ALL
+    tests/test_wayland_capture.c
+    src/capture/tr_capture_hypr.c
+    src/capture/tr_capture_displays.c
+    src/capture/tr_capture_outputs.c
+    src/capture/tr_capture_wayland.c
+    src/util/tr_hypr.c
+    src/tr_json.c
+    src/tr_proc.c
+    src/util/tr_proc_spawn.c
+    ${TR_WL_GENERATED_SRCS}
+    ${TR_WL_GENERATED_HDRS}
+  )
+  target_include_directories(test_wayland_capture PRIVATE include src "${CMAKE_CURRENT_BINARY_DIR}")
+  target_compile_definitions(test_wayland_capture PRIVATE _GNU_SOURCE)
+  target_compile_options(test_wayland_capture PRIVATE -Wall -Wextra -Werror
+    $<$<C_COMPILER_ID:GNU>:-Wno-format-truncation>)
+  target_link_libraries(test_wayland_capture PRIVATE PkgConfig::WAYLAND_CLIENT dl pthread m)
+  if(TAILREMOTE_TEST_MEDIA)
+    target_compile_definitions(test_wayland_capture PRIVATE TAILREMOTE_TEST_MEDIA=1)
+    target_sources(test_wayland_capture PRIVATE src/encoder/tr_encoder_x264.c)
+    target_link_libraries(test_wayland_capture PRIVATE PkgConfig::X264)
+  endif()
 
   add_executable(test_update_check
     tests/test_update_check.c

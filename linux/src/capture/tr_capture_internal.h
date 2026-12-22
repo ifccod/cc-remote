@@ -39,7 +39,16 @@ typedef struct {
     uint32_t          global_name;
     char              name[64];
     int               refresh_hz;
+    int32_t           width, height, x, y, scale;
+    bool              rotated, removed;
 } wl_output_entry_t;
+
+struct wl_registry;
+struct wl_display;
+bool tr_capture_bind_output(wl_output_entry_t *entry, struct wl_registry *registry,
+                            uint32_t global, uint32_t version);
+bool tr_capture_sync_outputs(struct wl_display *display);
+int tr_capture_list_wayland(tr_display_t *out, int max_out);
 
 typedef struct {
     int               fd;

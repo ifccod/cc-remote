@@ -105,6 +105,19 @@ void tr_panel_gfx_unload(tr_gfx_t *g) {
     memset(g, 0, sizeof(*g));
 }
 
+/* The standalone preview process owns the font stack and exits immediately.
+ * Drop its per-thread Pango map before unloading the font libraries. Do not
+ * reset shared caches in the interactive panel or a live host. */
+static void release_preview_fonts(const tr_gfx_t *gfx) {
+    void (*set_default)(void *) = NULL;
+    if (gfx->has_pango &&
+        load_sym(gfx->h_pangocairo, &set_default, "pango_cairo_font_map_set_default")) {
+        set_default(NULL);
+    }
+    void (*finish_fonts)(void) = NULL;
+    if (load_sym(gfx->h_cairo, &finish_fonts, "FcFini")) finish_fonts();
+}
+
 int tr_panel_render_preview(const tr_panel_config_t *cfg) {
     if (!cfg || !cfg->render_preview_path || !cfg->render_preview_path[0]) {
         fprintf(stderr, "Missing output path for --render-preview\n");
@@ -161,6 +174,7 @@ int tr_panel_render_preview(const tr_panel_config_t *cfg) {
     int status = gfx.surface_write_to_png(surf, cfg->render_preview_path);
     gfx.destroy(cr);
     gfx.surface_destroy(surf);
+    release_preview_fonts(&gfx);
     tr_panel_gfx_unload(&gfx);
 
     if (status != TR_CAIRO_STATUS_SUCCESS) {

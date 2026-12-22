@@ -77,6 +77,17 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     private static let initialDropRetryDelayMs = 30
     private static let postStopDropRetryDelayMs = 4
     private static let maxDropRetries = 96
+    #if CC_TAILRTC_VIEWER
+    // Bound speculative allocations across concurrent sessions, including
+    // canceled sessions that may still be inside VideoToolbox. Further
+    // sessions follow the ordinary first-frame path without waiting.
+    private static let warmupSlots = DispatchSemaphore(value: 3)
+    private var attemptedWarmup = false
+    private var warmingEncoder = false
+    private var requestedDuringWarmup = false
+    private var submissionID: UInt64 = 0
+    private var pendingSubmission: UInt64?
+    #endif
     private var awaitingFirstPicture = true
     private var forceNextKeyframe = false
     private var firstPictureBuffer: CVPixelBuffer?
@@ -101,6 +112,16 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         dropRetryTimer?.cancel()
     }
 
+    private func resetCachedPicturesLocked() {
+        firstPictureBuffer = nil
+        lastPixelBuffer = nil
+        #if CC_TAILRTC_VIEWER
+        warmingEncoder = false
+        requestedDuringWarmup = false
+        pendingSubmission = nil
+        #endif
+    }
+
     func viewerHasPicture() {
         queue.async {
             self.awaitingFirstPicture = false
@@ -115,8 +136,7 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             self.inPostStopPhase = false
             self.lastFrameWasMotion = false
             self.lastContentHostNs = 0
-            self.firstPictureBuffer = nil
-            self.lastPixelBuffer = nil
+            self.resetCachedPicturesLocked()
         }
     }
 
@@ -127,6 +147,9 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         config = nil
         queue.sync {
             self.activeStreamID = nil
+            #if CC_TAILRTC_VIEWER
+            self.pendingSubmission = nil
+            #endif
         }
         return current
     }
@@ -138,8 +161,7 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             self.inPostStopPhase = false
             self.lastFrameWasMotion = false
             self.lastContentHostNs = 0
-            self.firstPictureBuffer = nil
-            self.lastPixelBuffer = nil
+            self.resetCachedPicturesLocked()
             self.forceNextKeyframe = true
         }
     }
@@ -149,9 +171,22 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         try? stream.removeStreamOutput(self, type: .screen)
     }
 
-    func requestKeyframe() {
+    // Only the host's own redundant startup signal may be coalesced.
+    // Viewer requests, loss feedback and display changes stay immediate.
+    func requestStartupKeyframe() { requestKeyframe(startup: true) }
+
+    func requestKeyframe() { requestKeyframe(startup: false) }
+
+    private func requestKeyframe(startup: Bool) {
         queue.async {
             guard let image = self.lastPixelBuffer else { return }
+            #if CC_TAILRTC_VIEWER
+            if self.warmingEncoder {
+                if !startup { self.requestedDuringWarmup = true }
+                return
+            }
+            if startup && !self.forceNextKeyframe && self.transport.hasStartupKeyframe { return }
+            #endif
             self.dropRetriesRemaining = max(self.dropRetriesRemaining, Self.maxDropRetries)
             self.transport.setPostStopSettle(false)
             self.pushFrameLocked(image, timestampNs: Self.monotonicHostNs(), forceKeyFrame: true)
@@ -174,7 +209,15 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         queue.async { [weak self] in
             guard let self, self.lastPixelBuffer != nil, self.dropRetriesRemaining > 0 else { return }
             let initialDelayMs = self.postStopQuietDelayMsLocked()
-            let delayMs = self.inPostStopPhase ? Self.postStopDropRetryDelayMs : initialDelayMs
+            #if CC_TAILRTC_VIEWER
+            // A large picture can take longer to drain than the whole
+            // 96 x 4 ms retry budget. Reuse this timer and the original cap.
+            let repeatMs = self.inPostStopPhase && self.transport.waitingForVideoQueue
+                ? Self.initialDropRetryDelayMs : Self.postStopDropRetryDelayMs
+            #else
+            let repeatMs = Self.postStopDropRetryDelayMs
+            #endif
+            let delayMs = self.inPostStopPhase ? repeatMs : initialDelayMs
             self.dropRetriesRemaining -= 1
             self.settleTimer?.cancel()
             self.settleTimer = nil
@@ -207,9 +250,16 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     private func pushFrameLocked(_ image: CVPixelBuffer, timestampNs: Int64, forceKeyFrame: Bool) {
+        #if CC_TAILRTC_VIEWER
+        // handleCapturedFrameLocked retains the most recent image and PTS.
+        if warmingEncoder { return }
+        // A forced frame or retry already uses the most recent pixels.
+        pendingSubmission = nil
+        #endif
         let stampNs = max(lastSubmissionNs + 1_000_000, timestampNs)
         lastSubmissionNs = stampNs
-        transport.pushVideoFrame(image, timestampNs: stampNs, forceKeyFrame: forceKeyFrame)
+        transport.pushVideoFrame(image, timestampNs: stampNs, forceKeyFrame: forceKeyFrame,
+                                 viewerHasPicture: !awaitingFirstPicture)
     }
 
     private func cancelSettleTimerLocked() {
@@ -315,7 +365,40 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         }
         self.config = config
         self.stream = stream
+        #if CC_TAILRTC_VIEWER
+        warmStart(width: config.width, height: config.height, wideGamut: wideGamut)
+        #endif
     }
+
+    #if CC_TAILRTC_VIEWER
+    // Only overlap the very first stream start. The ordinary submit path
+    // will recheck the actual image dimensions and color space.
+    func warmStart(width: Int, height: Int, wideGamut: Bool) {
+        guard let w = Int32(exactly: width), let h = Int32(exactly: height), w > 0, h > 0 else { return }
+        queue.async { [weak self] in
+            guard let self, !self.attemptedWarmup, self.lastPixelBuffer == nil else { return }
+            self.attemptedWarmup = true
+            guard Self.warmupSlots.wait(timeout: .now()) == .success else { return }
+            self.warmingEncoder = true
+            let transport = self.transport
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                defer { MediaCapture.warmupSlots.signal() }
+                transport.prepareInitialEncoder(width: w, height: h, wideGamut: wideGamut)
+                self?.queue.async { [weak self] in
+                    guard let self, self.warmingEncoder else { return }
+                    self.warmingEncoder = false
+                    let requested = self.requestedDuringWarmup
+                    self.requestedDuringWarmup = false
+                    guard let image = self.lastPixelBuffer else { return }
+                    self.forceNextKeyframe = false
+                    self.transport.setPostStopSettle(false)
+                    self.pushFrameLocked(image, timestampNs: self.lastContentFrameNs, forceKeyFrame: true)
+                    if requested { self.requestKeyframe() }
+                }
+            }
+        }
+    }
+    #endif
 
     static func isWideGamutDisplay(_ displayID: CGDirectDisplayID) -> Bool {
         CGDisplayCopyColorSpace(displayID).isWideGamutRGB
@@ -432,8 +515,7 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
                 queue.sync {
                     self.queueWideGamut = wideGamut
                     self.queueColorTransition = false
-                    self.firstPictureBuffer = nil
-                    self.lastPixelBuffer = nil
+                    self.resetCachedPicturesLocked()
                     self.forceNextKeyframe = true
                 }
             }
@@ -489,8 +571,7 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
                 self.recentMotionIntervalMs = 0
                 self.cancelSettleTimerLocked()
                 self.cancelDropRetryTimerLocked()
-                self.firstPictureBuffer = nil
-                self.lastPixelBuffer = nil
+                self.resetCachedPicturesLocked()
                 self.forceNextKeyframe = true
             }
             try await stream.updateContentFilter(filter)
@@ -513,8 +594,7 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
                     queue.sync {
                         self.queueWideGamut = prevWideGamut
                         self.queueColorTransition = false
-                        self.firstPictureBuffer = nil
-                        self.lastPixelBuffer = nil
+                        self.resetCachedPicturesLocked()
                         self.forceNextKeyframe = true
                     }
                 } catch {
@@ -582,8 +662,35 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         }
         let keyframe = forceKeyFrame || forceNextKeyframe
         forceNextKeyframe = false
+        #if CC_TAILRTC_VIEWER
+        if !keyframe && isMotion && !warmingEncoder &&
+            transport.coalesceHighRateCapture(
+                pixels: CVPixelBufferGetWidth(image) * CVPixelBufferGetHeight(image),
+                capturedNs: timestampNs, nowNs: lastContentHostNs, viewerHasPicture: !awaitingFirstPicture) {
+            submitLatestMotionLocked()
+            return
+        }
+        #endif
         pushFrameLocked(image, timestampNs: timestampNs, forceKeyFrame: keyframe)
     }
+
+    #if CC_TAILRTC_VIEWER
+    // A single turn on the same serial queue lets already waiting capture
+    // callbacks replace obsolete pictures before encoding. Never discard a
+    // compressed reference picture or make a caller wait for a frame timer.
+    private func submitLatestMotionLocked() {
+        guard pendingSubmission == nil else { return }
+        submissionID &+= 1
+        let id = submissionID
+        pendingSubmission = id
+        queue.async { [weak self] in
+            guard let self, self.pendingSubmission == id else { return }
+            self.pendingSubmission = nil
+            guard !self.queueColorTransition, let image = self.lastPixelBuffer else { return }
+            self.pushFrameLocked(image, timestampNs: self.lastContentFrameNs, forceKeyFrame: false)
+        }
+    }
+    #endif
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
         guard activeStreamID == ObjectIdentifier(stream), !queueColorTransition else { return }
@@ -621,8 +728,7 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         default:
             cancelSettleTimerLocked()
             cancelDropRetryTimerLocked()
-            firstPictureBuffer = nil
-            lastPixelBuffer = nil
+            resetCachedPicturesLocked()
             #if !TAILREMOTE_RELEASE_APP
             trace?.append("\(Double(stamp.value) / 1_000_000),\(entered),0,\(status),\(displayed)")
             #endif
@@ -656,8 +762,7 @@ final class MediaCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             self.activeStreamID = nil
             self.cancelSettleTimerLocked()
             self.cancelDropRetryTimerLocked()
-            self.firstPictureBuffer = nil
-            self.lastPixelBuffer = nil
+            self.resetCachedPicturesLocked()
             NSLog("Screen capture stopped: %@", error.localizedDescription)
             self.didStop?()
         }

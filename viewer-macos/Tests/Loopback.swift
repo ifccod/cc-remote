@@ -102,6 +102,64 @@ import CryptoKit
         print("离屏安全输入框到直连主机的 8 个连接场景通过")
     }
 
+    @MainActor static func checkDisplayNotes() async throws {
+        let config = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: config) }
+        let screens = PlatformDisplays(settingsURL: config)
+        let id: CGDirectDisplayID = 0x7A11_0001
+        func mode(_ width: Int, _ height: Int, scale: Int = 2, hz: Double = 60) -> PlatformDisplayMode {
+            PlatformDisplayMode(width: width, height: height, pixelWidth: width * scale,
+                                pixelHeight: height * scale, refreshRate: hz)
+        }
+        var current = mode(1440, 900)
+        screens.virtualDisplayIDProvider = { id }
+        screens.displayModeProvider = { requested in
+            precondition(requested == id)
+            return current
+        }
+        screens.applyVirtualHook = { width, height, retina in
+            current = mode(width, height, scale: retina ? 2 : 1)
+        }
+        func decodeRow(omitting keys: [String] = []) throws -> Display {
+            var row = screens.row(id, name: "Test")!
+            for key in keys { row.removeValue(forKey: key) }
+            return try JSONDecoder().decode(Display.self, from: JSONSerialization.data(withJSONObject: row))
+        }
+
+        try await screens.setVirtual(width: 1440, height: 900, hiDPI: true)
+        let normal = try decodeRow()
+        precondition(normal.degradedNote == nil && normal.requestedRefreshRate == 60)
+        current = mode(1440, 900, scale: 1)
+        let scaled = try decodeRow()
+        let old = try decodeRow(omitting: ["requestedScale", "requestedPixelWidth", "requestedPixelHeight", "requestedRefreshRate"])
+        precondition(scaled.degradedNote == "  ⚠ 当前 1×，目标 2×")
+        precondition(old.degradedNote == "  ⚠ 显示模式与配置不符")
+        current = mode(1440, 900, hz: 30)
+        let drift = try decodeRow()
+        let noTargetHz = try decodeRow(omitting: ["requestedRefreshRate"])
+        precondition(drift.degradedNote == "  ⚠ 当前 30 Hz，目标 60 Hz")
+        precondition(noTargetHz.degradedNote == "  ⚠ 显示模式与配置不符")
+        for rate in [0.0, 59.94, 60.0] {
+            current = mode(1440, 900, hz: rate)
+            let ok = try decodeRow()
+            precondition(ok.modeStatus == "ok" && ok.degradedNote == nil)
+        }
+        try await screens.match(id, width: 1180, height: 820, hiDPI: true)
+        let matched = try decodeRow()
+        let earlierHost = try decodeRow(omitting: ["matchesAppliedMode", "requestedRefreshRate"])
+        precondition(matched.modeStatus == "degraded" && matched.requestedPixelWidth == 2880)
+        precondition(matched.degradedNote == "  ⚠ 窗口适配模式与保存设置不同")
+        precondition(earlierHost.degradedNote == "  ⚠ 目标分辨率 2880×1800")
+        current = mode(1180, 820, scale: 1)
+        let lostScale = try decodeRow()
+        precondition(lostScale.matchesAppliedMode != true && lostScale.degradedNote == "  ⚠ 当前 1×，目标 2×")
+        current = mode(1180, 820)
+        await screens.restoreMatchedModes()
+        let restored = try decodeRow()
+        precondition(restored.matchesAppliedMode != true && restored.modeStatus == "ok" && restored.degradedNote == nil)
+        print("虚拟屏缩放、分辨率、刷新率、窗口适配和旧主机提示通过")
+    }
+
     @MainActor static func checkInputSources() {
         typealias Source = RemoteInputSource.Source
         let english = Source(id: "abc", languages: ["en"], ascii: true)
@@ -329,8 +387,8 @@ import CryptoKit
         let hostStats = HostStats(["captureFPS": 119.6, "encodedFPS": 118, "networkPath": "relay:hkg"])
         precondition(hostStats.captureFPS == 120 && hostStats.encodedFPS == 118 && hostStats.tailscale == "Tailscale DERP 中继（hkg）")
         precondition(HostStats(["fps": 60, "networkPath": "direct"]).tailscale == "Tailscale 直连" && HostStats([:]).captureFPS == nil)
-        let degraded = try JSONDecoder().decode(Display.self, from: Data(#"{"id":"9","name":"v","pixelWidth":1710,"pixelHeight":1074,"modeStatus":"degraded","actualScale":1}"#.utf8))
-        precondition(degraded.degradedNote == "  ⚠ 当前 1×，未达所选倍率" && display.degradedNote == nil, "虚拟屏降级提示错误")
+        precondition(display.degradedNote == nil)
+        try await checkDisplayNotes()
         let first = LinkStats(statsEntries(1_000_000, 900, 0), at: 10, previous: nil)
         precondition(first.path == "局域网直连" && first.rttMs == 12 && first.mbps == nil && first.lossPercent == nil)
         let second = LinkStats(statsEntries(3_500_000, 1890, 10), at: 12, previous: first)
@@ -644,6 +702,9 @@ import CryptoKit
             let later = await receiver.linkStats(previous: sample)
             print("\(codec) 媒体路径 \(later?.path ?? "无")，RTT \(later?.rttMs.map(String.init) ?? "无") ms")
             precondition(later?.path == "本机回环" && later?.mbps != nil, "回环链路统计不可用")
+            #if CC_TAILRTC_VIEWER
+            precondition(later?.jitterMs?.isFinite == true, "视频到达抖动不可用")
+            #endif
             receiver.stopRendering()
             let sampleStats = sampler?.finish()
             view.stop()
@@ -702,6 +763,18 @@ import CryptoKit
                 print("回环测量 \(codec) \(profile.name) 实际=\(actualRes) offer=\(offerMs) 首帧=\(firstMs) 稳定期fps(前\(coldFrames)后) 解码/入队/回调=\(fmt1(steadyFps(decodeStamps.dropFirst(coldFrames))))/\(fmt1(steadyFps(enqueueStamps.dropFirst(coldFrames))))/\(fmt1(steadyFps(arrivals.dropFirst(coldFrames)))) 主线程回调时延 p50/p95/p99 全量=\(fmt1(percentile(allLat, 0.50)))/\(fmt1(percentile(allLat, 0.95)))/\(fmt1(percentile(allLat, 0.99))) 前\(coldFrames)=\(fmt1(percentile(coldLat, 0.50)))/\(fmt1(percentile(coldLat, 0.95)))/\(fmt1(percentile(coldLat, 0.99))) 稳态=\(fmt1(percentile(steadyLat, 0.50)))/\(fmt1(percentile(steadyLat, 0.95)))/\(fmt1(percentile(steadyLat, 0.99))) ms Y-PSNR=\(psnrStr) dB(PSNR帧=\(sampleStats.psnrFrames)) 样本=\(sampleStats.latencies.count)")
                 print("分阶段间隔 p95(全量/前\(coldFrames)/稳态) \(codec) \(profile.name) 解码入口=\(fmt1(gapP95(decodeStamps[...])))/\(fmt1(gapP95(decodeStamps.prefix(coldFrames))))/\(fmt1(gapP95(decodeStamps.dropFirst(coldFrames)))) ms 后台入队=\(fmt1(gapP95(enqueueStamps[...])))/\(fmt1(gapP95(enqueueStamps.prefix(coldFrames))))/\(fmt1(gapP95(enqueueStamps.dropFirst(coldFrames)))) ms 主线程回调=\(fmt1(gapP95(arrivals[...])))/\(fmt1(gapP95(arrivals.prefix(coldFrames))))/\(fmt1(gapP95(arrivals.dropFirst(coldFrames)))) ms")
                 let pushStamps = producerMetrics.pushTimestamps
+                #if CC_TAILRTC_VIEWER
+                if let transport = receiver.transport {
+                    let gate = transport.videoProbe
+                    let stats = transport.stats()
+                    let early = arrivals.prefix(coldFrames)
+                    let gap = zip(early, early.dropFirst()).map { Double($1 - $0) / 1e6 }.max()
+                    func elapsed(_ stamp: UInt64?) -> String {
+                        fmt1(stamp.map { Double($0 - start) / 1e6 })
+                    }
+                    print("原生启动 \(codec) \(profile.name) 首包组帧=\(elapsed(gate.firstArrival)) 首帧解码=\(elapsed(decodeStamps.first)) 首次拒收=\(elapsed(gate.firstDrop)) 前30帧最大间隔=\(fmt1(gap)) ms 在途峰值=\(gate.peak) 入口丢弃=\(gate.dropped) 完整帧=\(stats.frames_received) 等关键帧丢弃=\(stats.frames_dropped) PLI=\(stats.plis_sent)")
+                }
+                #endif
                 let genDurs = producerMetrics.genDurationsNs
                 let pushDurs = producerMetrics.pushDurationsNs
                 print("发送生产诊断(全量/前\(coldFrames)后稳态) \(codec) \(profile.name) 实际送帧fps=\(fmt1(steadyFps(pushStamps[...])))/\(fmt1(steadyFps(pushStamps.dropFirst(coldFrames)))) 造帧含采样p95=\(fmt2(durP95Ms(genDurs[...])))/\(fmt2(durP95Ms(genDurs.dropFirst(coldFrames)))) ms pushVideoFrame p95=\(fmt2(durP95Ms(pushDurs[...])))/\(fmt2(durP95Ms(pushDurs.dropFirst(coldFrames)))) ms 过慢帧(帧处理>周期/push>周期/起跑晚>1/4周期)=\(producerMetrics.slowWorkTotal)/\(producerMetrics.slowPushTotal)/\(producerMetrics.timerLateTotal) 稳态=\(producerMetrics.slowWorkSteady)/\(producerMetrics.slowPushSteady)/\(producerMetrics.timerLateSteady)")

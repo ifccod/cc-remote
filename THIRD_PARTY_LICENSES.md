@@ -7,7 +7,8 @@ TailRemote links against the following third-party open-source libraries:
 | Component | Platform | License | Source |
 |---|---|---|---|
 | **Mbed TLS** | macOS, Windows | Apache-2.0 OR GPL-2.0-or-later | https://github.com/Mbed-TLS/mbedtls |
-| **WebRTC M158** | CC Remote and Viewer (macOS) | BSD-3-Clause, see bundled WebRTC-LICENSE.txt | https://github.com/stasel/WebRTC |
+| **WebRTC M158** | macOS builds that bundle WebRTC.framework | BSD-3-Clause, see the accompanying WebRTC-LICENSE.txt in those builds | https://github.com/stasel/WebRTC |
+| **x264** | Linux, optional system library with TAILREMOTE_ENABLE_X264=ON | GPL-2.0-or-later | https://www.videolan.org/developers/x264.html |
 
 ### Optional Runtime Downloads (Not Bundled)
 

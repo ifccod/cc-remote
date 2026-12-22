@@ -587,7 +587,7 @@ int tailrtc_sdp_generate_answer(const tailrtc_sdp_answer_params_t *params,
             }
         } else {
             char fallback_mid[24];
-            snprintf(fallback_mid, sizeof(fallback_mid), "%zu", i);
+            snprintf(fallback_mid, sizeof(fallback_mid), "%u", (unsigned)i);
             const char *mid = ms->mid[0] ? ms->mid : fallback_mid;
             if (append_fmt(out_buf, out_cap, &pos,
                            "m=%s 0 %s %s\r\n"

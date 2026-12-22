@@ -8,7 +8,19 @@
 #include <windows.graphics.capture.h>
 #include <windows.graphics.capture.interop.h>
 #include <windows.graphics.directx.direct3d11.h>
+#if defined(__MINGW32__) && !__has_include(<windows.graphics.directx.direct3d11.interop.h>)
+// MinGW ships d3d11's imports but some versions omit its WinRT interop header.
+extern "C" HRESULT WINAPI CreateDirect3D11DeviceFromDXGIDevice(IDXGIDevice*, IInspectable**);
+namespace Windows::Graphics::DirectX::Direct3D11 {
+struct IDirect3DDxgiInterfaceAccess : IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE GetInterface(REFIID, void**) = 0;
+};
+}
+__CRT_UUID_DECL(Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess,
+                0xa9b3d012, 0x3df2, 0x4ee3, 0xb8, 0xd1, 0x86, 0x95, 0xf4, 0x57, 0xd3, 0xc1)
+#else
 #include <windows.graphics.directx.direct3d11.interop.h>
+#endif
 #include <atomic>
 #include <chrono>
 #include <cstring>
@@ -22,7 +34,7 @@ class GraphicsCapture {
     using ICaptureSession = ABI::Windows::Graphics::Capture::IGraphicsCaptureSession;
     using ICaptureSession2 = ABI::Windows::Graphics::Capture::IGraphicsCaptureSession2;
     using ICaptureSession3 = ABI::Windows::Graphics::Capture::IGraphicsCaptureSession3;
-    struct __declspec(uuid("67C0EA62-1F85-5061-925A-239BE0AC09CB")) ICaptureSession5 : public IInspectable {
+    struct ICaptureSession5 : public IInspectable {
         virtual HRESULT STDMETHODCALLTYPE get_MinUpdateInterval(ABI::Windows::Foundation::TimeSpan* value) = 0;
         virtual HRESULT STDMETHODCALLTYPE put_MinUpdateInterval(ABI::Windows::Foundation::TimeSpan value) = 0;
     };
@@ -176,7 +188,8 @@ class GraphicsCapture {
         if (FAILED(hr) || !session_) return fail("WGC CreateCaptureSession", FAILED(hr) ? hr : E_FAIL);
 
         ComPtr<ICaptureSession5> session5;
-        if (SUCCEEDED(session_.As(&session5)) && session5) {
+        constexpr IID session5Id = {0x67c0ea62, 0x1f85, 0x5061, {0x92, 0x5a, 0x23, 0x9b, 0xe0, 0xac, 0x09, 0xcb}};
+        if (SUCCEEDED(session_->QueryInterface(session5Id, reinterpret_cast<void**>(session5.GetAddressOf()))) && session5) {
             session5->put_MinUpdateInterval(ABI::Windows::Foundation::TimeSpan{10000});
         }
 

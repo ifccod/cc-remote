@@ -20,7 +20,7 @@ static int run_hyprctl(const char *const argv[], char **out_buf, size_t *out_len
     return tr_hypr_ctl_run(argv, TR_HYPRCTL_TIMEOUT_MS, TR_HYPRCTL_MAX_BYTES, out_buf, out_len);
 }
 
-int tr_capture_list_displays(tr_display_t *out, int max_out) {
+static int list_hyprland(tr_display_t *out, int max_out) {
     if (!out || max_out <= 0) {
         return -1;
     }
@@ -85,6 +85,12 @@ int tr_capture_list_displays(tr_display_t *out, int max_out) {
     return count;
 }
 
+int tr_capture_list_displays(tr_display_t *out, int max_out) {
+    int count = list_hyprland(out, max_out);
+    if (count >= 0 || tr_hypr_detect()) return count;
+    return tr_capture_list_wayland(out, max_out);
+}
+
 int tr_capture_ensure_headless(int width, int height, int fps, float scale,
                                char *out_name, size_t out_cap, bool *out_created) {
     if (out_created) *out_created = false;
@@ -95,7 +101,7 @@ int tr_capture_ensure_headless(int width, int height, int fps, float scale,
 
     const char *mon_name = "TAILREMOTE";
     tr_display_t list[TR_MAX_OUTPUTS];
-    int n = tr_capture_list_displays(list, TR_MAX_OUTPUTS);
+    int n = list_hyprland(list, TR_MAX_OUTPUTS);
     if (n < 0) {
         return -1;
     }
@@ -143,7 +149,7 @@ int tr_capture_ensure_headless(int width, int height, int fps, float scale,
 
     /* Wait up to 1s for Hyprland to publish the headless output with the requested mode */
     for (int attempt = 0; attempt < 20; attempt++) {
-        n = tr_capture_list_displays(list, TR_MAX_OUTPUTS);
+        n = list_hyprland(list, TR_MAX_OUTPUTS);
         for (int i = 0; i < n; i++) {
             float ds = list[i].scale - scale;
             if (strcmp(list[i].id, mon_name) == 0 &&

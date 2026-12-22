@@ -6,6 +6,7 @@
 #include <objbase.h>
 #include <algorithm>
 #include <cctype>
+#include <cstring>
 #include <string_view>
 
 namespace tv {

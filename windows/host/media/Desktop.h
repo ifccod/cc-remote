@@ -5,6 +5,7 @@
 #include <wrl/client.h>
 
 #include <cstdint>
+#include <cstdio>
 #include <memory>
 #include <string>
 #include <vector>
@@ -33,7 +34,11 @@ struct Display {
 };
 
 std::vector<Display> displays(std::string* err = nullptr);
-std::string formatHr(HRESULT result, const char* operation);
+inline std::string formatHr(HRESULT result, const char* operation) {
+    char message[200];
+    std::snprintf(message, sizeof(message), "%s (HRESULT 0x%08lx)", operation, static_cast<unsigned long>(result));
+    return message;
+}
 inline bool setHrError(HRESULT result, const char* operation, std::string* err) {
     if (SUCCEEDED(result)) return true;
     if (err) *err = formatHr(result, operation);

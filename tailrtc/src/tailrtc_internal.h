@@ -206,6 +206,16 @@ int tailrtc_stun_build_binding_request(const char *remote_ufrag,
                                        uint8_t *out_buf,
                                        size_t out_cap);
 
+int tailrtc_stun_build_binding_request_ex(const char *remote_ufrag,
+                                          const char *local_ufrag,
+                                          const char *remote_pwd,
+                                          uint64_t tie_breaker,
+                                          int controlling,
+                                          int use_candidate,
+                                          const uint8_t tx_id[12],
+                                          uint8_t *out_buf,
+                                          size_t out_cap);
+
 /* ---- DTLS ---- */
 #define TAILRTC_SRTP_AES128_CM_HMAC_SHA1_80 0x0001u
 
@@ -590,6 +600,9 @@ struct tailrtc_s {
 
 /* Crypto helpers (tailrtc_crypto.c) */
 int tailrtc_random_bytes(uint8_t *out, size_t len);
+
+/* TailRTC client (tailrtc_client.c): video SSRC from the answer video m-section, 0 if none. */
+uint32_t tailrtc_client_answer_video_ssrc(const char *sdp);
 void tailrtc_zeroize(void *buf, size_t len);
 int tailrtc_hmac_sha1(const uint8_t *key, size_t key_len,
                       const uint8_t *data, size_t data_len,
@@ -617,6 +630,8 @@ void tailrtc_fire_request_keyframe(tailrtc_t *rtc);
 int tailrtc_transport_start_io(tailrtc_t *rtc);
 
 /* Media TX/RX, pacer, NACK/RTX, RTCP (tailrtc_media.c) */
+int tailrtc_rtx_limit_credit(tailrtc_video_codec_t codec, const tailrtc_bwe_t *bwe,
+                             int64_t now_us);
 int tailrtc_maybe_send_rtcp_sr(tailrtc_t *rtc);
 void tailrtc_update_playout_delay(tailrtc_t *rtc, double rtt_ms);
 void tailrtc_handle_rtcp_packet(tailrtc_t *rtc, uint8_t *rx_buf, size_t len);

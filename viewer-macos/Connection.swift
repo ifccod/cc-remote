@@ -3,7 +3,9 @@ import os
 import CryptoKit
 import Security
 import VideoToolbox
+#if !CC_TAILRTC_VIEWER
 import WebRTC
+#endif
 
 struct ViewerError: LocalizedError {
     let message: String
@@ -103,11 +105,31 @@ struct Display: Decodable {
     let primary: Bool?
     let modeStatus: String?
     let actualScale: Double?
+    var requestedScale: Double?
+    var requestedPixelWidth, requestedPixelHeight: Int?
+    var requestedRefreshRate: Double?
+    var matchesAppliedMode: Bool?
 
-    // 主机报告虚拟屏未达到所选倍率（例如唤醒后掉成 1×）。旧主机无此字段。
+    // The host compares dimensions, scale and refresh rate. Older versions
+    // may report only the current scale, which cannot establish a scale mismatch.
     var degradedNote: String? {
         guard modeStatus == "degraded" else { return nil }
-        return actualScale.map { "  ⚠ 当前 \(String(format: "%g", $0))×，未达所选倍率" } ?? "  ⚠ 未达所选模式"
+        if matchesAppliedMode == true, temporary != true {
+            return "  ⚠ 窗口适配模式与保存设置不同"
+        }
+        if let actualScale, let requestedScale, actualScale > 0, requestedScale > 0,
+           abs(actualScale - requestedScale) > 0.001 {
+            return String(format: "  ⚠ 当前 %g×，目标 %g×", actualScale, requestedScale)
+        }
+        if let w = requestedPixelWidth, let h = requestedPixelHeight, w > 0, h > 0,
+           w != pixelWidth || h != pixelHeight {
+            return "  ⚠ 目标分辨率 \(w)×\(h)"
+        }
+        if let refreshRate, let requestedRefreshRate, refreshRate > 0, requestedRefreshRate > 0,
+           abs(refreshRate - requestedRefreshRate) >= 0.5 {
+            return String(format: "  ⚠ 当前 %g Hz，目标 %g Hz", refreshRate, requestedRefreshRate)
+        }
+        return "  ⚠ 显示模式与配置不符"
     }
 
     var usable: Bool {
@@ -597,9 +619,26 @@ struct LinkStats {
         let video = entries.values.filter { $0.type == "inbound-rtp" && $0.values["kind"] as? String == "video" }
         // WebRTC 的 jitter 单位是秒，描述 RTP 到达间隔波动，不是播放缓冲时长。
         jitterMs = video.compactMap { num($0.values["jitter"]) }.filter { $0.isFinite && $0 >= 0 }.max().map { $0 * 1000 }
-        bytes = video.compactMap { num($0.values["bytesReceived"]) }.reduce(0, +)
-        received = video.compactMap { num($0.values["packetsReceived"]) }.reduce(0, +)
-        lost = video.compactMap { num($0.values["packetsLost"]) }.reduce(0, +)
+        let bytes = video.compactMap { num($0.values["bytesReceived"]) }.reduce(0, +)
+        let received = video.compactMap { num($0.values["packetsReceived"]) }.reduce(0, +)
+        let lost = video.compactMap { num($0.values["packetsLost"]) }.reduce(0, +)
+        sample(bytes: bytes, received: received, lost: lost, at: at, previous: previous)
+    }
+
+    #if CC_TAILRTC_VIEWER
+    init(path: String, rttMs: Double, jitter: Double? = nil, videoBytes: UInt64, packets: UInt64, lost: UInt64,
+         at: TimeInterval, previous: LinkStats?) {
+        self.path = path
+        self.rttMs = rttMs > 0 ? Int(exactly: rttMs.rounded()) : nil
+        jitterMs = jitter.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
+        sample(bytes: Double(videoBytes), received: Double(packets), lost: Double(lost), at: at, previous: previous)
+    }
+    #endif
+
+    private mutating func sample(bytes: Double, received: Double, lost: Double, at: TimeInterval, previous: LinkStats?) {
+        self.bytes = bytes
+        self.received = received
+        self.lost = lost
         self.at = at
         // 需要相邻两次采样才能算速率；首次或计数回退（重连）时显示未知。
         guard let previous, at > previous.at, bytes >= previous.bytes, received >= previous.received else { return }
@@ -625,7 +664,10 @@ struct LinkStats {
     }
 }
 
-final class Receiver: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegate, RTCVideoRenderer {
+final class Receiver: NSObject {
+    #if CC_TAILRTC_VIEWER
+    var transport: NativeTransport?
+    #else
     private static let factory: RTCPeerConnectionFactory = {
         RTCInitializeSSL()
         // 试验开关按进程读取，默认仍使用 WebRTC 的 H.264 解码器。
@@ -642,6 +684,8 @@ final class Receiver: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegat
     private var peer: RTCPeerConnection!
     private var input, mouse: RTCDataChannel?
     private var track: RTCVideoTrack?
+    private var audioTrack: RTCAudioTrack?
+    #endif
     private(set) var closed = false
     private(set) var ready = false
     private var hasFrame = false
@@ -709,6 +753,123 @@ final class Receiver: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegat
     // 主线程读解码回调数时，不等渲染器的 flush 或 enqueue。
     private let frames = OSAllocatedUnfairLock(initialState: 0)
 
+    static func hasIPv4HostCandidate(_ sdp: String, matching localIP: UInt32? = nil) -> Bool {
+        for line in sdp.split(whereSeparator: \.isNewline) where line.hasPrefix("a=candidate:") {
+            let fields = line.split(whereSeparator: \.isWhitespace)
+            var ip = in_addr()
+            if fields.count >= 8, fields[2].lowercased() == "udp", fields[7] == "host",
+               inet_pton(AF_INET, String(fields[4]), &ip) == 1, ip.s_addr != 0,
+               localIP == nil || localIP == ip.s_addr.bigEndian { return true }
+        }
+        return false
+    }
+
+    // 保留 DTLS 指纹等非地址字段。旧主机应答可能仍含双栈候选。
+    static func ipv4SDP(_ sdp: String) -> String {
+        let lines = sdp.split(whereSeparator: \.isNewline).compactMap { raw -> String? in
+            let line = String(raw)
+            if line.hasPrefix("a=candidate:") {
+                let fields = raw.split(whereSeparator: \.isWhitespace)
+                var ip = in_addr()
+                guard fields.count >= 8, inet_pton(AF_INET, String(fields[4]), &ip) == 1,
+                      !fields.dropFirst().contains(where: { $0.contains(":") }) else { return nil }
+            } else if line.hasPrefix("a=remote-candidates:") {
+                return nil
+            } else if line.hasPrefix("o=") || line.hasPrefix("c=") || line.hasPrefix("a=rtcp:") {
+                return line.replacingOccurrences(of: #"(?i)IN\s+IP6\s+\S+"#, with: "IN IP4 0.0.0.0", options: .regularExpression)
+            }
+            return line
+        }
+        return lines.joined(separator: "\r\n") + "\r\n"
+    }
+
+    @MainActor func apply(_ answer: String) async throws {
+        let filtered = Self.ipv4SDP(answer)
+        guard filtered.contains("a=candidate:") else {
+            throw ViewerError("主机没有提供可用的 IPv4 媒体地址。请检查局域网或 Tailscale 连接。")
+        }
+        try Task.checkCancellation()
+        guard !closed else { throw CancellationError() }
+        try await applyFilteredAnswer(filtered)
+    }
+
+    func checkReady() {
+        guard !closed, !ready, inputOpen else { return }
+        guard hasFrame else { send(Data("request-keyframe".utf8), binary: false); return }
+        send(Data("video-ready".utf8), binary: false)
+        ready = true
+        onReady?()
+    }
+
+    func close() {
+        guard !closed else { return }
+        closed = true
+        ready = false
+        closeTransport()
+        onFailure = nil
+        stopRendering()
+        onReady = nil
+        onCursor = nil
+        onInputSourceUnavailable = nil
+    }
+
+    func fail(_ message: String) { if !closed { onFailure?(message) } }
+    func takeFrameCount() -> Int { frames.withLock { count in defer { count = 0 }; return count } }
+    func render(_ buffer: CVPixelBuffer) {
+        // 新系统直接投递到显示队列。主线程只处理首帧和尺寸变化，旧系统仍只保留最新帧。
+        frames.withLock { $0 += 1 }
+        let pending = frameLock.withLock { () -> Bool in
+            if let trace { trace.recordDecode(DispatchTime.now().uptimeNanoseconds) }
+            if let present {
+                let outcome = present(buffer)
+                if let trace { trace.recordPresent(outcome, at: DispatchTime.now().uptimeNanoseconds) }
+                guard outcome == .enqueued else { return true }
+                if !observeEveryFrame {
+                    let size = CGSize(width: CVPixelBufferGetWidth(buffer), height: CVPixelBufferGetHeight(buffer))
+                    if presentedSize == size { return true }
+                    presentedSize = size
+                }
+            }
+            let pending = latest != nil
+            if pending, let trace { trace.recordMainCoalesced() }
+            latest = buffer
+            return pending
+        }
+        if pending { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.closed else { return }
+            let image = self.frameLock.withLock { defer { self.latest = nil }; return self.latest }
+            guard let image else { return }
+            self.onFrame?(image)
+            if !self.hasFrame { self.hasFrame = true; self.checkReady() }
+        }
+    }
+    // 会话中静音只停用远端音轨，不重新协商，也不影响主机采集。
+    var muted = false { didSet { setMuted(muted) } }
+
+    func receiveText(_ text: String) {
+        if text == "input-source-unavailable" {
+            DispatchQueue.main.async { [weak self] in if self?.closed == false { self?.onInputSourceUnavailable?() } }
+        } else if ["session-replaced", "direction-switched"].contains(text) {
+            DispatchQueue.main.async { [weak self] in self?.fail("主机已切换会话。") }
+        } else if let cursor = Self.cursorShape(text) {
+            DispatchQueue.main.async { [weak self] in if self?.closed == false { self?.onCursor?(cursor) } }
+        }
+    }
+
+    // 主机每 75 ms 比对一次系统光标，只在形状变化时发送 {"type":"cursor-shape","cursor":"text"}。
+    static func cursorShape(_ text: String) -> String? {
+        guard text.hasPrefix("{"), let json = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
+              json["type"] as? String == "cursor-shape", let cursor = json["cursor"] as? String else { return nil }
+        return cursor
+    }
+}
+
+#if !CC_TAILRTC_VIEWER
+extension Receiver: RTCPeerConnectionDelegate, RTCDataChannelDelegate, RTCVideoRenderer {
+    private var inputOpen: Bool { input?.readyState == .open }
+    private func setMuted(_ muted: Bool) { audioTrack?.isEnabled = !muted }
+
     @MainActor func offer(codec: String, audio: Bool, lanInterfaceIP: UInt32? = nil) async throws -> String {
         try Task.checkCancellation()
         let config = RTCConfiguration()
@@ -753,41 +914,8 @@ final class Receiver: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegat
         return Self.ipv4SDP(sdp)
     }
 
-    static func hasIPv4HostCandidate(_ sdp: String, matching localIP: UInt32? = nil) -> Bool {
-        for line in sdp.split(whereSeparator: \.isNewline) where line.hasPrefix("a=candidate:") {
-            let fields = line.split(whereSeparator: \.isWhitespace)
-            var ip = in_addr()
-            if fields.count >= 8, fields[2].lowercased() == "udp", fields[7] == "host",
-               inet_pton(AF_INET, String(fields[4]), &ip) == 1, ip.s_addr != 0,
-               localIP == nil || localIP == ip.s_addr.bigEndian { return true }
-        }
-        return false
-    }
-
-    // 保留 DTLS 指纹等非地址字段。旧主机应答可能仍含双栈候选。
-    static func ipv4SDP(_ sdp: String) -> String {
-        let lines = sdp.split(whereSeparator: \.isNewline).compactMap { raw -> String? in
-            let line = String(raw)
-            if line.hasPrefix("a=candidate:") {
-                let fields = raw.split(whereSeparator: \.isWhitespace)
-                var ip = in_addr()
-                guard fields.count >= 8, inet_pton(AF_INET, String(fields[4]), &ip) == 1,
-                      !fields.dropFirst().contains(where: { $0.contains(":") }) else { return nil }
-            } else if line.hasPrefix("a=remote-candidates:") {
-                return nil
-            } else if line.hasPrefix("o=") || line.hasPrefix("c=") || line.hasPrefix("a=rtcp:") {
-                return line.replacingOccurrences(of: #"(?i)IN\s+IP6\s+\S+"#, with: "IN IP4 0.0.0.0", options: .regularExpression)
-            }
-            return line
-        }
-        return lines.joined(separator: "\r\n") + "\r\n"
-    }
-
-    @MainActor func apply(_ answer: String) async throws {
-        let filtered = Self.ipv4SDP(answer)
-        guard filtered.contains("a=candidate:") else {
-            throw ViewerError("主机没有提供可用的 IPv4 媒体地址。请检查局域网或 Tailscale 连接。")
-        }
+    @MainActor private func applyFilteredAnswer(_ filtered: String) async throws {
+        guard let peer else { throw ViewerError("尚未初始化接收端。") }
         try await peer.setRemoteDescription(RTCSessionDescription(type: .answer, sdp: filtered))
     }
 
@@ -799,33 +927,15 @@ final class Receiver: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegat
         }
     }
 
-    func checkReady() {
-        guard !closed, !ready, input?.readyState == .open else { return }
-        guard hasFrame else { send(Data("request-keyframe".utf8), binary: false); return }
-        send(Data("video-ready".utf8), binary: false)
-        ready = true
-        onReady?()
-    }
-
-    func close() {
-        guard !closed else { return }
-        closed = true
-        ready = false
+    private func closeTransport() {
         input?.delegate = nil
         track?.remove(self)
         audioTrack = nil
         track = nil
         peer?.delegate = nil
         peer?.close()
-        onFailure = nil
-        stopRendering()
-        onReady = nil
-        onCursor = nil
-        onInputSourceUnavailable = nil
     }
 
-    private func fail(_ message: String) { if !closed { onFailure?(message) } }
-    func takeFrameCount() -> Int { frames.withLock { count in defer { count = 0 }; return count } }
     @MainActor func linkStats(previous: LinkStats?) async -> LinkStats? {
         guard !closed, let peer else { return nil }
         let report = await withCheckedContinuation { done in peer.statistics { done.resume(returning: $0) } }
@@ -836,37 +946,8 @@ final class Receiver: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegat
     func setSize(_ size: CGSize) {}
     func renderFrame(_ frame: RTCVideoFrame?) {
         guard let buffer = (frame?.buffer as? RTCCVPixelBuffer)?.pixelBuffer else { return }
-        // 新系统直接投递到显示队列。主线程只处理首帧和尺寸变化，旧系统仍只保留最新帧。
-        frames.withLock { $0 += 1 }
-        let pending = frameLock.withLock { () -> Bool in
-            if let trace { trace.recordDecode(DispatchTime.now().uptimeNanoseconds) }
-            if let present {
-                let outcome = present(buffer)
-                if let trace { trace.recordPresent(outcome, at: DispatchTime.now().uptimeNanoseconds) }
-                guard outcome == .enqueued else { return true }
-                if !observeEveryFrame {
-                    let size = CGSize(width: CVPixelBufferGetWidth(buffer), height: CVPixelBufferGetHeight(buffer))
-                    if presentedSize == size { return true }
-                    presentedSize = size
-                }
-            }
-            let pending = latest != nil
-            if pending, let trace { trace.recordMainCoalesced() }
-            latest = buffer
-            return pending
-        }
-        if pending { return }
-        DispatchQueue.main.async { [weak self] in
-            guard let self, !self.closed else { return }
-            let image = self.frameLock.withLock { defer { self.latest = nil }; return self.latest }
-            guard let image else { return }
-            self.onFrame?(image)
-            if !self.hasFrame { self.hasFrame = true; self.checkReady() }
-        }
+        render(buffer)
     }
-    private var audioTrack: RTCAudioTrack?
-    // 会话中静音只停用远端音轨，不重新协商，也不影响主机采集。
-    var muted = false { didSet { audioTrack?.isEnabled = !muted } }
 
     func peerConnection(_ pc: RTCPeerConnection, didAdd r: RTCRtpReceiver, streams: [RTCMediaStream]) {
         if let audio = r.track as? RTCAudioTrack {
@@ -897,20 +978,7 @@ final class Receiver: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegat
     }
     func dataChannel(_ dc: RTCDataChannel, didReceiveMessageWith buffer: RTCDataBuffer) {
         guard !buffer.isBinary, buffer.data.count < 128, let text = String(data: buffer.data, encoding: .utf8) else { return }
-        if text == "input-source-unavailable" {
-            DispatchQueue.main.async { [weak self] in if self?.closed == false { self?.onInputSourceUnavailable?() } }
-        } else if ["session-replaced", "direction-switched"].contains(text) {
-            DispatchQueue.main.async { [weak self] in self?.fail("主机已切换会话。") }
-        } else if let cursor = Self.cursorShape(text) {
-            DispatchQueue.main.async { [weak self] in if self?.closed == false { self?.onCursor?(cursor) } }
-        }
-    }
-
-    // 主机每 75 ms 比对一次系统光标，只在形状变化时发送 {"type":"cursor-shape","cursor":"text"}。
-    static func cursorShape(_ text: String) -> String? {
-        guard text.hasPrefix("{"), let json = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
-              json["type"] as? String == "cursor-shape", let cursor = json["cursor"] as? String else { return nil }
-        return cursor
+        receiveText(text)
     }
     func peerConnection(_ pc: RTCPeerConnection, didChange state: RTCSignalingState) {}
     func peerConnection(_ pc: RTCPeerConnection, didAdd stream: RTCMediaStream) {}
@@ -922,3 +990,4 @@ final class Receiver: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegat
     func peerConnection(_ pc: RTCPeerConnection, didRemove candidates: [RTCIceCandidate]) {}
     func peerConnection(_ pc: RTCPeerConnection, didOpen channel: RTCDataChannel) {}
 }
+#endif

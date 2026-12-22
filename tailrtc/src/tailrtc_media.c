@@ -195,6 +195,17 @@ static void refill_pacer_tokens(tailrtc_t *rtc,
     }
 }
 
+/* A queued HEVC path can already be near its playout deadline. Borrowing
+ * another 24 KiB for old frames adds about 98 ms on a 2 Mbps link. Resume
+ * normal RTX credit when the observed delay has drained or gone stale. */
+int tailrtc_rtx_limit_credit(tailrtc_video_codec_t codec, const tailrtc_bwe_t *bwe,
+                             int64_t now_us)
+{
+    return codec == TAILRTC_CODEC_H265 && bwe->has_owd &&
+           bwe->qdelay_ms >= 75.0 && now_us >= bwe->last_owd_change_us &&
+           now_us - bwe->last_owd_change_us < 500000LL;
+}
+
 static void handle_nack_retransmissions(tailrtc_t *rtc,
                                         const uint16_t *seqs,
                                         size_t seq_count)
@@ -226,6 +237,12 @@ static void handle_nack_retransmissions(tailrtc_t *rtc,
         ? (congested ? 16384.0 : 24576.0)
         : (congested ? 24576.0 : 40960.0);
     double rtx_min_tokens = -rtx_burst;
+    /* In a backlog, only start with positive tokens. Charge the entire
+     * last packet even if it crosses zero, so the next NACK cannot reset
+     * the debt or immediately spend the same credit again. */
+    const double rtx_start = tailrtc_rtx_limit_credit(
+        rtc->offer.video_codec, &rtc->bwe, (int64_t)tailrtc_now_us())
+        ? 0.0 : rtx_min_tokens;
     uint64_t rtx_max_pkts = low_rtt
         ? (congested ? 16u : 24u)
         : (congested ? 24u : 40u);
@@ -237,7 +254,7 @@ static void handle_nack_retransmissions(tailrtc_t *rtc,
     _Alignas(4) uint8_t rtx_buf[TAILRTC_SLAB_SLOT_SIZE];
 
     for (size_t i = 0; i < seq_count; i++) {
-        if (rtc->pacer_tokens_bytes <= rtx_min_tokens) {
+        if (rtc->pacer_tokens_bytes <= rtx_start) {
             break;
         }
         uint16_t orig_seq = seqs[i];

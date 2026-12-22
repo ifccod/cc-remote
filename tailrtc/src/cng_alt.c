@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include <mbedtls/aes.h>
+#include <mbedtls/constant_time.h>
 #include <mbedtls/ecdh.h>
 #include <mbedtls/ecdsa.h>
 #include <mbedtls/ecp.h>
@@ -547,10 +548,11 @@ static int cng_p256_import_pub(BCRYPT_ALG_HANDLE alg,
 
 static int cng_p256_import_priv(BCRYPT_ALG_HANDLE alg,
                                 ULONG magic,
+                                const mbedtls_ecp_group *grp,
                                 const mbedtls_mpi *d,
                                 BCRYPT_KEY_HANDLE *out_key)
 {
-    if (!d || !out_key || mbedtls_mpi_cmp_int(d, 1) < 0 || mbedtls_mpi_size(d) > 32u) {
+    if (!grp || !d || !out_key || mbedtls_mpi_cmp_int(d, 1) < 0 || mbedtls_mpi_size(d) > 32u) {
         return MBEDTLS_ERR_ECP_INVALID_KEY;
     }
     unsigned char blob[sizeof(BCRYPT_ECCKEY_BLOB) + 96u];
@@ -562,6 +564,15 @@ static int cng_p256_import_priv(BCRYPT_ALG_HANDLE alg,
         mbedtls_platform_zeroize(blob, sizeof(blob));
         return MBEDTLS_ERR_ECP_INVALID_KEY;
     }
+    /* Some providers require the public coordinates even for a private
+     * BCRYPT_ECCKEY_BLOB. Never pair a scalar with a different cached point. */
+    if (grp->has_cached_key) {
+        if (mbedtls_ct_memcmp(grp->cached_d, blob + sizeof(*hdr) + 64u, sizeof(grp->cached_d)) != 0) {
+            mbedtls_platform_zeroize(blob, sizeof(blob));
+            return MBEDTLS_ERR_ECP_INVALID_KEY;
+        }
+        memcpy(blob + sizeof(*hdr), grp->cached_pub, sizeof(grp->cached_pub));
+    }
     BCRYPT_KEY_HANDLE h = NULL;
     NTSTATUS st = BCryptImportKeyPair(alg, NULL, BCRYPT_ECCPRIVATE_BLOB, &h, blob, sizeof(blob), 0);
     mbedtls_platform_zeroize(blob, sizeof(blob));
@@ -572,11 +583,14 @@ static int cng_p256_import_priv(BCRYPT_ALG_HANDLE alg,
     return 0;
 }
 
-static int cng_p256_gen_keypair(mbedtls_mpi *d, mbedtls_ecp_point *Q)
+static int cng_p256_gen_keypair(mbedtls_ecp_group *grp, mbedtls_mpi *d, mbedtls_ecp_point *Q)
 {
-    if (!d || !Q) {
+    if (!grp || !d || !Q) {
         return MBEDTLS_ERR_ECP_BAD_INPUT_DATA;
     }
+    grp->has_cached_key = 0;
+    mbedtls_platform_zeroize(grp->cached_d, sizeof(grp->cached_d));
+    mbedtls_platform_zeroize(grp->cached_pub, sizeof(grp->cached_pub));
     BCRYPT_KEY_HANDLE h = NULL;
     NTSTATUS st = BCryptGenerateKeyPair(BCRYPT_ECDH_P256_ALG_HANDLE, &h, 256u, 0);
     if (!BCRYPT_SUCCESS(st)) {
@@ -599,6 +613,11 @@ static int cng_p256_gen_keypair(mbedtls_mpi *d, mbedtls_ecp_point *Q)
     if (ret == 0) ret = mbedtls_mpi_read_binary(&Q->Y, blob + sizeof(BCRYPT_ECCKEY_BLOB) + 32u, 32u);
     if (ret == 0) ret = mbedtls_mpi_lset(&Q->Z, 1);
     if (ret == 0) ret = mbedtls_mpi_read_binary(d, blob + sizeof(BCRYPT_ECCKEY_BLOB) + 64u, 32u);
+    if (ret == 0) {
+        memcpy(grp->cached_pub, blob + sizeof(BCRYPT_ECCKEY_BLOB), sizeof(grp->cached_pub));
+        memcpy(grp->cached_d, blob + sizeof(BCRYPT_ECCKEY_BLOB) + 64u, sizeof(grp->cached_d));
+        grp->has_cached_key = 1;
+    }
     mbedtls_platform_zeroize(blob, sizeof(blob));
     return ret;
 }
@@ -616,7 +635,7 @@ int mbedtls_ecp_check_privkey(const mbedtls_ecp_group *grp, const mbedtls_mpi *d
 {
     if (!grp || grp->id != MBEDTLS_ECP_DP_SECP256R1) return MBEDTLS_ERR_ECP_BAD_INPUT_DATA;
     BCRYPT_KEY_HANDLE h = NULL;
-    int ret = cng_p256_import_priv(BCRYPT_ECDH_P256_ALG_HANDLE, BCRYPT_ECDH_PRIVATE_P256_MAGIC, d, &h);
+    int ret = cng_p256_import_priv(BCRYPT_ECDH_P256_ALG_HANDLE, BCRYPT_ECDH_PRIVATE_P256_MAGIC, grp, d, &h);
     if (h) BCryptDestroyKey(h);
     return ret;
 }
@@ -629,7 +648,7 @@ int mbedtls_ecp_gen_keypair(mbedtls_ecp_group *grp,
 {
     (void)f_rng; (void)p_rng;
     if (!grp || grp->id != MBEDTLS_ECP_DP_SECP256R1) return MBEDTLS_ERR_ECP_BAD_INPUT_DATA;
-    return cng_p256_gen_keypair(d, Q);
+    return cng_p256_gen_keypair(grp, d, Q);
 }
 
 int mbedtls_ecp_check_pub_priv(const mbedtls_ecp_keypair *pub,
@@ -644,7 +663,7 @@ int mbedtls_ecp_check_pub_priv(const mbedtls_ecp_keypair *pub,
         return MBEDTLS_ERR_ECP_BAD_INPUT_DATA;
     }
     BCRYPT_KEY_HANDLE h = NULL;
-    int ret = cng_p256_import_priv(BCRYPT_ECDH_P256_ALG_HANDLE, BCRYPT_ECDH_PRIVATE_P256_MAGIC, &prv->d, &h);
+    int ret = cng_p256_import_priv(BCRYPT_ECDH_P256_ALG_HANDLE, BCRYPT_ECDH_PRIVATE_P256_MAGIC, &prv->grp, &prv->d, &h);
     if (ret != 0) {
         return ret;
     }
@@ -684,7 +703,7 @@ int mbedtls_ecdh_compute_shared(mbedtls_ecp_group *grp,
     BCRYPT_KEY_HANDLE hPriv = NULL;
     BCRYPT_KEY_HANDLE hPub = NULL;
     BCRYPT_SECRET_HANDLE hSecret = NULL;
-    int ret = cng_p256_import_priv(BCRYPT_ECDH_P256_ALG_HANDLE, BCRYPT_ECDH_PRIVATE_P256_MAGIC, d, &hPriv);
+    int ret = cng_p256_import_priv(BCRYPT_ECDH_P256_ALG_HANDLE, BCRYPT_ECDH_PRIVATE_P256_MAGIC, grp, d, &hPriv);
     if (ret == 0) {
         ret = cng_p256_import_pub(BCRYPT_ECDH_P256_ALG_HANDLE, BCRYPT_ECDH_PUBLIC_P256_MAGIC, Q, &hPub);
     }
@@ -731,7 +750,7 @@ int mbedtls_ecdsa_sign(mbedtls_ecp_group *grp,
         return MBEDTLS_ERR_ECP_BAD_INPUT_DATA;
     }
     BCRYPT_KEY_HANDLE hPriv = NULL;
-    int ret = cng_p256_import_priv(BCRYPT_ECDSA_P256_ALG_HANDLE, BCRYPT_ECDSA_PRIVATE_P256_MAGIC, d, &hPriv);
+    int ret = cng_p256_import_priv(BCRYPT_ECDSA_P256_ALG_HANDLE, BCRYPT_ECDSA_PRIVATE_P256_MAGIC, grp, d, &hPriv);
     if (ret != 0) {
         return ret;
     }

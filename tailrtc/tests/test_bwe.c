@@ -746,6 +746,37 @@ static void ramp_bwe_to_25mbps(tailrtc_bwe_t *bwe, uint16_t *seq, int64_t *send_
     CHECK(bwe->target_bps == 25000000u);
 }
 
+/* One application-wide scheduling pause per burst increases OWD and slows
+ * the ACK clock, but the packets in each burst still arrive together. */
+static void test_shifted_bursts_keep_budget(void)
+{
+    tailrtc_bwe_t bwe;
+    tailrtc_bwe_init(&bwe, 300000u, 25000000u);
+    uint16_t seq = 1u;
+    int64_t send_us = 1000000LL;
+    uint8_t fb_cnt = 0;
+    ramp_bwe_to_25mbps(&bwe, &seq, &send_us, 15000LL, &fb_cnt);
+    for (int n = 0; n < 43; ++n) {
+        int64_t shift = n < 40 ? 0 : (n - 39) * 20000LL;
+        int64_t arrival = send_us + 15000LL + shift;
+        uint32_t ref = (uint32_t)(arrival / 64000LL);
+        uint8_t deltas[8] = {0};
+        uint16_t base = seq;
+        for (size_t i = 0; i < 8; ++i) {
+            tailrtc_bwe_on_packet_sent(&bwe, seq++, send_us + (int64_t)i * 500LL, 1250u, 0);
+            deltas[i] = i == 0 ? (uint8_t)((arrival % 64000LL) / 250LL) : 2u;
+        }
+        uint8_t fb[128];
+        size_t len = build_twcc_rl_small(fb, base, 8u, ref, fb_cnt++, deltas);
+        send_us += 50000LL;
+        CHECK(tailrtc_bwe_on_twcc_feedback(&bwe, fb, len, send_us + shift, NULL) >= 0);
+    }
+    CHECK(bwe.qdelay_ms >= 55.0);
+    CHECK(bwe.fast_acked_bps < bwe.sent_bps && bwe.acked_bps < bwe.sent_bps);
+    CHECK(bwe.target_bps >= 20000000u);
+    CHECK(!bwe.had_overuse);
+}
+
 static void test_semi_idle_occluded_space_app_nap(void)
 {
     tailrtc_bwe_t bwe;
@@ -980,6 +1011,7 @@ typedef struct {
     double phase2_peak_q_ms;
     uint32_t phase2_sent_pkts;
     uint32_t phase2_lost_pkts;
+    uint64_t phase2_admitted_bytes;
 } wan_sim_res_t;
 
 static void run_two_phase_link_sim(double rtt_ms,
@@ -988,6 +1020,7 @@ static void run_two_phase_link_sim(double rtt_ms,
                                    uint32_t max_bps,
                                    double phase1_sec,
                                    double phase1_demand_bps,
+                                   double phase2_cap_bps,
                                    double phase2_sec,
                                    double phase2_demand_bps,
                                    wan_sim_res_t *out)
@@ -1039,6 +1072,7 @@ static void run_two_phase_link_sim(double rtt_ms,
         }
 
         int in_p2 = (f >= p1_frames);
+        if (f == p1_frames && phase2_cap_bps > 0.0) cap_bps = phase2_cap_bps;
         double demand = in_p2 ? phase2_demand_bps : phase1_demand_bps;
         double send_bps = (demand < (double)bwe.target_bps) ? demand : (double)bwe.target_bps;
         byte_credit += send_bps * ((double)frame_us / 1e6) / 8.0;
@@ -1063,6 +1097,7 @@ static void run_two_phase_link_sim(double rtt_ms,
                 if (in_p2) out->phase2_lost_pkts++;
                 continue;
             }
+            if (in_p2) out->phase2_admitted_bytes += sz;
             queue_drain_us += ser_us;
             double q_ms = (double)(queue_drain_us - send_us) / 1000.0;
             if (in_p2 && q_ms > out->phase2_peak_q_ms) out->phase2_peak_q_ms = q_ms;
@@ -1175,6 +1210,23 @@ static void run_two_phase_link_sim(double rtt_ms,
     out->phase2_end_target_bps = bwe.target_bps;
 }
 
+/* A small moving region on a fast link can sustain a large unused budget.
+ * Keep demand constant across the step. A reduction in encoder demand alone
+ * must not qualify as successful congestion control. */
+static void test_capacity_step_with_unused_budget(void)
+{
+    const double rtts[] = {5.0, 20.0, 80.0, 120.0};
+    for (size_t i = 0; i < sizeof(rtts) / sizeof(rtts[0]); ++i) {
+        wan_sim_res_t step;
+        run_two_phase_link_sim(rtts[i], 40e6, 120.0, 25000000u,
+                               5.0, 2.4e6, 2e6, 6.0, 2.4e6, &step);
+        CHECK(step.phase1_end_target_bps >= 10000000u);
+        CHECK(step.phase2_peak_q_ms < 95.0);
+        CHECK(step.phase2_lost_pkts == 0u);
+        CHECK(step.phase2_admitted_bytes * 8.0 >= 6.0 * 1.70e6);
+    }
+}
+
 static void test_wan_app_limited_burst_and_lan_ramp(void)
 {
     tailrtc_bwe_t rtt_bwe;
@@ -1230,17 +1282,17 @@ static void test_wan_app_limited_burst_and_lan_ramp(void)
      * then sudden 60 Mbps CBR burst for 5 s. */
     wan_sim_res_t wan;
     run_two_phase_link_sim(107.0, 22e6, 150.0, 60000000u,
-                           10.0, 12e6, 5.0, 60e6, &wan);
+                           10.0, 12e6, 0.0, 5.0, 60e6, &wan);
 
     /* High-capacity 107 ms WAN (50 Mbps): ramps when video demands it */
     wan_sim_res_t wan_hi;
     run_two_phase_link_sim(107.0, 50e6, 150.0, 60000000u,
-                           5.0, 12e6, 5.0, 45e6, &wan_hi);
+                           5.0, 12e6, 0.0, 5.0, 45e6, &wan_hi);
 
     /* LAN (5 ms RTT, 100 Mbps): fast ramp preserved */
     wan_sim_res_t lan;
     run_two_phase_link_sim(5.0, 100e6, 150.0, 60000000u,
-                           4.0, 12e6, 3.0, 60e6, &lan);
+                           4.0, 12e6, 0.0, 3.0, 60e6, &lan);
 
     CHECK(wan.phase1_end_target_bps <= 27000000u);
     CHECK(wan.phase2_lost_pkts <= 25u);
@@ -1262,10 +1314,12 @@ int main(void)
     test_severe_congestion_high_send_low_ack();
     test_reordered_twcc_after_ring_wraparound();
     test_owd_slow_queue_ramp_vs_route_shift();
+    test_shifted_bursts_keep_budget();
     test_semi_idle_occluded_space_app_nap();
     test_semi_idle_slow_204_to_200_bottleneck();
     test_initial_rtt_bwe_start();
     test_restore_bitrate_limits();
+    test_capacity_step_with_unused_budget();
     test_wan_app_limited_burst_and_lan_ramp();
     printf("test_bwe: PASS\n");
     return 0;

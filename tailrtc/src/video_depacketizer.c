@@ -635,12 +635,14 @@ typedef enum {
     SCAN_NONE = 0,
     SCAN_COMPLETE_AT_NEXT,   /* [next_seq .. out_end] is a complete frame */
     SCAN_BROKEN_AT_NEXT,     /* [next_seq .. out_end] ended without M=1 before new ts/ssrc */
+    SCAN_DEFER_GAP,          /* caller may have an outstanding NACK */
     SCAN_RECOVER_PAST_GAP    /* later proven-complete frame starts at out_start */
 } scan_result_t;
 
 static scan_result_t scan_ring(const tailrtc_vdep_t *vdep,
                                uint16_t *out_start,
-                               uint16_t *out_end)
+                               uint16_t *out_end,
+                               uint16_t *missing_seq)
 {
     if (!vdep->has_next_seq || vdep->buffered_count == 0u) {
         return SCAN_NONE;
@@ -687,6 +689,7 @@ static scan_result_t scan_ring(const tailrtc_vdep_t *vdep,
 
     uint32_t limit = (uint32_t)span + 1u;
     uint32_t offset = 0u;
+    int deferred = 0;
     while (offset < limit) {
         uint16_t run_start = (uint16_t)(scan_begin + offset);
         const vdep_slot_t *rs = slot_at_const(vdep, run_start);
@@ -725,15 +728,25 @@ static scan_result_t scan_ring(const tailrtc_vdep_t *vdep,
             int prev_boundary = (prev != NULL && (prev->ts != run_ts || prev->ssrc != run_ssrc));
             int kf_boundary = (rs->starts_param_set && has_kf);
             if (prev_boundary || kf_boundary) {
-                *out_start = run_start;
-                *out_end = run_end;
-                return SCAN_RECOVER_PAST_GAP;
+                if (missing_seq && !kf_boundary && vdep->buffered_count * 4u < vdep->max_packets * 3u) {
+                    /* Keep looking: an independent keyframe may already be
+                     * complete behind one or more dependent pictures. */
+                    deferred = 1;
+                } else {
+                    *out_start = run_start;
+                    *out_end = run_end;
+                    return SCAN_RECOVER_PAST_GAP;
+                }
             }
         }
 
         offset += run_len > 0u ? run_len : 1u;
     }
 
+    if (deferred) {
+        *missing_seq = first_gap;
+        return SCAN_DEFER_GAP;
+    }
     return SCAN_NONE;
 }
 
@@ -950,11 +963,17 @@ int tailrtc_vdep_push_rtp(tailrtc_vdep_t *vdep, const uint8_t *pkt, size_t len)
     }
 
     uint16_t dummy_s = 0u, dummy_e = 0u;
-    scan_result_t sr = scan_ring(vdep, &dummy_s, &dummy_e);
+    scan_result_t sr = scan_ring(vdep, &dummy_s, &dummy_e, NULL);
     return (sr != SCAN_NONE) ? TAILRTC_VDEP_FRAME_READY : TAILRTC_VDEP_OK;
 }
 
 int tailrtc_vdep_pop_frame(tailrtc_vdep_t *vdep, tailrtc_vdep_frame_t *out_frame)
+{
+    return tailrtc_vdep_pop_frame_guarded(vdep, out_frame, NULL);
+}
+
+int tailrtc_vdep_pop_frame_guarded(tailrtc_vdep_t *vdep, tailrtc_vdep_frame_t *out_frame,
+                                   uint16_t *missing_seq)
 {
     if (!vdep || !out_frame) {
         return TAILRTC_VDEP_ERR_INVALID_ARG;
@@ -964,7 +983,8 @@ int tailrtc_vdep_pop_frame(tailrtc_vdep_t *vdep, tailrtc_vdep_frame_t *out_frame
     for (;;) {
         uint16_t start_seq = 0u;
         uint16_t end_seq = 0u;
-        scan_result_t sr = scan_ring(vdep, &start_seq, &end_seq);
+        scan_result_t sr = scan_ring(vdep, &start_seq, &end_seq, missing_seq);
+        if (sr == SCAN_DEFER_GAP) return TAILRTC_VDEP_GAP;
 
         if (sr == SCAN_NONE) {
             vdep->stats.buffered_packets = vdep->buffered_count;
