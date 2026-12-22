@@ -432,7 +432,8 @@ final class AppUpdater {
     private func handOffAndSwap(staged: (stageDir: URL, extractedApp: URL), target: InstalledAppBundle) {
         KeychainHandoff.setFrozen(true)
         DispatchQueue.global(qos: .userInitiated).async {
-            let items = KeychainHandoff.readItems()
+            // 跳过损坏的旧记录，否则一条坏数据会让其余条目每次更新都弹窗。
+            let items = KeychainHandoff.readItems().filter(KeychainHandoff.isValid)
             let handedOff = KeychainHandoff.send(items, to: staged.extractedApp)
             // 超时或中途失败时，新版可能已经写了一部分。
             if !handedOff { _ = KeychainHandoff.overwrite(items) }

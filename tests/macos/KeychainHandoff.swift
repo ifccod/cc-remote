@@ -96,8 +96,9 @@ case KeychainHandoff.argument:
     // 假装卡死的新版。
     if Bundle.main.object(forInfoDictionaryKey: "TestHang") != nil { while true { sleep(60) } }
     KeychainHandoff.adopt()
-case "seed":
-    for item in items {
+case "seed", "seed-broken":
+    let broken = KeychainHandoff.Item(service: KeychainHandoff.viewerService, account: "broken", data: Data("{}".utf8))
+    for item in args[0] == "seed" ? items : [broken] {
         let attributes: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: item.service,
                                          kSecAttrAccount as String: item.account, kSecValueData as String: item.data]
         guard SecItemAdd(attributes as CFDictionary, nil) == errSecSuccess else { fail("写入测试条目") }

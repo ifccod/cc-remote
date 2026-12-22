@@ -134,5 +134,12 @@ pkill -9 -f "tailremote-updater.*$work/" 2>/dev/null || true
 clean_stage
 expect 0 "$work/v1/CC远程.app/Contents/MacOS/LanRemote" read
 
+echo "8. 混有损坏的旧记录，其余照常交接"
+fresh
+"$exe" seed-broken
+"$exe" install success "$work/v2.zip" 2.0.0
+wait_version 2.0.0; expect 0 "$exe" read
+[[ $("$exe" count) == 4 ]] || { echo "  失败：条目数量变了"; exit 1; }
+
 [[ "$(HOME=$real_home security list-keychains -d user)" == "$real_list" ]] || { echo "失败：真实钥匙串列表变了"; exit 1; }
 echo "密钥交接测试通过"
