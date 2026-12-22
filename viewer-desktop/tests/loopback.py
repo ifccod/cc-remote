@@ -186,19 +186,24 @@ class Host:
                     if tamper in ("answer", "nul"):
                         answer += ("\0" if tamper == "nul" else "") + "a=x-injected\r\n"
                     self.reply(200, {"sessionID": "mock_1-A", "sdp": answer}, **extra)
+                elif self.path == "/api/clipboard" and self.allowed():
+                    host.clip = body["text"] + "!"
+                    self.reply(200)
                 elif self.path == "/api/pairing/request" and self.allowed():
                     self.reply(200, host.identity.request(body))
                 elif self.path.endswith("/reveal") and self.allowed():
                     assert self.path == f"/api/pairing/{host.identity.pending['id']}/reveal"
                     host.identity.reveal(body["nonce"])
                     self.reply(200)
-                elif not self.path.startswith(("/api/offer", "/api/pairing/")):
+                elif not self.path.startswith(("/api/offer", "/api/pairing/", "/api/clipboard")):
                     raise AssertionError("意外请求 " + self.path)
 
             def do_GET(self):
                 self.body()  # 连接会复用，清掉上一个请求留下的内容
                 if self.path == "/api/pairing" and self.allowed():
                     self.reply(200, host.identity.poll(self.headers["X-TailRemote-Pairing-Device-ID"]))
+                elif self.path == "/api/clipboard" and self.allowed():
+                    self.reply(200, {"text": host.clip})
                 elif self.path == "/api/status" and self.allowed():
                     pairing = {}
                     if host.identity and host.identity.tamper != "silent":
@@ -403,7 +408,7 @@ def main():
         assert any(k.startswith("0700020000") for k in keys), keys
         assert host.retired == ["/api/sessions/mock_1-A"]
         host.close()
-        print(f"{codec} 画面、声音、键鼠和结束会话通过，首帧 {r['firstMs']} ms，最长间隔 {r['maxGapMs']} ms")
+        print(f"{codec} 画面、声音、键鼠、剪贴板和结束会话通过，首帧 {r['firstMs']} ms，最长间隔 {r['maxGapMs']} ms")
 
     host = Host(media, "H264")
     for code, word in (("WRONG1", "口令"), ("REDIRECT", "307"), ("", "需要验证")):

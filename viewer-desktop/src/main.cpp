@@ -1,9 +1,13 @@
 // CC 远程控制端（Windows / Linux）：输入地址，连上主机，显示画面，发送键鼠。
 #include "api.h"
+#include "clipboard.h"
 #include "session.h"
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 #include <backends/imgui_impl_sdl3.h>
 #include <backends/imgui_impl_sdlrenderer3.h>
 #include <imgui.h>
@@ -29,6 +33,7 @@ struct Connection {
     std::atomic<bool> cancelled{false};
     std::unique_ptr<HostApi> api;
     std::unique_ptr<Session> session;
+    std::unique_ptr<ClipboardSync> clipboard;  // 画面出来后由界面线程创建
     HostInfo host;
     std::string sessionID, title, codec;
     bool verified = false;  // 本次会话的主机身份已由证书或配对签名核实
@@ -48,6 +53,7 @@ struct Connection {
     // 后台结束会话，不让界面等网络。
     static void close(std::shared_ptr<Connection> c) {
         c->cancelled = true;
+        if (c->clipboard) c->clipboard->stop();
         std::thread([c = std::move(c)]() mutable {
             for (;;) {
                 std::unique_lock lock(c->mutex);
@@ -55,6 +61,7 @@ struct Connection {
                 lock.unlock();
                 SDL_Delay(20);
             }
+            c->clipboard.reset();
             c->session.reset();
             std::lock_guard lock(c->apiMutex);
             if (c->api && !c->sessionID.empty()) c->api->retire(c->sessionID);
@@ -175,6 +182,28 @@ std::string findFont() {
     return "";
 }
 
+// 本机剪贴板里可以交给主机的文本。密码管理器标记的内容不离开本机。
+std::optional<std::string> shareableText() {
+#ifdef _WIN32
+    if (IsClipboardFormatAvailable(RegisterClipboardFormatW(L"ExcludeClipboardContentFromMonitorProcessing"))) return std::nullopt;
+    if (const UINT history = RegisterClipboardFormatW(L"CanIncludeInClipboardHistory"); IsClipboardFormatAvailable(history)) {
+        if (!OpenClipboard(nullptr)) return std::nullopt;
+        const HANDLE h = GetClipboardData(history);
+        const DWORD* allowed = h && GlobalSize(h) >= sizeof(DWORD) ? (const DWORD*)GlobalLock(h) : nullptr;
+        const bool secret = allowed && *allowed == 0;
+        if (allowed) GlobalUnlock(h);
+        CloseClipboard();
+        if (secret) return std::nullopt;
+    }
+#else
+    if (SDL_HasClipboardData("x-kde-passwordManagerHint")) return std::nullopt;
+#endif
+    char* text = SDL_GetClipboardText();
+    std::string out = text ? text : "";
+    SDL_free(text);
+    return out;
+}
+
 uint8_t remoteMods(SDL_Keymod m) {
     return (uint8_t)((m & SDL_KMOD_SHIFT ? RemoteInput::Shift : 0) | (m & SDL_KMOD_CTRL ? RemoteInput::Control : 0) |
                      (m & SDL_KMOD_ALT ? RemoteInput::Alt : 0) | (m & SDL_KMOD_GUI ? RemoteInput::Meta : 0) |
@@ -264,6 +293,15 @@ private:
         }
     }
 
+    // 把本机新复制的文本交给主机。只在窗口有焦点、也就是正在控制主机时调用。
+    void pushClipboard() {
+        if (streaming() && connection_->clipboard && (SDL_GetWindowFlags(window_) & SDL_WINDOW_INPUT_FOCUS)) connection_->clipboard->push(clipChange_, shareableText);
+    }
+
+    void pullClipboard() {
+        if (connection_->clipboard) connection_->clipboard->pull(clipChange_);
+    }
+
     void openAudio(Session& session) {
         if (!session.hasAudio()) return;
         const SDL_AudioSpec spec = {SDL_AUDIO_F32, 2, 48000};
@@ -313,6 +351,13 @@ private:
             if (!live_ && session.ready()) {
                 live_ = true;
                 openAudio(session);
+                if (shareClipboard_) {
+                    Connection* c = connection_.get();  // 会话结束时先停掉同步再释放
+                    c->clipboard = std::make_unique<ClipboardSync>(
+                        [c] { std::lock_guard lock(c->apiMutex); return c->api->clipboard(); },
+                        [c](const std::string& text) { std::lock_guard lock(c->apiMutex); c->api->setClipboard(text); }, wakeUp);
+                    pushClipboard();
+                }
                 input_.wheelPhase = connection_->host.inputFeatures.count("wheel-phase") > 0;
                 SDL_SetWindowTitle(window_, (connection_->title + " - CC 远程").c_str());
                 SDL_SetWindowKeyboardGrab(window_, (SDL_GetWindowFlags(window_) & SDL_WINDOW_INPUT_FOCUS) != 0);
@@ -323,6 +368,8 @@ private:
                 status_.clear();
             }
             if (!live_ && SDL_GetTicks() - started_ > 25000) throw ViewerError("未收到画面或输入通道未就绪，请检查 UDP 网络后重试。");
+            if (connection_->clipboard)
+                if (std::optional<std::string> text = connection_->clipboard->take(clipChange_)) SDL_SetClipboardText(text->c_str());
             if (connection_->pairChanged.exchange(false)) {
                 interface_ = bar_ = true;
                 barUntil_ = SDL_GetTicks() + 8000;
@@ -379,6 +426,10 @@ private:
     void handle(const SDL_Event& e) {
         if (e.type == wakeEvent) return;
         if (e.type == SDL_EVENT_QUIT) { quit_ = true; return; }
+        if (e.type == SDL_EVENT_CLIPBOARD_UPDATE) {
+            if (!e.clipboard.owner) { ++clipChange_; pushClipboard(); }  // 自己写入的不算
+            return;
+        }
         if (!streaming()) {
             ImGui_ImplSDL3_ProcessEvent(&e);
             interface_ = true;
@@ -400,6 +451,8 @@ private:
         case SDL_EVENT_KEY_DOWN:
         case SDL_EVENT_KEY_UP:
             input_.key(e.key.scancode, e.key.down, remoteMods(e.key.mod), e.key.repeat);
+            // 有的 Wayland 桌面不许失去焦点的窗口写剪贴板，所以在远端按下复制时也取一次。
+            if (e.key.down && (e.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI)) && (e.key.scancode == SDL_SCANCODE_C || e.key.scancode == SDL_SCANCODE_X)) pullClipboard();
             break;
         case SDL_EVENT_MOUSE_MOTION:
             if (!overBar_) { SDL_FPoint p = remote(e.motion.x, e.motion.y); input_.move(p.x, p.y, mods); }
@@ -418,9 +471,11 @@ private:
             input_.release();
             SDL_SetWindowKeyboardGrab(window_, false);
             SDL_ShowCursor();
+            pullClipboard();
             break;
         case SDL_EVENT_WINDOW_FOCUS_GAINED:
             SDL_SetWindowKeyboardGrab(window_, true);
+            pushClipboard();
             break;
         case SDL_EVENT_WINDOW_MOUSE_LEAVE:
             SDL_ShowCursor();
@@ -466,6 +521,7 @@ private:
         ImGui::TextUnformatted("访问口令（Tailscale 和已配对的主机不用填）");
         ImGui::SetNextItemWidth(-1);
         go |= ImGui::InputText("##code", code_, sizeof(code_), ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_Password);
+        ImGui::Checkbox("同步剪贴板文本", &shareClipboard_);
         ImGui::EndDisabled();
         ImGui::Spacing();
         if (busy) {
@@ -550,9 +606,10 @@ private:
     std::shared_ptr<Connection> connection_;
     std::string status_, forget_;
     char address_[512] = "", code_[512] = "";
+    int64_t clipChange_ = 0;  // 本机剪贴板的变化次数
     Uint64 started_ = 0, barUntil_ = 0;
     SDL_FRect barRect_ = {};
-    bool live_ = false, bar_ = false, canPair_ = false, muted_ = false, overBar_ = false, interface_ = true, quit_ = false;
+    bool live_ = false, bar_ = false, canPair_ = false, muted_ = false, shareClipboard_ = true, overBar_ = false, interface_ = true, quit_ = false;
 };
 }  // namespace
 

@@ -122,6 +122,9 @@ int main(int argc, char** argv) {
         }
         listener.finish();
         out["audio"] = {{"chunks", listener.chunks}, {"audible", listener.audible}, {"tones", listener.tones}};
+        const std::string copied = "剪贴板 \"引号\"\n第二行\t😀";
+        api->setClipboard(copied);
+        if (api->clipboard() != copied + "!") throw ViewerError("剪贴板往返内容不符");
         const tailrtc_client_stats_t s = session.stats();
         out["lost"] = s.packets_lost;
         out["nacks"] = s.nacks_sent;

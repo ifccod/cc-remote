@@ -197,6 +197,13 @@ Answer HostApi::offer(const Display& display, const std::string& sdp, const std:
     return a;
 }
 
+std::string HostApi::clipboard() { return field<std::string>(object(request("GET", "api/clipboard")), "text", ""); }
+
+void HostApi::setClipboard(const std::string& text) {
+    const std::string body = json{{"text", text}}.dump(-1, ' ', false, json::error_handler_t::replace);
+    request("POST", "api/clipboard", &body);
+}
+
 void HostApi::retire(const std::string& sessionID) noexcept {
     try {
         if (validSession(sessionID)) request("DELETE", "api/sessions/" + sessionID);

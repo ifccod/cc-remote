@@ -37,6 +37,9 @@ public:
     Answer offer(const Display& display, const std::string& sdp, const std::string& codec);
     void retire(const std::string& sessionID) noexcept;
 
+    std::string clipboard();  // 主机剪贴板里的文本，可能为空
+    void setClipboard(const std::string& text);
+
     bool paired() const { return pairing_.has_value(); }
     std::string requestPairing();  // 返回要与主机核对的 6 位码
     bool pollPairing();            // 主机已允许时保存配对并返回 true

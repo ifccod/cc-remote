@@ -1,9 +1,12 @@
 #include "api.h"
 #include "audio.h"
+#include "clipboard.h"
 #include "gate.h"
 #include "input.h"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -165,6 +168,83 @@ static void jitter() {
         }
 }
 
+static void clipboard() {
+    std::mutex m;  // 保护 host
+    std::string host = "旧内容";
+    std::atomic<int> posts{0}, gets{0}, delay{0};
+    std::atomic<bool> fail{false};
+    ClipboardSync sync([&] { ++gets; std::lock_guard lock(m); return host; },
+                       [&](const std::string& text) {
+                           ++posts;
+                           std::this_thread::sleep_for(std::chrono::milliseconds(delay));
+                           if (fail) throw ViewerError("x");
+                           std::lock_guard lock(m);
+                           host = text;
+                       }, [] {});
+    auto copy = [](std::string s) { return [s]() -> std::optional<std::string> { return s; }; };
+    auto settle = [](int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); };
+    auto remote = [&](const char* s) { std::lock_guard lock(m); host = s; };
+    auto is = [&](const char* s) { std::lock_guard lock(m); return host == s; };
+
+    sync.push(0, copy("本机"));  // 连接前就有的内容也要上传，只传一次
+    sync.push(0, copy("本机"));
+    settle(100);
+    CHECK(posts == 1 && is("本机"));
+    sync.pull(0);
+    settle(400);
+    CHECK(gets == 1 && !sync.take(0));  // 主机没有新内容
+    remote("远端");
+    sync.pull(0);
+    settle(400);
+    CHECK(sync.take(0) == "远端" && !sync.take(0));
+    sync.push(0, [] { CHECK(false); return std::nullopt; });  // 刚从主机取回的不再传回去
+    remote("远端2");
+    sync.pull(0);
+    settle(400);
+    CHECK(!sync.take(1));  // 拉取期间本机又复制过，不能覆盖
+
+    delay = 200;  // 上传没完就拉：先传完再拉，不会取回旧内容；连续复制只留最新
+    sync.push(1, copy("甲"));
+    settle(50);
+    sync.push(2, copy("乙"));
+    sync.push(3, copy("丙"));
+    sync.pull(3);
+    settle(900);
+    CHECK(posts == 3 && is("丙") && !sync.take(3));
+    delay = 0;
+
+    const int before = gets;  // 马上又回到窗口，拉取作废
+    remote("远端3");
+    sync.pull(3);
+    settle(50);
+    sync.push(3, copy(""));
+    settle(400);
+    CHECK(gets == before && !sync.take(3));
+
+    sync.push(4, [] { return std::nullopt; });  // 敏感、空和超长的不上传，但不影响拉取
+    sync.push(5, copy(""));
+    sync.push(6, copy(std::string(ClipboardSync::kMaxBytes + 1, 'x')));
+    sync.pull(6);
+    settle(400);
+    CHECK(posts == 3 && sync.take(6) == "远端3");
+
+    fail = true;  // 没传成功的本机内容不能被主机的覆盖，下次再传
+    sync.push(7, copy("丁"));
+    remote("远端4");
+    sync.pull(7);
+    settle(400);
+    CHECK(posts == 4 && !sync.take(7));
+    fail = false;
+    sync.push(7, copy("丁"));
+    settle(100);
+    CHECK(posts == 5 && is("丁"));
+    sync.stop();
+    sync.push(8, copy("戊"));
+    sync.pull(8);
+    settle(300);
+    CHECK(posts == 5);
+}
+
 static void responses() {
     const HostInfo h = HostInfo::parse(R"({"name":"x","platform":"macos","inputFeatures":["wheel-phase",1],"displays":[
         {"id":"v","pixelWidth":800,"pixelHeight":600,"isVirtual":true,"primary":true},{"id":"bad","pixelWidth":0,"pixelHeight":1},
@@ -185,6 +265,7 @@ int main(int argc, char** argv) {
     inputs(argv[1]);
     gates();
     jitter();
+    clipboard();
     responses();
     std::puts("控制端单元测试通过");
 }
