@@ -396,7 +396,7 @@ int main() {
         si.cb = sizeof(si);
         PROCESS_INFORMATION pi{};
         CHECK(CreateProcessW(psExe.c_str(), liveCleanup.commandLine.data(), nullptr, nullptr, FALSE,
-                             CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+                             installer::kCleanupProcessFlags,
                              liveCleanup.environmentBlock.data(), stage.c_str(), &si, &pi) != 0);
         DWORD waitRc = WaitForSingleObject(pi.hProcess, 15000);
         DWORD exitCode = 1;

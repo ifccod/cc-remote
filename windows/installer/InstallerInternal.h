@@ -67,6 +67,9 @@ inline std::vector<wchar_t> buildChildEnvironmentBlock(
     return block;
 }
 
+// No DETACHED_PROCESS: without a console powershell.exe exits 0 without running the script.
+constexpr DWORD kCleanupProcessFlags = CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT;
+
 inline DeferredUninstallCleanup buildDeferredUninstallCleanup(
     const std::wstring &psExe,
     DWORD waitPid,

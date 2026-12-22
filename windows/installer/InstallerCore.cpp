@@ -663,9 +663,6 @@ bool performUninstall(std::wstring &errOut, uint32_t *codeOut) {
         // Elevated deferred cleanup: wait for the setup UI (or self) to exit, then delete
         // TailRemote.exe / legacy Uninstall.exe and remove targetDir only if empty.
         auto legacyUninstall = fs::join(targetDir, L"Uninstall.exe");
-        MoveFileExW(hostExe.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
-        MoveFileExW(legacyUninstall.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
-
         DWORD waitPid = gSetupUiPid ? gSetupUiPid : GetCurrentProcessId();
         wchar_t sysDir[MAX_PATH]{};
         GetSystemDirectoryW(sysDir, ARRAYSIZE(sysDir));
@@ -677,10 +674,14 @@ bool performUninstall(std::wstring &errOut, uint32_t *codeOut) {
         si.cb = sizeof(si);
         PROCESS_INFORMATION pi{};
         if (CreateProcessW(psExe.c_str(), cleanup.commandLine.data(), nullptr, nullptr, FALSE,
-                           DETACHED_PROCESS | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
-                           cleanup.environmentBlock.data(), nullptr, &si, &pi)) {
+                           installer::kCleanupProcessFlags,
+                           cleanup.environmentBlock.data(), sysDir, &si, &pi)) {
             CloseHandle(pi.hThread);
             CloseHandle(pi.hProcess);
+        } else {
+            // Fallback only: a pending reboot delete would also remove a copy reinstalled before the reboot.
+            MoveFileExW(hostExe.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
+            MoveFileExW(legacyUninstall.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
         }
     }
     (void)errOut;
