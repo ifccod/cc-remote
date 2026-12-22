@@ -244,6 +244,66 @@ jobs:
           path: dist/tailremote-*.pkg.tar.zst
           if-no-files-found: error
 
+  ubuntu-host:
+    name: Ubuntu GNOME Host & .deb (${{ matrix.ubuntu }})
+    needs: changes
+    if: needs.changes.outputs.linux == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        ubuntu: ['24.04', '26.04']
+    container: ubuntu:${{ matrix.ubuntu }}
+    env:
+      ESBUILD_VERSION: '0.28.2'
+    steps:
+      - name: Install dependencies
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            build-essential cmake ninja-build pkg-config dpkg-dev file git ca-certificates curl npm python3 python3-cryptography \
+            libwayland-dev wayland-protocols libpipewire-0.3-dev libsystemd-dev libssl-dev libx264-dev \
+            gnome-shell dbus pipewire wireplumber libgl1-mesa-dri python3-gi gir1.2-gtk-4.0 libglib2.0-bin
+
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Test capture, input and clipboard in a headless GNOME Shell (ASan/UBSan)
+        run: |
+          cmake -S linux -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
+          cmake --build build-asan --target test_gnome
+          useradd -m tester
+          chmod -R a+rX "$PWD"
+          for run in 1 2 3; do
+            su tester -c "timeout 180 '$PWD/linux/tests/test_gnome.sh' '$PWD/build-asan/test_gnome'"
+          done
+
+      - name: Build, test and package
+        run: |
+          cmake -S linux -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DTAILREMOTE_ENABLE_X264=ON
+          cmake --build build
+          ctest --test-dir build --output-on-failure
+          npm install --prefix /opt/esbuild --ignore-scripts "esbuild@$ESBUILD_VERSION"
+          version=$(sed -n 's/.*set(TAILREMOTE_VERSION "\(.*\)").*/\1/p' linux/CMakeLists.txt)
+          ESBUILD_PATH=/opt/esbuild/node_modules/@esbuild/linux-x64/bin/esbuild \
+            linux/packaging/deb/build-deb.sh build "$version" dist
+
+      - name: Install the package and run it
+        run: |
+          apt-get install -y -qq ./dist/*.deb
+          tailremote --version
+          python3 tests/host/pairing_contract.py --launch /usr/bin/tailremote
+          test -f /usr/share/tailremote/web/index.html
+          apt-get purge -y -qq tailremote
+          test ! -e /usr/bin/tailremote
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: linux-ubuntu${{ matrix.ubuntu }}-x86_64-preview
+          path: dist/*.deb
+          if-no-files-found: error
+
   macos-tests:
     name: macOS HostHTTPServerTests
     needs: changes

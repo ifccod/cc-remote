@@ -3,6 +3,7 @@
 #endif
 
 #include "tr_capture_internal.h"
+#include "gnome/tr_gnome.h"
 #include "wlr-screencopy-unstable-v1-client-protocol.h"
 
 #include <errno.h>
@@ -387,6 +388,12 @@ tr_capture_t *tr_capture_create(const char *display_id, int target_fps,
     if (!cap) {
         return NULL;
     }
+    if (tr_gnome_detect()) {
+        cap->gnome = tr_gnome_capture_create(display_id, target_fps, on_frame, userdata);
+        if (cap->gnome) return cap;
+        free(cap);
+        return NULL;
+    }
     for (int i = 0; i < TR_BUF_SLOTS; i++) {
         cap->bufs[i].fd    = -1;
         cap->dmabufs[i].fd = -1;
@@ -422,6 +429,7 @@ tr_capture_t *tr_capture_create(const char *display_id, int target_fps,
 }
 
 int tr_capture_start(tr_capture_t *cap) {
+    if (cap && cap->gnome) return tr_gnome_capture_start(cap->gnome);
     if (!cap || cap->started) {
         return -1;
     }
@@ -438,6 +446,10 @@ int tr_capture_start(tr_capture_t *cap) {
 }
 
 void tr_capture_stop(tr_capture_t *cap) {
+    if (cap && cap->gnome) {
+        tr_gnome_capture_stop(cap->gnome);
+        return;
+    }
     if (!cap || !cap->started) {
         return;
     }
@@ -453,6 +465,10 @@ void tr_capture_set_show_cursor(tr_capture_t *cap, bool show) {
     if (!cap) {
         return;
     }
+    if (cap->gnome) {
+        tr_gnome_capture_show_cursor(cap->gnome, show);
+        return;
+    }
     bool changed = (atomic_exchange(&cap->show_cursor, show) != show);
     tr_capture_sync_cursor_hide(cap);
     if (changed) {
@@ -462,7 +478,7 @@ void tr_capture_set_show_cursor(tr_capture_t *cap, bool show) {
 }
 
 void tr_capture_disable_dmabuf(tr_capture_t *cap) {
-    if (!cap) {
+    if (!cap || cap->gnome) {
         return;
     }
     if (!atomic_exchange(&cap->dmabuf_disabled, true)) {
@@ -475,12 +491,21 @@ void tr_capture_request_settle(tr_capture_t *cap) {
     if (!cap) {
         return;
     }
+    if (cap->gnome) {
+        tr_gnome_capture_settle(cap->gnome);
+        return;
+    }
     atomic_store(&cap->settle_req, true);
     wake_capture_thread(cap);
 }
 
 void tr_capture_destroy(tr_capture_t *cap) {
     if (!cap) {
+        return;
+    }
+    if (cap->gnome) {
+        tr_gnome_capture_destroy(cap->gnome);
+        free(cap);
         return;
     }
     tr_capture_stop(cap);

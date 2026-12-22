@@ -1,6 +1,7 @@
 #pragma once
 
 #include "tr_input.h"
+#include "gnome/tr_gnome.h"
 #include "input/tr_input_hypr.h"
 #include "input/tr_input_xkb.h"
 
@@ -57,6 +58,7 @@ typedef struct tr_input_output {
 } tr_input_output_t;
 
 struct tr_input {
+    struct tr_gnome_input *gnome; /* set on GNOME; nothing below is used then */
     pthread_mutex_t lock;
 
     struct wl_display *display;
