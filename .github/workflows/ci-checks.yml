@@ -226,12 +226,12 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         run: |
           useradd -m builder
-          mkdir -p /tmp/pkg dist
-          cp linux/packaging/arch/PKGBUILD linux/packaging/arch/tailremote.install /tmp/pkg/
-          chown -R builder:builder /tmp/pkg
+          mkdir -p dist /home/builder/pkg
+          cp linux/packaging/arch/PKGBUILD linux/packaging/arch/tailremote.install /home/builder/pkg/
+          chown -R builder:builder /home/builder
           chmod -R a+rX "$PWD"
-          su - builder -c "cd /tmp/pkg && TAILREMOTE_SRC_DIR='$PWD' ESBUILD_PATH=/opt/esbuild/node_modules/@esbuild/linux-x64/bin/esbuild ESBUILD_VERSION=0.28.2 makepkg -f --noconfirm"
-          cp /tmp/pkg/tailremote-*.pkg.tar.zst dist/
+          su - builder -c "cd /home/builder/pkg && TAILREMOTE_SRC_DIR='$PWD' ESBUILD_PATH=/opt/esbuild/node_modules/@esbuild/linux-x64/bin/esbuild ESBUILD_VERSION=0.28.2 makepkg -f --noconfirm"
+          cp /home/builder/pkg/tailremote-*.pkg.tar.zst dist/
 
       - name: Upload Arch preview package
         if: github.event_name == 'workflow_dispatch'
