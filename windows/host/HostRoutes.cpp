@@ -228,6 +228,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
         codecs.push("H264");
         payload.set("sameDevice", hostLocal && !test)
                .set("localSettings", hostLocal);
+        writePairingStatus(state, payload);
         auto screens = payload.addArr("displays");
         for (auto& d : outputs) {
             auto row = screens.pushObj();
@@ -642,6 +643,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
     });
     srv.Get("/api/displays/{id}/modes",displayModeRoute);
     srv.Post("/api/displays/{id}/mode",displayModeRoute);
+    registerPairingRoutes(srv, isDirect, state);
     registerSessionRoutes(srv, isDirect, state);
     srv.Get("/icon-180.png", [web](const Req&, Res& res){
         if (res.file(fs::join(web, L"icon-180.png"), "image/png")) return;
@@ -653,11 +655,11 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
     auto serveIndexHtml = [&, web, isDirect, buildStatusDoc](const Req& r, Res& res) {
         bool allowInline = !isDirect;
         if (isDirect) {
-            std::string tok;
-            { std::lock_guard lock(mutex); tok = directCfg.token; }
+            bool authorized = false;
+            { std::lock_guard lock(mutex); authorized = isDirectAuthorizedLocked(r, state); }
             auto sc = res.headers.find("Set-Cookie");
             bool bootstrapped = (sc != res.headers.end() && sc->second.find("Max-Age=0") == std::string::npos);
-            allowInline = bootstrapped || isDirectCookieValid(r, tok);
+            allowInline = bootstrapped || authorized;
         }
         if (allowInline && r.method == "GET") {
             std::string html = readSmallFile(fs::join(web, L"index.html"));

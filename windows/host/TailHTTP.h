@@ -34,6 +34,10 @@ TransferPacer& globalTransferPacer();
 using Fields = tv::FlatMap<std::string, std::string>;
 struct Request {
     std::string method, path, segment, body, remote_addr;
+    std::string target; // path and query exactly as sent
+    // Set by the hooks below, which only see a const request.
+    mutable bool proofPending = false;
+    mutable std::string pairedDevice;
     int remote_port{};
     uint64_t contentLength{};
     Fields headers, params;
@@ -71,6 +75,8 @@ public:
     void Post(std::string path, Handler h) { routes.push_back({"POST", std::move(path), std::move(h), {}}); }
     void Post(std::string path, StreamHandler h) { routes.push_back({"POST", std::move(path), {}, std::move(h)}); }
     void set_pre_routing_handler(PreRoute h) { pre = std::move(h); }
+    // Runs after a matched request's body is read. Streaming routes get it before their body.
+    void set_body_handler(PreRoute h) { afterBody = std::move(h); }
     void mount(const std::wstring& path);
     int bind_to_any_port(const char* address) { return bind(address, 0); }
     bool bind_to_port(const char* address, int port) { return bind(address, port) > 0; }
@@ -83,7 +89,7 @@ private:
     bool staticFile(const std::string&, Response&) const;
     std::wstring root;
     std::vector<Route> routes;
-    PreRoute pre;
+    PreRoute pre, afterBody;
     bool wsaOk_ = false;
     SOCKET listener = INVALID_SOCKET;
     std::atomic<bool> stopping_{false};

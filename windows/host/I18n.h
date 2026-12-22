@@ -124,6 +124,14 @@ enum class Key {
     TimeHourAgoFmt,
     TimeDayAgoFmt,
 
+    // Device pairing
+    PairTitle,
+    PairBodyFmt, // {name}, {code}
+    TrustedDevices,
+    TrustedNone,
+    TrustedRemoveFmt, // {name}
+    HintInstallTailscale,
+
     // English-only technical errors (non-English tables omit these and fall back to kEn)
     DirectStatusNoInterface,
     DevicesLoadFailed,

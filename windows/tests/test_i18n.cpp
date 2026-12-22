@@ -57,8 +57,8 @@ static void testAllLocalesAndKeys() {
     CHECK(tr("zh-Hans", Key::Count).empty());
     CHECK(tr("pt", static_cast<Key>(9999)).empty());
     CHECK(tr("unknown-locale", Key::AppTitle) == tr("en", Key::AppTitle));
-    CHECK(tr("", Key::AppTitle) == tr("en", Key::AppTitle));
-    CHECK(tr("system", Key::AppTitle) == tr("en", Key::AppTitle));
+    CHECK(tr("", Key::AppTitle) == tr(detectSystemLanguage(), Key::AppTitle));
+    CHECK(tr("system", Key::AppTitle) == tr(detectSystemLanguage(), Key::AppTitle));
 }
 
 static void testPreferencesAndFormat() {

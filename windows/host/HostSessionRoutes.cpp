@@ -70,7 +70,6 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
     auto& rtc = state.rtc;
     auto& transfer = state.transfer;
     auto& sessions = state.sessions;
-    auto& directCfg = state.directCfg;
     auto& lastSessionError = state.lastSessionError;
     auto& lastSessionErrorAtMs = state.lastSessionErrorAtMs;
     auto& idleSince = state.idleSince;
@@ -147,7 +146,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
             std::lock_guard lock(mutex);
             if (survivingSessions() >= 8) return replyError(res, "Host session limit reached", 429);
             if (isDirect) {
-                if (!directCfg.enabled || !isDirectCookieValid(r, directCfg.token)) {
+                if (!isDirectAuthorizedLocked(r, state)) {
                     return replyError(res, "Authentication required.", 401);
                 }
                 ip = resolveDirectHostIP(r.get_header_value("Host"), owner);
@@ -177,11 +176,14 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
             if (survivingSessions() >= 8) {
                 rejectStatus = 429;
                 rejectMsg = "Host session limit reached";
-            } else if (isDirect && (!directCfg.enabled || !isDirectCookieValid(r, directCfg.token))) {
+            } else if (isDirect && !isDirectAuthorizedLocked(r, state)) {
                 rejectStatus = 401;
                 rejectMsg = "Authentication required.";
+            } else if (!r.pairedDevice.empty() && !isPaired(state, r.pairedDevice)) {
+                rejectStatus = 401;
+                rejectMsg = "Trusted device proof has been revoked.";
             } else {
-                sessions.emplace(key, Active{owner, ip, clientId, isDirect, session});
+                sessions.emplace(key, Active{owner, ip, clientId, isDirect, session, r.pairedDevice});
                 idleSince.reset();
             }
         }
@@ -237,7 +239,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
         std::vector<std::shared_ptr<Session>> displaced;
         {
             std::lock_guard lock(mutex);
-            if (isDirect && (!directCfg.enabled || !isDirectCookieValid(r, directCfg.token))) {
+            if (isDirect && !isDirectAuthorizedLocked(r, state)) {
                 sessions.erase(key);
                 return replyError(res, "Authentication required.", 401);
             }
@@ -263,6 +265,7 @@ void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state) {
         auto doc = MutJsonDoc::object();
         doc.root().set("sessionID", key)
                   .set("sdp", sdp);
+        signAnswer(state, r, res, key, offer.str("sdp"), sdp);
         reply(res, doc);
     });
     auto sessionRoute = [&, ownerOf](const Req& r, Res& res) {

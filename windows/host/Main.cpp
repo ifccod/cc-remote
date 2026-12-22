@@ -64,7 +64,7 @@ uint16_t trayApiPort() {
     return cached;
 }
 
-bool fetchTrayUpdateState(TrayUpdateState& out) {
+tv::http::ClientResponse localRequest(const wchar_t* method, const std::wstring& path) {
     const uint16_t port = trayApiPort();
     std::wstring headers = L"Origin: http://127.0.0.1:" + std::to_wstring(port) + L"\r\n";
     if (const std::string localKey = tv::settings::readLocalKey(); !localKey.empty()) {
@@ -74,12 +74,28 @@ bool fetchTrayUpdateState(TrayUpdateState& out) {
         headers += L"\r\n";
     }
     tv::http::RequestOptions opts;
-    opts.method = L"GET";
-    opts.path = L"/api/status";
+    opts.method = method;
+    opts.path = path.c_str();
     opts.headers = headers.c_str();
     opts.maxBytes = 256 * 1024;
     opts.shouldCancel = [] { return quitting.load(); };
-    auto resp = tv::http::requestDirect(L"127.0.0.1", port, opts, 500, 500, 500, 1000);
+    return tv::http::requestDirect(L"127.0.0.1", port, opts, 500, 500, 500, 1000);
+}
+
+// The tray's "Trusted devices" submenu. Item IDs start at trustedBase.
+constexpr UINT trustedBase = 100;
+struct TrustedDevice { std::string id; std::wstring name; };
+std::vector<TrustedDevice> trustedDevices() {
+    std::vector<TrustedDevice> out;
+    auto resp = localRequest(L"GET", L"/api/pairing");
+    if (!resp.transportOk || resp.truncated || resp.status != 200) return out;
+    auto doc = tv::JsonDoc::parse(resp.body);
+    doc["devices"].forEachArray([&](tv::JsonVal d) { out.push_back({d.str("id"), tv::i18n::toWide(d.str("name"))}); });
+    return out;
+}
+
+bool fetchTrayUpdateState(TrayUpdateState& out) {
+    auto resp = localRequest(L"GET", L"/api/status");
     if (!resp.transportOk || resp.truncated || resp.status != 200) return false;
     auto doc = tv::JsonDoc::parse(resp.body);
     if (!doc) return false;
@@ -253,12 +269,28 @@ LRESULT CALLBACK messages(HWND window, UINT msg, WPARAM w, LPARAM l) {
         if (!updateLabel.empty()) {
             AppendMenuW(menu, MF_STRING, 3, updateLabel.c_str());
         }
+        const auto trusted = trustedDevices();
+        HMENU trustedMenu = CreatePopupMenu(); // owned and destroyed by menu
+        for (size_t i = 0; i < trusted.size(); ++i) {
+            auto label = trusted[i].name;
+            for (size_t at = 0; (at = label.find(L'&', at)) != std::wstring::npos; at += 2) label.insert(at, 1, L'&');
+            AppendMenuW(trustedMenu, MF_STRING, trustedBase + i, label.c_str());
+        }
+        if (trusted.empty()) AppendMenuW(trustedMenu, MF_STRING | MF_GRAYED, 0, tv::i18n::tr(lang, tv::i18n::Key::TrustedNone).c_str());
+        AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(trustedMenu), tv::i18n::tr(lang, tv::i18n::Key::TrustedDevices).c_str());
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(menu, MF_STRING, 2, tv::i18n::tr(lang, tv::i18n::Key::TrayQuit).c_str());
         POINT pt{}; GetCursorPos(&pt); SetForegroundWindow(window);
         auto choice = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, window, nullptr);
         DestroyMenu(menu);
         if (choice == 1) panel();
+        if (choice >= int(trustedBase) && size_t(choice) - trustedBase < trusted.size()) {
+            const auto& device = trusted[size_t(choice) - trustedBase];
+            const auto text = tv::i18n::format(tv::i18n::tr(lang, tv::i18n::Key::TrustedRemoveFmt), L"{name}", device.name);
+            if (MessageBoxW(window, text.c_str(), tv::i18n::tr(lang, tv::i18n::Key::TrustedDevices).c_str(),
+                            MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_SETFOREGROUND) == IDYES)
+                localRequest(L"DELETE", L"/api/pairing/" + tv::i18n::toWide(device.id) + L"/revoke");
+        }
         if (choice == 3) {
             const bool inFlight = cachedUpdate.state == "downloading" ||
                                   cachedUpdate.state == "verifying" ||

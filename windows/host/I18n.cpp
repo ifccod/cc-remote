@@ -139,6 +139,12 @@ constexpr char kEnBlob[] =
     "{n}m ago\0"
     "{n}h ago\0"
     "{n}d ago\0"
+    "CC Remote pairing\0"
+    "“{name}” wants to control this computer.\r\n\r\nPairing code: {code}\r\n\r\nChoose Yes only if the other device shows the same code.\0"
+    "Trusted devices\0"
+    "None yet\0"
+    "Remove “{name}”? It will have to pair again, and its open sessions will end.\0"
+    "Install Tailscale to connect from anywhere\0"
     "Enabled, but no active network connection was found.\0"
     "Could not load devices. Press F5 to try again.\0"
     "The clipboard is busy. Please try again.\0"
@@ -239,7 +245,13 @@ constexpr char kZhHansBlob[] =
     "刚刚\0"
     "{n} 分钟前\0"
     "{n} 小时前\0"
-    "{n} 天前\0";
+    "{n} 天前\0"
+    "CC 远程配对\0"
+    "“{name}”请求控制这台电脑。\r\n\r\n配对码：{code}\r\n\r\n对方屏幕上显示的配对码相同，才点“是”。\0"
+    "可信设备\0"
+    "暂无\0"
+    "移除“{name}”？移除后它要重新配对，正在进行的连接会断开。\0"
+    "安装 Tailscale 后可从外网连接\0";
 
 constexpr char kZhHantBlob[] =
     "CC 遠端\0"
@@ -327,7 +339,13 @@ constexpr char kZhHantBlob[] =
     "剛剛\0"
     "{n} 分鐘前\0"
     "{n} 小時前\0"
-    "{n} 天前\0";
+    "{n} 天前\0"
+    "CC 遠端配對\0"
+    "「{name}」要求控制這台電腦。\r\n\r\n配對碼：{code}\r\n\r\n對方螢幕上顯示的配對碼相同，才按「是」。\0"
+    "信任的裝置\0"
+    "尚無\0"
+    "移除「{name}」？移除後它必須重新配對，進行中的連線會中斷。\0"
+    "安裝 Tailscale 後可從外網連線\0";
 
 constexpr char kJaBlob[] =
     "CC Remote\0"
@@ -415,7 +433,13 @@ constexpr char kJaBlob[] =
     "たった今\0"
     "{n}分前\0"
     "{n}時間前\0"
-    "{n}日前\0";
+    "{n}日前\0"
+    "CC Remote のペアリング\0"
+    "「{name}」がこの PC の操作を求めています。\r\n\r\nペアリングコード：{code}\r\n\r\n相手の画面に同じコードが表示されている場合のみ「はい」を選んでください。\0"
+    "信頼済みデバイス\0"
+    "まだありません\0"
+    "「{name}」を削除しますか？再度ペアリングが必要になり、接続中のセッションは終了します。\0"
+    "外出先から接続するには Tailscale をインストールしてください\0";
 
 constexpr char kKoBlob[] =
     "CC Remote\0"
@@ -503,7 +527,13 @@ constexpr char kKoBlob[] =
     "방금 전\0"
     "{n}분 전\0"
     "{n}시간 전\0"
-    "{n}일 전\0";
+    "{n}일 전\0"
+    "CC Remote 페어링\0"
+    "“{name}”이(가) 이 컴퓨터를 제어하려고 합니다.\r\n\r\n페어링 코드: {code}\r\n\r\n상대 기기에 같은 코드가 표시될 때만 ‘예’를 선택하세요.\0"
+    "신뢰하는 기기\0"
+    "아직 없음\0"
+    "“{name}”을(를) 제거할까요? 다시 페어링해야 하며 진행 중인 연결이 끊어집니다.\0"
+    "외부에서 연결하려면 Tailscale을 설치하세요\0";
 
 constexpr char kDeBlob[] =
     "CC Remote\0"
@@ -591,7 +621,13 @@ constexpr char kDeBlob[] =
     "gerade eben\0"
     "vor {n} Min.\0"
     "vor {n} Std.\0"
-    "vor {n} T.\0";
+    "vor {n} T.\0"
+    "CC Remote-Kopplung\0"
+    "„{name}“ möchte diesen Computer steuern.\r\n\r\nKopplungscode: {code}\r\n\r\nWähle nur dann „Ja“, wenn das andere Gerät denselben Code anzeigt.\0"
+    "Vertrauenswürdige Geräte\0"
+    "Noch keine\0"
+    "„{name}“ entfernen? Das Gerät muss neu gekoppelt werden, und laufende Sitzungen enden.\0"
+    "Tailscale installieren, um von überall zu verbinden\0";
 
 constexpr char kFrBlob[] =
     "CC Remote\0"
@@ -679,7 +715,13 @@ constexpr char kFrBlob[] =
     "à l’instant\0"
     "il y a {n} min\0"
     "il y a {n} h\0"
-    "il y a {n} j\0";
+    "il y a {n} j\0"
+    "Jumelage CC Remote\0"
+    "« {name} » souhaite contrôler cet ordinateur.\r\n\r\nCode de jumelage : {code}\r\n\r\nChoisissez Oui uniquement si l’autre appareil affiche le même code.\0"
+    "Appareils approuvés\0"
+    "Aucun pour l’instant\0"
+    "Supprimer « {name} » ? Il devra être jumelé à nouveau et ses sessions seront fermées.\0"
+    "Installez Tailscale pour vous connecter de partout\0";
 
 constexpr char kEsBlob[] =
     "CC Remote\0"
@@ -767,7 +809,13 @@ constexpr char kEsBlob[] =
     "ahora mismo\0"
     "hace {n} min\0"
     "hace {n} h\0"
-    "hace {n} d\0";
+    "hace {n} d\0"
+    "Emparejamiento de CC Remote\0"
+    "«{name}» quiere controlar este equipo.\r\n\r\nCódigo de emparejamiento: {code}\r\n\r\nElige Sí solo si el otro dispositivo muestra el mismo código.\0"
+    "Dispositivos de confianza\0"
+    "Ninguno todavía\0"
+    "¿Quitar «{name}»? Tendrá que emparejarse de nuevo y se cerrarán sus sesiones.\0"
+    "Instala Tailscale para conectarte desde cualquier lugar\0";
 
 constexpr char kPtBlob[] =
     "CC Remote\0"
@@ -855,7 +903,13 @@ constexpr char kPtBlob[] =
     "agora\0"
     "há {n} min\0"
     "há {n} h\0"
-    "há {n} d\0";
+    "há {n} d\0"
+    "Emparelhamento do CC Remote\0"
+    "“{name}” quer controlar este computador.\r\n\r\nCódigo de emparelhamento: {code}\r\n\r\nEscolha Sim somente se o outro dispositivo mostrar o mesmo código.\0"
+    "Dispositivos confiáveis\0"
+    "Nenhum ainda\0"
+    "Remover “{name}”? Será preciso emparelhar de novo, e as sessões abertas serão encerradas.\0"
+    "Instale o Tailscale para conectar de qualquer lugar\0";
 
 struct LocaleBlob {
     const char* data;

@@ -462,14 +462,9 @@ std::wstring defaultLocalKeyPath() {
     return fs::join(fs::parentPath(settingsPath), L"local.key");
 }
 
-bool writeLocalKey(std::string_view key, const std::wstring& pathOverride, std::string* err) {
-    if (!isValidLocalKey(key)) {
-        if (err) *err = "Invalid local key";
-        return false;
-    }
+// Atomic replace, readable only by SYSTEM, administrators and the signed-in user.
+static bool writePrivate(const std::wstring& path, bool useDefaultDir, std::string_view payload, std::string* err) {
     std::lock_guard lock(gSettingsMutex);
-    const bool useDefaultDir = pathOverride.empty();
-    const std::wstring path = useDefaultDir ? defaultLocalKeyPath() : pathOverride;
     if (path.empty()) {
         if (err) *err = "Could not resolve local key path";
         return false;
@@ -524,8 +519,6 @@ bool writeLocalKey(std::string_view key, const std::wstring& pathOverride, std::
             if (err) *err = "Invalid temporary local key file";
             return false;
         }
-        std::string payload(key);
-        payload.push_back('\n');
         size_t done = 0;
         bool ok = true;
         while (done < payload.size()) {
@@ -560,6 +553,42 @@ bool writeLocalKey(std::string_view key, const std::wstring& pathOverride, std::
         return false;
     }
     return true;
+}
+
+bool writeLocalKey(std::string_view key, const std::wstring& pathOverride, std::string* err) {
+    if (!isValidLocalKey(key)) {
+        if (err) *err = "Invalid local key";
+        return false;
+    }
+    return writePrivate(pathOverride.empty() ? defaultLocalKeyPath() : pathOverride, pathOverride.empty(),
+                        std::string(key) + "\n", err);
+}
+
+static std::wstring pairingPath(const std::wstring& pathOverride) {
+    if (!pathOverride.empty()) return pathOverride;
+    const auto settingsPath = resolveSettingsPath();
+    return settingsPath.empty() ? std::wstring{} : fs::join(fs::parentPath(settingsPath), L"pairing.txt");
+}
+
+bool writePairing(std::string_view text, const std::wstring& pathOverride) {
+    return writePrivate(pairingPath(pathOverride), pathOverride.empty(), text, nullptr);
+}
+
+bool readPairing(std::string& text, bool& missing, const std::wstring& pathOverride) {
+    missing = false;
+    std::lock_guard lock(gSettingsMutex);
+    const auto path = pairingPath(pathOverride);
+    if (path.empty()) return false;
+    if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        const DWORD error = GetLastError();
+        missing = error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
+        return false;
+    }
+    const auto parent = fs::parentPath(path);
+    if (parent.empty() || isPathReparsePoint(parent) || isPathReparsePoint(path) ||
+        (pathOverride.empty() && !ensurePrivateMachineDirAcl(parent, path, true))) return false;
+    text = readFileBytes(path);
+    return !text.empty();
 }
 
 std::string readLocalKey(const std::wstring& pathOverride) {

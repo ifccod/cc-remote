@@ -173,6 +173,7 @@ int headers(Input& in, Request& req) {
     View start(s);
     req.method = take(start, ' ');
     auto target = take(start, ' ');
+    req.target = target;
     if (start != "HTTP/1.1" || !token(req.method) || !target.starts_with('/') ||
         !decode(take(target, '?'), req.path, false)) return 400;
     while (!target.empty()) {
@@ -458,7 +459,9 @@ void Server::serve(SOCKET s, std::string peer, int port) {
             });
             if (route == routes.end()) {
                 if (method != "GET" || !staticFile(req.path, res)) res.status = 404;
-            } else if (route->stream) route->stream(req, res, read);
+            } else if (route->stream) {
+                if (!afterBody || afterBody(req, res) == HandlerResponse::Unhandled) route->stream(req, res, read);
+            }
             else {
                 bool ok = (method == "GET");
                 if (!ok) {
@@ -469,8 +472,8 @@ void Server::serve(SOCKET s, std::string peer, int port) {
                     } bodyReset{input};
                     ok = read([&](const char* p, size_t n){ req.body.append(p, n); return true; });
                 }
-                if (ok) route->handler(req, res);
-                else res.status = 400;
+                if (!ok) res.status = 400;
+                else if (!afterBody || afterBody(req, res) == HandlerResponse::Unhandled) route->handler(req, res);
             }
         }
         close |= !consumed;

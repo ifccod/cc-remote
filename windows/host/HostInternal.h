@@ -6,6 +6,7 @@
 #include "updater/Updater.h"
 #include "TailHTTP.h"
 #include "SmallContainers.h"
+#include "cc_pairing.h"
 #include <chrono>
 #include <cstdint>
 #include <functional>
@@ -16,13 +17,24 @@
 namespace tv::host_detail {
 using Req = http::Request;
 using Res = http::Response;
-struct Active { std::string owner, hostIP, clientId; bool direct = false; std::shared_ptr<Session> session; };
+struct Active {
+    std::string owner, hostIP, clientId;
+    bool direct = false;
+    std::shared_ptr<Session> session;
+    std::string pairedDevice; // proven by signature, empty otherwise
+};
 using SessionMap = tv::FlatMap<std::string, Active>;
 struct AuthFailures {
     tv::FlatMap<std::string, std::vector<std::chrono::steady_clock::time_point>> byPeer;
     void clear() {
         byPeer.clear();
     }
+};
+struct Pairing {
+    std::mutex mutex;
+    cc_pairing_t core{};
+    bool persist = false, prompts = false, asking = false;
+    std::wstring path; // empty for the default location
 };
 struct HostState {
     bool test = false;
@@ -44,6 +56,7 @@ struct HostState {
     Transfer transfer;
     updater::RemoteManager updaterMgr;
     SessionMap sessions;
+    std::shared_ptr<Pairing> pairing;
     bool restorePending = false;
     std::optional<std::chrono::steady_clock::time_point> idleSince;
     std::function<bool(const Req&)> local;
@@ -69,9 +82,23 @@ JsonDoc parseBody(const std::string& text);
 std::string peerIP(const Req& req);
 std::string directPeerIP(const Req& req);
 bool isDirectCookieValid(const Req& req, const std::string& token);
+// Cookie, or a device signature that is still trusted. Call with state.mutex held.
+bool isDirectAuthorizedLocked(const Req& req, HostState& state);
 void registerTailnetAuth(http::Server& server, HostState& state);
 void registerDirectAuth(http::Server& srv, HostState& state);
 void expireAuthFailures(HostState& state);
 void registerSessionRoutes(http::Server& srv, bool isDirect, HostState& state);
 void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state);
+
+// HostPairing.cpp
+enum class Proof { Valid, Rejected, Unavailable };
+std::shared_ptr<Pairing> openPairing(bool persist, bool prompts, const std::wstring& path);
+void closePairing(Pairing& pairing);
+bool hasDeviceProof(const Req& r);
+Proof checkDeviceProof(HostState& state, const Req& r, Res& res);
+bool isPaired(HostState& state, const std::string& device);
+void signAnswer(HostState& state, const Req& r, Res& res, const std::string& session, const std::string& offer,
+                const std::string& answer);
+void writePairingStatus(HostState& state, MutJsonVal out);
+void registerPairingRoutes(http::Server& srv, bool isDirect, HostState& state);
 } // namespace tv::host_detail

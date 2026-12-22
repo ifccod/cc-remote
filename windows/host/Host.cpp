@@ -62,6 +62,14 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
             if (active) settings::removeLocalKey(key, pathOverride);
         }
     } localKeyCleanup{persistLocalKey, state.localKey, localKeyOverride};
+    // Tests keep the identity next to their own key file, or only in memory.
+    state.pairing = openPairing(persistLocalKey, !test,
+                                localKeyOverride.empty() ? std::wstring{}
+                                                         : fs::join(fs::parentPath(localKeyOverride), L"pairing.txt"));
+    struct PairingCleanup {
+        Pairing& pairing;
+        ~PairingCleanup() { closePairing(pairing); }
+    } pairingCleanup{*state.pairing};
     state.web = std::move(web);
     state.directCfg = test ? DirectConfig{} : loadDirectConfig();
     if (!test && state.directCfg.enabled && state.directCfg.token.empty()) {

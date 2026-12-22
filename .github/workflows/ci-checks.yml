@@ -16,6 +16,7 @@ on:
       - 'tests/e2e/smoke/web_harness.py'
       - 'tests/e2e/smoke/__init__.py'
       - 'tests/linux/test_tailhttp_contract.py'
+      - 'tests/host/**'
       - 'tests/macos/test_release_contract.py'
       - 'tailrtc/**'
       - 'linux/**'
@@ -115,7 +116,7 @@ jobs:
                 linux=true
                 macos=true
                 ;;
-              linux/*|tests/linux/test_tailhttp_contract.py)
+              linux/*|tests/linux/test_tailhttp_contract.py|tests/host/*)
                 linux=true
                 ;;
               macos/*|viewer-macos/*|scripts/release-lanremote.sh|tests/macos/*|.github/workflows/release.yml)
@@ -193,13 +194,14 @@ jobs:
         run: |
           pacman -Syu --noconfirm --needed \
             cmake ninja pkgconf wayland wayland-protocols libpipewire \
-            curl openssl bzip2 tar python
+            curl openssl bzip2 tar python python-cryptography
 
       - name: Build and test Linux host
         run: |
           cmake -S linux -B build-linux -G Ninja -DCMAKE_BUILD_TYPE=Release
           cmake --build build-linux --parallel
           ctest --test-dir build-linux --output-on-failure
+          python tests/host/pairing_contract.py --launch build-linux/tailremote
 
       - name: Build and test Linux C tests (Debug + ASan/UBSan)
         env:

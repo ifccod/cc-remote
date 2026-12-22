@@ -94,6 +94,9 @@ void printHelp() {
         "  tailremote display add [--width W] [--height H] [--hidpi]\n"
         "                                     Create or resize the virtual display\n"
         "  tailremote display remove          Remove the virtual display\n"
+        "  tailremote pair                    List pairing requests and trusted devices\n"
+        "  tailremote pair allow <ID>         Trust the device behind a pairing request\n"
+        "  tailremote pair revoke <ID>        Remove a trusted device and end its sessions\n"
         "  tailremote wake <peer|mac>         Send Wake-on-LAN packet to an offline peer or MAC\n"
         "  tailremote --help                  Show this help message\n"
         "\n"
@@ -331,6 +334,41 @@ int runDisplay(const std::vector<std::string>& args) {
     return 0;
 }
 
+int runPair(const std::vector<std::string>& args) {
+    const bool list = args.size() == 2;
+    const bool allow = args.size() == 4 && args[2] == "allow";
+    if ((!list && !allow && !(args.size() == 4 && args[2] == "revoke")) ||
+        (!list && args[3].find_first_not_of("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_") !=
+                      std::string::npos))
+        return fail("Usage: tailremote pair [allow <ID> | revoke <ID>]");
+    std::wstring path = L"/api/pairing";
+    if (!list) path += L"/" + i18n::toWide(args[3]) + (allow ? L"/confirm" : L"/revoke");
+    auto res = localApi(list ? L"GET" : allow ? L"POST" : L"DELETE", path.c_str(), allow ? "{}" : "");
+    if (res.status == 0) return fail("CC Remote is not running. Run `tailremote start` first.");
+    auto doc = JsonDoc::parse(res.body);
+    if (res.status != 200) {
+        const auto error = doc.root().str("error");
+        return fail(error.empty() ? "Request failed." : error);
+    }
+    if (!list) {
+        std::fputs(allow ? "Trusted.\n" : "Removed.\n", stdout);
+    } else {
+        std::fprintf(stdout, "Requests:%s\n", doc["pending"].size() ? "" : "   none");
+        doc["pending"].forEachArray([](JsonVal p) {
+            const auto code = p.str("code");
+            std::fprintf(stdout, "  - %s  code %s  ID %s\n", p.str("name").c_str(), code.empty() ? "(waiting)" : code.c_str(),
+                         p.str("id").c_str());
+        });
+        std::fprintf(stdout, "Trusted:%s\n", doc["devices"].size() ? "" : "    none");
+        doc["devices"].forEachArray([](JsonVal d) {
+            std::fprintf(stdout, "  - %s  paired %s  ID %s\n", d.str("name").c_str(), d.str("pairedAt").c_str(),
+                         d.str("id").c_str());
+        });
+    }
+    std::fflush(stdout);
+    return 0;
+}
+
 int runWake(const std::vector<std::string>& args) {
     std::string target;
     std::string broadcastOverride;
@@ -434,7 +472,7 @@ bool isCliCommand(const std::vector<std::string>& args) {
     if (args.size() < 2) return false;
     const auto& cmd = args[1];
     return cmd == "start" || cmd == "stop" || cmd == "url" || cmd == "status" ||
-           cmd == "update" || cmd == "direct" || cmd == "display" || cmd == "wake" ||
+           cmd == "update" || cmd == "direct" || cmd == "display" || cmd == "wake" || cmd == "pair" ||
            cmd == "help" || cmd == "--help" || cmd == "-h";
 }
 
@@ -458,6 +496,7 @@ int runCli(const std::vector<std::string>& args, bool attachConsole) {
     if (cmd == "direct") return runDirect(args);
     if (cmd == "display") return runDisplay(args);
     if (cmd == "wake") return runWake(args);
+    if (cmd == "pair") return runPair(args);
     printHelp();
     return 2;
 }

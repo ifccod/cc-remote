@@ -52,6 +52,11 @@ bool isDirectCookieValid(const Req& req, const std::string& token) {
     return extractDirectCookie(req, val) && constantTimeEqual(val, token);
 }
 
+bool isDirectAuthorizedLocked(const Req& req, HostState& state) {
+    if (!state.directCfg.enabled) return false;
+    return req.pairedDevice.empty() ? isDirectCookieValid(req, state.directCfg.token) : isPaired(state, req.pairedDevice);
+}
+
 namespace {
 void replyAuthError(Res& res, std::string_view msg, int status, int retryAfter = 0) {
     if (retryAfter > 0) res.set_header("Retry-After", std::to_string(retryAfter));
@@ -274,7 +279,13 @@ void registerTailnetAuth(http::Server& server, HostState& state) {
         if (!checkBodyLimit(r, res)) {
             return http::Server::HandlerResponse::Handled;
         }
+        // Uploads stream their body, so there a signature is ignored; the tailnet peer is already checked.
+        r.proofPending = !r.get_header_value("X-TailRemote-Device-ID").empty() && !r.path.starts_with("/api/files/upload");
         return http::Server::HandlerResponse::Unhandled;
+    });
+    server.set_body_handler([&state](const Req& r, Res& res) {
+        return !r.proofPending || checkDeviceProof(state, r, res) == Proof::Valid ? http::Server::HandlerResponse::Unhandled
+                                                                                  : http::Server::HandlerResponse::Handled;
     });
 }
 
@@ -375,7 +386,19 @@ void registerDirectAuth(http::Server& srv, HostState& state) {
 
         bool cookieAuth = false;
         std::string cookieVal;
-        if (extractDirectCookie(r, cookieVal)) {
+        if (hasDeviceProof(r)) {
+            // The signature covers the body, so the body handler below decides.
+            int retryAfter = 0;
+            {
+                std::lock_guard lock(mutex);
+                retryAfter = rateLimitRetryAfterLocked(authFailures, peer, Clock::now());
+            }
+            if (retryAfter > 0) {
+                replyAuthError(res, "Too many failed attempts. Try again in a minute.", 429, retryAfter);
+                return http::Server::HandlerResponse::Handled;
+            }
+            r.proofPending = true;
+        } else if (extractDirectCookie(r, cookieVal)) {
             const auto now = Clock::now();
             int retryAfter = 0;
             bool invalidCookie = false;
@@ -402,7 +425,7 @@ void registerDirectAuth(http::Server& srv, HostState& state) {
         }
 
         if (r.path.starts_with("/api/")) {
-            if (!cookieAuth) {
+            if (!cookieAuth && !r.proofPending) {
                 replyAuthError(res, "Authentication required.", 401);
                 return http::Server::HandlerResponse::Handled;
             }
@@ -417,6 +440,23 @@ void registerDirectAuth(http::Server& srv, HostState& state) {
             }
         }
         return http::Server::HandlerResponse::Unhandled;
+    });
+
+    srv.set_body_handler([&](const Req& r, Res& res) {
+        if (!r.proofPending) return http::Server::HandlerResponse::Unhandled;
+        const std::string peer = directPeerIP(r);
+        const auto proof = checkDeviceProof(state, r, res);
+        std::lock_guard lock(mutex);
+        if (proof == Proof::Valid) {
+            clearAuthFailuresLocked(authFailures, peer);
+            return http::Server::HandlerResponse::Unhandled;
+        }
+        if (proof == Proof::Rejected) {
+            recordAuthFailureLocked(authFailures, peer, Clock::now());
+            if (const int retryAfter = rateLimitRetryAfterLocked(authFailures, peer, Clock::now()); retryAfter > 0)
+                replyAuthError(res, "Too many failed attempts. Try again in a minute.", 429, retryAfter);
+        }
+        return http::Server::HandlerResponse::Handled;
     });
 
     srv.Post("/api/auth", [&](const Req& r, Res& res) {

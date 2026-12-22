@@ -2,6 +2,7 @@
 """Pairing contract for the Windows and Linux hosts, checked with an independent Ed25519.
 
   pairing_contract.py --launch build/tailremote          start a private Linux host and test it
+  pairing_contract.py --fixture tailremote-http-test.exe start the Windows route fixture and test it
   pairing_contract.py --base URL --local-key KEY --direct URL --token TOKEN   test a running host
 
 Against a running host it trusts one device and removes it again.
@@ -73,8 +74,14 @@ def check(label, got, want):
     print('ok  ', label)
 
 
+def login(direct, token):
+    status, _, headers = call(direct, 'POST', '/api/auth', {'token': token})
+    check('passcode', status, 200)
+    return {'Cookie': headers['Set-Cookie'].split(';')[0]}
+
+
 def run(base, local, direct, token, offer=None):
-    cookie = {'Cookie': 'tr_auth=' + token}
+    cookie = login(direct, token)
     status = call(base, 'GET', '/api/status', headers=local)[1]
     check('status fields', (status['pairingSupported'], status['pairingState']), (True, 'ready'))
 
@@ -121,7 +128,7 @@ def run(base, local, direct, token, offer=None):
     call(base, 'POST', '/api/direct', {'enabled': False}, local)
     s, r, _ = call(base, 'POST', '/api/direct', {'enabled': True}, local)
     check('restart direct access', (s, r['enabled']), (200, True))
-    cookie = {'Cookie': 'tr_auth=' + r['token']}
+    cookie = login(direct, r['token'])
 
     if offer:
         display = call(direct, 'GET', '/api/status', headers=dev.proof('GET', '/api/status'))[1]['displays'][0]['id']
@@ -221,14 +228,57 @@ def launch(binary, offer):
         check('and is never overwritten', open(state, 'rb').read(), good[:-4])
 
 
+def fixture(binary, offer):
+    with tempfile.TemporaryDirectory() as home:
+        web, state = os.path.join(home, 'Web'), os.path.join(home, 'pairing.txt')
+        os.mkdir(web)
+        open(os.path.join(web, 'index.html'), 'w').close()
+
+        def start():
+            proc = subprocess.Popen([binary, web, home, os.path.join(home, 'local.key')], stdin=subprocess.PIPE,
+                                    stdout=subprocess.PIPE, text=True)
+            base = 'http://127.0.0.1:' + proc.stdout.readline().strip()
+            local = {'X-TailRemote-Local': open(os.path.join(home, 'local.key')).read().strip()}
+            return proc, base, local
+
+        def stop(proc):
+            proc.communicate('stop\n', timeout=20)
+            check('clean exit', proc.returncode, 0)
+
+        proc, base, local = start()
+        direct = call(base, 'POST', '/api/direct', {'enabled': True, 'port': 27444}, local)[1]
+        run(base, local, 'http://127.0.0.1:27444', direct['token'], offer)
+        dev = Device()
+        answer = dev.request(base, local)[1]
+        call(base, 'POST', f"/api/pairing/{answer['requestID']}/reveal", {'nonce': b64(dev.nonce)}, local)
+        check('confirm by request', call(base, 'POST', f"/api/pairing/{answer['requestID']}/confirm", {}, local)[0], 200)
+        stop(proc)
+
+        proc, base, local = start()
+        r = call(base, 'GET', '/api/pairing', headers=local)[1]
+        check('survives a restart', (r['hostPublicKey'], [d['id'] for d in r['devices']]), (answer['hostPublicKey'], [dev.id]))
+        stop(proc)
+
+        good = open(state, 'rb').read()
+        open(state, 'wb').write(good[:-4])
+        proc, base, local = start()
+        check('damaged state disables pairing', call(base, 'GET', '/api/status', headers=local)[1]['pairingSupported'], False)
+        s, r, _ = Device().request(base, local)
+        check('and says so', (s, r['code']), (503, 'pairing_unavailable'))
+        stop(proc)
+        check('and is never overwritten', open(state, 'rb').read(), good[:-4])
+
+
 if __name__ == '__main__':
     p = argparse.ArgumentParser()
-    for name in ('launch', 'base', 'local-key', 'direct', 'token', 'offer'):
+    for name in ('launch', 'fixture', 'base', 'local-key', 'direct', 'token', 'offer'):
         p.add_argument('--' + name)
     a = p.parse_args()
     sdp = open(a.offer, newline='').read() if a.offer else None
     if a.launch:
         launch(os.path.abspath(a.launch), sdp)
+    elif a.fixture:
+        fixture(os.path.abspath(a.fixture), sdp)
     else:
         run(a.base, {'X-TailRemote-Local': a.local_key}, a.direct, a.token, sdp)
     print('PASS')

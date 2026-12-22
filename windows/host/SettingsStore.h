@@ -24,6 +24,9 @@ bool isValidLocalKey(std::string_view key);
 std::wstring defaultLocalKeyPath();
 bool writeLocalKey(std::string_view key, const std::wstring& pathOverride = {}, std::string* err = nullptr);
 std::string readLocalKey(const std::wstring& pathOverride = {});
+// Paired devices and this host's identity key. missing means a first run, not an error.
+bool readPairing(std::string& text, bool& missing, const std::wstring& pathOverride = {});
+bool writePairing(std::string_view text, const std::wstring& pathOverride = {});
 void removeLocalKey(std::string_view expectedKey = {}, const std::wstring& pathOverride = {});
 bool refreshLocalKeyAcl(const std::wstring& pathOverride = {}, bool onlyIfUserChanged = false);
 bool verifyLocalKeyAcl(const std::wstring& path, bool checkRead = true);

@@ -12,6 +12,7 @@ on:
       - 'scripts/minify-web.py'
       - 'scripts/minify_web_assets.py'
       - 'tests/windows/**'
+      - 'tests/host/**'
       - '.github/workflows/build-windows.yml'
   pull_request:
     branches:
@@ -24,6 +25,7 @@ on:
       - 'scripts/minify-web.py'
       - 'scripts/minify_web_assets.py'
       - 'tests/windows/**'
+      - 'tests/host/**'
       - '.github/workflows/build-windows.yml'
   workflow_dispatch:
 
@@ -110,6 +112,9 @@ jobs:
           }
           python tests/windows/test_http_contract.py --host "$httpHost"
           if ($LASTEXITCODE -ne 0) { throw 'Windows HTTP contract tests failed' }
+          python -m pip install --quiet cryptography==46.0.3
+          python tests/host/pairing_contract.py --fixture "$httpHost"
+          if ($LASTEXITCODE -ne 0) { throw 'Pairing contract tests failed' }
 
       - name: Package unsigned Windows x64 release artifacts
         shell: pwsh
