@@ -149,11 +149,12 @@ HttpResponse HostApi::request(const std::string& method, const std::string& path
                                             : "此地址需要验证。请粘贴含口令的完整局域网链接，或填写主机的访问口令。");
     case 403: throw ViewerError(tailnet_ ? "主机拒绝了 Tailscale 请求，请检查分享地址和设备访问规则。" : "主机拒绝连接，请检查地址和访问权限。");
     case 409:
-        throw ViewerError(code == "reverse-control" ? "这台主机正在控制本机，不能再反过来控制它。请先在对方断开。"
-                                                    : "主机当前无法建立此会话，请检查已有连接。");
+        if (code == "reverse-control") throw ViewerError("这台主机正在控制本机，不能再反过来控制它。请先在对方断开。");
+        throw RetryableError("主机当前无法建立此会话，请检查已有连接。");
     case 429: throw ViewerError("尝试次数过多，请稍后再试。");
     case 503:
-        throw ViewerError(code == "pairing_unavailable" ? "主机配对身份暂不可用，请在主机的「可信设备」中查看。" : "主机暂时不可用，请稍后重试。");
+        if (code == "pairing_unavailable") throw ViewerError("主机配对身份暂不可用，请在主机的「可信设备」中查看。");
+        throw RetryableError("主机暂时不可用，请稍后重试。");
     default: throw ViewerError("主机请求失败（HTTP " + std::to_string(r.status) + "）。");
     }
 }

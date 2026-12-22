@@ -63,8 +63,8 @@ HttpResponse Http::request(const std::string& method, const std::string& url,
     CURLcode rc = curl_easy_perform(c);
     curl_slist_free_all(list);
     if (rc == CURLE_PEER_FAILED_VERIFICATION) throw ViewerError("HTTPS 证书校验失败，请检查主机证书和系统时间。");
-    if (rc == CURLE_COULDNT_RESOLVE_HOST) throw ViewerError("找不到这台主机。请检查地址；Tailscale 域名需要两端在线并开启 MagicDNS。");
-    if (rc != CURLE_OK) throw ViewerError("无法连接主机，请检查地址、端口和网络。");
+    if (rc == CURLE_COULDNT_RESOLVE_HOST) throw RetryableError("找不到这台主机。请检查地址；Tailscale 域名需要两端在线并开启 MagicDNS。");
+    if (rc != CURLE_OK) throw RetryableError("无法连接主机，请检查地址、端口和网络。");
     long status = 0;
     curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &status);
     response.status = (int)status;

@@ -3,6 +3,7 @@
 #include "clipboard.h"
 #include "gate.h"
 #include "input.h"
+#include "state.h"
 
 #include <algorithm>
 #include <atomic>
@@ -245,6 +246,27 @@ static void clipboard() {
     CHECK(posts == 5);
 }
 
+static void settings() {
+    const auto dir = std::filesystem::temp_directory_path() / ("cc-viewer-unit-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+#ifdef _WIN32
+    _wputenv_s(L"LOCALAPPDATA", dir.c_str());
+#else
+    setenv("XDG_CONFIG_HOME", dir.c_str(), 1);
+#endif
+    Settings s = Settings::load();
+    CHECK(s.hosts.empty() && s.clipboard && !s.muted);
+    for (int i = 0; i < 8; ++i) s.remember("http://h" + std::to_string(i) + ":7444", "主机" + std::to_string(i));
+    s.remember("http://h5:7444", "改名");
+    s.forget("http://h4:7444");
+    s.clipboard = false;
+    s.save();
+    const Settings r = Settings::load();
+    CHECK(r.hosts.size() == 5 && r.hosts[0].name == "改名" && r.hosts[1].origin == "http://h7:7444" && r.hosts[4].origin == "http://h2:7444" && !r.clipboard);
+    std::ofstream(statePath("settings.json")) << "{\"hosts\":[";
+    CHECK(Settings::load().hosts.empty());
+    std::filesystem::remove_all(dir);
+}
+
 static void responses() {
     const HostInfo h = HostInfo::parse(R"({"name":"x","platform":"macos","inputFeatures":["wheel-phase",1],"displays":[
         {"id":"v","pixelWidth":800,"pixelHeight":600,"isVirtual":true,"primary":true},{"id":"bad","pixelWidth":0,"pixelHeight":1},
@@ -266,6 +288,7 @@ int main(int argc, char** argv) {
     gates();
     jitter();
     clipboard();
+    settings();
     responses();
     std::puts("控制端单元测试通过");
 }

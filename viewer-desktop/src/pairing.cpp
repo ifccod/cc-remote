@@ -1,6 +1,7 @@
 #include "pairing.h"
 
 #include "cc_pairing.h"
+#include "state.h"
 
 #include <nlohmann/json.hpp>
 
@@ -13,9 +14,7 @@
 #include <bcrypt.h>
 #include <wincrypt.h>
 #else
-#include <cstdlib>
 #include <openssl/rand.h>
-#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -56,15 +55,9 @@ std::string deviceName() {
 namespace {
 fs::path statePath() {
 #ifdef _WIN32
-    const wchar_t* base = _wgetenv(L"LOCALAPPDATA");
-    if (!base || !*base) throw ViewerError("找不到用户数据目录，无法读取配对记录。");
-    return fs::path(base) / "CC Remote Viewer" / "pairings.dat";
+    return ::statePath("pairings.dat");
 #else
-    const char* base = std::getenv("XDG_CONFIG_HOME");
-    const char* home = std::getenv("HOME");
-    if (base && base[0] == '/') return fs::path(base) / "cc-remote-viewer" / "pairings.json";
-    if (!home || home[0] != '/') throw ViewerError("找不到用户主目录，无法读取配对记录。");
-    return fs::path(home) / ".config" / "cc-remote-viewer" / "pairings.json";
+    return ::statePath("pairings.json");
 #endif
 }
 
@@ -126,30 +119,10 @@ void store(const std::vector<Pairing>& list) {
     std::string text = json{{"version", 1}, {"hosts", hosts}}.dump();
     const fs::path path = statePath();
     const ViewerError failed("无法保存配对记录，请检查磁盘空间和目录权限：" + path.parent_path().u8string());
-    std::error_code error;
 #ifdef _WIN32
-    fs::create_directories(path.parent_path(), error);
     if (!protect(text, true)) throw failed;
-    const fs::path temp = path.native() + L"." + std::to_wstring(GetCurrentProcessId());
-    HANDLE file = CreateFileW(temp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE) throw failed;
-    DWORD written = 0;
-    bool ok = WriteFile(file, text.data(), (DWORD)text.size(), &written, nullptr) && written == text.size() && FlushFileBuffers(file);
-    CloseHandle(file);
-    ok = ok && MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
-#else
-    fs::create_directories(path.parent_path().parent_path(), error);
-    ::mkdir(path.parent_path().c_str(), 0700);
-    std::string temp = path.string() + ".XXXXXX";
-    const int file = ::mkstemp(temp.data());  // 权限固定为 0600
-    if (file < 0) throw failed;
-    bool ok = ::write(file, text.data(), text.size()) == (ssize_t)text.size() && ::fsync(file) == 0;
-    ok = ::close(file) == 0 && ok && ::rename(temp.c_str(), path.c_str()) == 0;
 #endif
-    if (!ok) {
-        fs::remove(temp, error);
-        throw failed;
-    }
+    if (!writeState(path, text)) throw failed;
 }
 
 template <typename F> std::optional<Pairing> find(F match) {

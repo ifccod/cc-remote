@@ -39,7 +39,7 @@ if(NOT WIN32)
 endif()
 add_subdirectory(../tailrtc tailrtc)
 
-add_library(viewer STATIC src/endpoint.cpp src/input.cpp src/decoder.cpp src/api.cpp src/audio.cpp src/clipboard.cpp src/pairing.cpp src/session.cpp
+add_library(viewer STATIC src/endpoint.cpp src/input.cpp src/decoder.cpp src/api.cpp src/audio.cpp src/clipboard.cpp src/pairing.cpp src/session.cpp src/state.cpp
     ../shared/cc_pairing.c ../shared/monocypher.c ../shared/monocypher-ed25519.c)
 # GCC -O3 对第三方 Ed25519 误报，见 linux/CMakeLists.txt。
 set_source_files_properties(../shared/monocypher-ed25519.c PROPERTIES COMPILE_OPTIONS "-Wno-array-bounds")

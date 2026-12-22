@@ -32,8 +32,8 @@ struct Handle {
 [[noreturn]] void fail() {
     switch (GetLastError()) {
     case ERROR_WINHTTP_SECURE_FAILURE: throw ViewerError("HTTPS 证书校验失败，请检查主机证书和系统时间。");
-    case ERROR_WINHTTP_NAME_NOT_RESOLVED: throw ViewerError("找不到这台主机。请检查地址；Tailscale 域名需要两端在线并开启 MagicDNS。");
-    default: throw ViewerError("无法连接主机，请检查地址、端口和网络。");
+    case ERROR_WINHTTP_NAME_NOT_RESOLVED: throw RetryableError("找不到这台主机。请检查地址；Tailscale 域名需要两端在线并开启 MagicDNS。");
+    default: throw RetryableError("无法连接主机，请检查地址、端口和网络。");
     }
 }
 }  // namespace

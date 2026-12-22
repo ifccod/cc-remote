@@ -86,8 +86,8 @@ void Session::poll() {
         picture = gotPicture_;
     }
     for (const std::string& e : events) {
-        if (e == "!disconnected") throw ViewerError("连接已断开，请重新连接。");
-        if (e == "!input-lost") throw ViewerError("输入通道中断，请重新连接。");
+        if (e == "!disconnected") throw RetryableError("连接已断开，请重新连接。");
+        if (e == "!input-lost") throw RetryableError("输入通道中断，请重新连接。");
         if (e == "session-replaced" || e == "direction-switched") throw ViewerError("主机已切换会话。");
         if (e == "!open mouse") mouseOpen_ = true;
         if (e[0] == '{') {

@@ -2,6 +2,7 @@
 #include "api.h"
 #include "clipboard.h"
 #include "session.h"
+#include "state.h"
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
@@ -40,7 +41,7 @@ struct Connection {
     bool verified = false;  // 本次会话的主机身份已由证书或配对签名核实
 
     std::mutex mutex;  // 保护 done、error、forget
-    bool done = false;
+    bool done = false, retry = false;  // retry：错误可能是暂时的
     std::string error, forget;  // forget 为可以忘记的旧配对指纹
 
     enum class Pair { None, Asking, Waiting, Done, Failed };
@@ -160,6 +161,7 @@ struct Connection {
         c->verified = endpoint.scheme == "https";
         std::thread([c, endpoint] {
             std::string error, forget;
+            bool retry = false;
             try {
                 c->api = std::make_unique<HostApi>(endpoint);
                 c->host = c->api->load(endpoint.token);
@@ -178,6 +180,9 @@ struct Connection {
             } catch (const PairingError& e) {
                 error = e.what();
                 forget = e.fingerprint;
+            } catch (const RetryableError& e) {
+                error = e.what();
+                retry = true;
             } catch (const std::exception& e) {
                 error = e.what();
             }
@@ -185,6 +190,7 @@ struct Connection {
                 std::lock_guard lock(c->mutex);
                 c->error = error;
                 c->forget = forget;
+                c->retry = retry;
                 c->done = true;
             }
             wakeUp();
@@ -247,6 +253,7 @@ public:
     bool start() {
         SDL_SetAppMetadata("CC 远程控制端", CC_VERSION, "com.ifccod.ccremote.viewer");
         if (!SDL_Init(SDL_INIT_VIDEO)) return false;
+        settings_ = Settings::load();
         SDL_InitSubSystem(SDL_INIT_AUDIO);  // 没有声音设备也能用
         wakeEvent = SDL_RegisterEvents(1);
         // 按可用工作区缩小，标题栏和任务栏都要留出来。
@@ -310,6 +317,8 @@ private:
             forget_.clear();
             connection_ = Connection::open(endpoint);
             started_ = SDL_GetTicks();
+            endpoint_ = endpoint;
+            endpoint_.token.clear();  // 重连只靠配对或 HTTPS，不留口令
         } catch (const std::exception& e) {
             status_ = e.what();
         }
@@ -359,11 +368,40 @@ private:
         const SDL_AudioSpec spec = {SDL_AUDIO_F32, 2, 48000};
         speaker_ = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, feedAudio, &session);
         if (!speaker_) return;
-        SDL_SetAudioStreamGain(speaker_, muted_ ? 0.f : 1.f);
+        SDL_SetAudioStreamGain(speaker_, settings_.muted ? 0.f : 1.f);
         SDL_ResumeAudioStreamDevice(speaker_);
     }
 
+    // 能核实主机身份才自动重连，免得换了网络后连到同一地址上的别人的设备。
+    bool canReconnect() {
+        if (attempt_) return SDL_GetTicks() - lostAt_ < 5 * 60 * 1000;
+        if (!live_) return false;
+        std::lock_guard lock(connection_->pairMutex);
+        return connection_->verified || connection_->pair == Connection::Pair::Done;
+    }
+
+    void reconnectLater() {
+        if (!attempt_) lostAt_ = SDL_GetTicks();
+        const int seconds = std::min(15, 1 << std::min(attempt_, 4));
+        ++attempt_;
+        endSession();
+        SDL_SetWindowKeyboardGrab(window_, false);
+        reconnectAt_ = SDL_GetTicks() + seconds * 1000;
+        status_ = "连接中断，正在自动重连…（第 " + std::to_string(attempt_) + " 次）";
+    }
+
     void disconnect(const std::string& reason) {
+        endSession();
+        SDL_SetWindowKeyboardGrab(window_, false);
+        SDL_SetWindowFullscreen(window_, false);
+        SDL_SetWindowTitle(window_, "CC 远程");
+        attempt_ = 0;
+        reconnectAt_ = 0;
+        status_ = reason;
+    }
+
+    // 只结束会话，窗口保持原样。
+    void endSession() {
         SDL_DestroyAudioStream(speaker_);  // 会等回调结束，之后才能销毁会话
         speaker_ = nullptr;
         if (connection_) {
@@ -371,14 +409,8 @@ private:
             Connection::close(std::move(connection_));
         }
         connection_.reset();
-        if (live_) {
-            SDL_SetWindowKeyboardGrab(window_, false);
-            SDL_SetWindowFullscreen(window_, false);
-            SDL_SetWindowTitle(window_, "CC 远程");
-        }
         live_ = bar_ = overBar_ = false;
         showCursor();
-        status_ = reason;
         SDL_DestroyTexture(texture_);
         texture_ = nullptr;
         interface_ = true;
@@ -386,6 +418,11 @@ private:
 
     // 返回画面是否变化。
     bool update() {
+        if (reconnectAt_ && SDL_GetTicks() >= reconnectAt_) {
+            reconnectAt_ = 0;
+            connection_ = Connection::open(endpoint_);
+            started_ = SDL_GetTicks();
+        }
         if (!connection_) return false;
         try {
             {
@@ -393,6 +430,7 @@ private:
                 if (!connection_->done) return false;
                 if (!connection_->error.empty()) {
                     forget_ = connection_->forget;
+                    if (connection_->retry) throw RetryableError(connection_->error);
                     throw ViewerError(connection_->error);
                 }
             }
@@ -406,8 +444,11 @@ private:
             if (Picture picture = session.takePicture()) { upload(*picture); changed = true; }
             if (!live_ && session.ready()) {
                 live_ = true;
+                attempt_ = 0;
+                settings_.remember(endpoint_.origin(), connection_->title);
+                settings_.save();
                 openAudio(session);
-                if (shareClipboard_) {
+                if (settings_.clipboard) {
                     Connection* c = connection_.get();  // 会话结束时先停掉同步再释放
                     c->clipboard = std::make_unique<ClipboardSync>(
                         [c] { std::lock_guard lock(c->apiMutex); return c->api->clipboard(); },
@@ -423,7 +464,7 @@ private:
                 canPair_ = !connection_->host.pairingFingerprint.empty() && !connection_->api->paired();
                 status_.clear();
             }
-            if (!live_ && SDL_GetTicks() - started_ > 25000) throw ViewerError("未收到画面或输入通道未就绪，请检查 UDP 网络后重试。");
+            if (!live_ && SDL_GetTicks() - started_ > 25000) throw RetryableError("未收到画面或输入通道未就绪，请检查 UDP 网络后重试。");
             if (connection_->clipboard)
                 if (std::optional<std::string> text = connection_->clipboard->take(clipChange_)) SDL_SetClipboardText(text->c_str());
             if (connection_->pairChanged.exchange(false)) {
@@ -432,6 +473,10 @@ private:
             }
             if (bar_ && SDL_GetTicks() > barUntil_ && !overBar_) { bar_ = false; interface_ = true; }
             return changed;
+        } catch (const RetryableError& e) {
+            if (canReconnect()) reconnectLater();
+            else disconnect(attempt_ ? "自动重连没有成功。" + std::string(e.what()) : std::string(e.what()));
+            return true;
         } catch (const std::exception& e) {
             disconnect(std::string(e.what()));
             return true;
@@ -570,17 +615,18 @@ private:
         ImGui::SetNextWindowPos({size.x / 2, size.y * 0.42f}, ImGuiCond_Always, {0.5f, 0.5f});
         ImGui::SetNextWindowSize({width, 0});
         ImGui::Begin("连接", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
-        const bool busy = connection_ != nullptr;
+        const bool busy = connection_ || reconnectAt_;
         bool go = false;
         ImGui::BeginDisabled(busy);
         ImGui::TextUnformatted("主机地址或链接");
         ImGui::SetNextItemWidth(-1);
-        if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+        if (ImGui::IsWindowAppearing() && !attempt_) ImGui::SetKeyboardFocusHere();
         go |= ImGui::InputTextWithHint("##address", "192.168.1.8:7444 或 https://主机名.ts.net:7443", address_, sizeof(address_), ImGuiInputTextFlags_EnterReturnsTrue);
         ImGui::TextUnformatted("访问口令（Tailscale 和已配对的主机不用填）");
         ImGui::SetNextItemWidth(-1);
+        if (std::exchange(focusCode_, false)) ImGui::SetKeyboardFocusHere();
         go |= ImGui::InputText("##code", code_, sizeof(code_), ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_Password);
-        ImGui::Checkbox("同步剪贴板文本", &shareClipboard_);
+        if (ImGui::Checkbox("同步剪贴板文本", &settings_.clipboard)) settings_.save();
         ImGui::EndDisabled();
         ImGui::Spacing();
         if (busy) {
@@ -598,7 +644,42 @@ private:
             }
             forget_.clear();
         }
+        if (!busy) recent();
         ImGui::End();
+    }
+
+    // 连过的主机：点一下就连，需要口令时先填好地址。
+    void recent() {
+        if (settings_.hosts.empty()) return;
+        ImGui::SeparatorText("最近连接");
+        const Settings::Host *open = nullptr, *remove = nullptr;
+        for (const Settings::Host& h : settings_.hosts) {
+            ImGui::PushID(h.origin.c_str());
+            const float side = ImGui::GetFrameHeight();
+            const std::string address = h.origin.substr(h.origin.find("//") + 2);
+            if (ImGui::Button((h.name == address.substr(0, address.rfind(':')) ? address : h.name + "  " + address).c_str(),
+                              {ImGui::GetContentRegionAvail().x - side - ImGui::GetStyle().ItemSpacing.x, 0})) open = &h;
+            ImGui::SameLine();
+            if (ImGui::Button("×", {side, 0})) remove = &h;
+            ImGui::PopID();
+        }
+        if (open) {
+            const std::string origin = open->origin;
+            SDL_strlcpy(address_, origin.c_str(), sizeof(address_));
+            try {
+                if (origin.rfind("https:", 0) == 0 || pairings::byOrigin(origin)) {
+                    connect();
+                } else {
+                    status_ = "这台主机还没配对，请输入它当前的口令。";
+                    focusCode_ = true;
+                }
+            } catch (const std::exception& e) {
+                status_ = e.what();
+            }
+        } else if (remove) {
+            settings_.forget(std::string(remove->origin));
+            settings_.save();
+        }
     }
 
     void bar() {
@@ -631,9 +712,10 @@ private:
         }
         if (speaker_) {
             ImGui::SameLine();
-            if (ImGui::Button(muted_ ? "取消静音" : "静音")) {
-                muted_ = !muted_;
-                SDL_SetAudioStreamGain(speaker_, muted_ ? 0.f : 1.f);
+            if (ImGui::Button(settings_.muted ? "取消静音" : "静音")) {
+                settings_.muted = !settings_.muted;
+                settings_.save();
+                SDL_SetAudioStreamGain(speaker_, settings_.muted ? 0.f : 1.f);
             }
         }
         ImGui::SameLine();
@@ -682,6 +764,10 @@ private:
     RemoteInput input_;
     std::shared_ptr<Connection> connection_;
     std::string status_, forget_;
+    Settings settings_;
+    Endpoint endpoint_;  // 正在连接的主机，不含口令
+    int attempt_ = 0;    // 已自动重连的次数
+    Uint64 lostAt_ = 0, reconnectAt_ = 0;
     char address_[512] = "", code_[512] = "";
     int64_t clipChange_ = 0;  // 本机剪贴板的变化次数
     Uint64 started_ = 0, barUntil_ = 0;
@@ -689,7 +775,7 @@ private:
     std::map<SDL_SystemCursor, SDL_Cursor*> cursors_;
     std::string shape_ = "default";  // 正在显示的光标
     bool inside_ = false, onPicture_ = false;
-    bool live_ = false, bar_ = false, canPair_ = false, muted_ = false, shareClipboard_ = true, overBar_ = false, interface_ = true, quit_ = false;
+    bool live_ = false, bar_ = false, canPair_ = false, focusCode_ = false, overBar_ = false, interface_ = true, quit_ = false;
 };
 }  // namespace
 
