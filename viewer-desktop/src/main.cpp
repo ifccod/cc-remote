@@ -166,6 +166,9 @@ private:
     void connect() {
         try {
             const Endpoint endpoint = Endpoint::parse(address_, code_);
+            // 链接里可能带口令，只留下地址。
+            SDL_memset(address_, 0, sizeof(address_));
+            SDL_strlcpy(address_, endpoint.origin().c_str(), sizeof(address_));
             status_ = "正在连接…";
             connection_ = Connection::open(endpoint);
             started_ = SDL_GetTicks();

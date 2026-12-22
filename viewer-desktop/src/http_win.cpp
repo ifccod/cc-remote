@@ -64,7 +64,8 @@ HttpResponse Http::request(const std::string& method, const std::string& url,
     if (!connection) fail();
     Handle request{WinHttpOpenRequest(connection, wide(method).c_str(), parts.lpszUrlPath, nullptr, nullptr, nullptr, https ? WINHTTP_FLAG_SECURE : 0)};
     if (!request) fail();
-    DWORD off = WINHTTP_DISABLE_REDIRECTS;
+    // 默认会用当前 Windows 用户自动回应 NTLM 质询，冒充的主机能借此拿到凭据摘要，必须关掉。
+    DWORD off = WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_AUTHENTICATION;
     if (!WinHttpSetOption(request, WINHTTP_OPTION_DISABLE_FEATURE, &off, sizeof(off))) fail();
     std::wstring lines;
     for (const auto& [name, value] : headers) lines += wide(name + ": " + value + "\r\n");

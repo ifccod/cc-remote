@@ -63,6 +63,7 @@ class Host:
         self.cookie = secrets.token_hex(8)
         self.child = self.proxy = None
         self.messages, self.retired, self.offer = [], [], None
+        self.logins = 0
         host = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -91,9 +92,13 @@ class Host:
 
             def do_POST(self):
                 body = self.body()
+                assert "Authorization" not in self.headers, "控制端回应了身份质询"
                 if self.path == "/api/auth":
+                    host.logins += 1
                     if body.get("token") == "REDIRECT":
                         self.reply(307, Location="/api/leak")
+                    elif body.get("token") == "NTLM":
+                        self.reply(401, **{"WWW-Authenticate": "NTLM"})
                     elif body.get("token") == CODE:
                         self.reply(200, **{"Set-Cookie": f"session={host.cookie}; HttpOnly; Path=/"})
                     else:
@@ -238,8 +243,11 @@ def main():
     for code, word in (("WRONG1", "口令"), ("REDIRECT", "307"), ("", "需要验证")):
         r = result(probe(program, host, 1, 5, code))
         assert word in r["error"] and r["frames"] == 0 and host.offer is None, r
+    host.logins = 0
+    r = result(probe(program, host, 1, 5, "NTLM"))
+    assert "口令" in r["error"] and host.logins == 1, (r, host.logins)
     host.close()
-    print("错误口令、重定向和缺少口令均被拒绝")
+    print("错误口令、重定向和缺少口令均被拒绝，不回应 NTLM 质询")
     untrusted_certificate(program)
 
     for codec in ("H264", "H265"):
