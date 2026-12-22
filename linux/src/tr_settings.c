@@ -35,14 +35,15 @@ static bool verify_or_repair_parent_dir(const char *path, bool create_missing) {
     if (lstat(dir, &st) != 0 || !S_ISDIR(st.st_mode)) {
         return false;
     }
-    uid_t uid = geteuid();
-    if (st.st_uid == uid) {
+    /* A shared directory like /tmp must keep its mode, also when run as root. */
+    if (st.st_uid == 0 && (st.st_mode & S_ISVTX) != 0) return true;
+    if (st.st_uid == geteuid()) {
         if ((st.st_mode & 0777) != 0700) {
             if (chmod(dir, 0700) != 0) return false;
         }
         return true;
     }
-    return st.st_uid == 0 && (st.st_mode & S_ISVTX) != 0;
+    return false;
 }
 
 bool tr_settings_config_dir(char *out, size_t cap) {
