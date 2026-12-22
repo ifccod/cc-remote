@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [ValidateSet('x64')][string]$Architecture='x64',
-    [string]$Version='2.0.0',
+    [string]$Version='3.2.2',
     [string]$Cache=(Join-Path $env:LOCALAPPDATA 'TailRemoteBuild'),
     [string]$OutputDir=(Join-Path (Split-Path $PSScriptRoot -Parent) 'dist'),
     [string]$SignThumbprint=$env:SIGN_THUMBPRINT,
@@ -108,7 +108,7 @@ try {
         $src=Join-Path $root $doc
         if(Test-Path -LiteralPath $src){ Copy-Item -LiteralPath $src -Destination $bundle -Force }
     }
-    $zipPath=Join-Path (Resolve-Path $OutputDir).Path "TailRemote-$Version-windows-$Architecture.zip"
+    $zipPath=Join-Path (Resolve-Path $OutputDir).Path "CCRemote-$Version-windows-$Architecture.zip"
     if(Test-Path -LiteralPath $zipPath){ Remove-Item -LiteralPath $zipPath -Force }
     if ($pythonExe) {
         $zipScript = @'
@@ -184,7 +184,7 @@ else:
 
     $setupSrc=Join-Path $out 'TailRemote.Setup.exe'
     if(Test-Path -LiteralPath $setupSrc){
-        $setupPath=Join-Path (Resolve-Path $OutputDir).Path "TailRemote-$Version-windows-$Architecture-setup.exe"
+        $setupPath=Join-Path (Resolve-Path $OutputDir).Path "CCRemote-$Version-windows-$Architecture-setup.exe"
         $setupStage=Join-Path $stage 'setup.exe'
         Copy-Item -LiteralPath $setupSrc -Destination $setupStage -Force
         if (-not ('TailRemoteResEmbed' -as [type])) {

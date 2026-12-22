@@ -109,7 +109,7 @@ bool isSafeInstallDir(const std::wstring &dir, std::wstring &errOut) {
     }
     if (fs::isEmptyDir(norm)) return true;
     if (isRegisteredInstallDir(norm)) return true;
-    errOut = L"Selected folder is not empty. Choose an empty folder or the existing TailRemote folder.";
+    errOut = L"Selected folder is not empty. Choose an empty folder or the existing CC Remote folder.";
     return false;
 }
 
@@ -191,7 +191,8 @@ static void createShortcutAt(const KNOWNFOLDERID &folderId, const std::wstring &
     PWSTR folder = nullptr;
     if (FAILED(SHGetKnownFolderPath(folderId, 0, nullptr, &folder)) || !folder)
         return;
-    auto linkPath = fs::join(folder, L"TailRemote.lnk");
+    auto linkPath = fs::join(folder, L"CC Remote.lnk");
+    fs::removePath(fs::join(folder, L"TailRemote.lnk"));
     CoTaskMemFree(folder);
 
     ComPtr<IShellLinkW> link;
@@ -199,7 +200,7 @@ static void createShortcutAt(const KNOWNFOLDERID &folderId, const std::wstring &
         return;
     link->SetPath(targetExe.c_str());
     link->SetWorkingDirectory(fs::parentPath(targetExe).c_str());
-    link->SetDescription(L"TailRemote Remote Desktop");
+    link->SetDescription(L"CC Remote Desktop");
     link->SetIconLocation(targetExe.c_str(), 0);
     ComPtr<IPersistFile> pf;
     if (SUCCEEDED(link.As(&pf))) {
@@ -210,6 +211,7 @@ static void createShortcutAt(const KNOWNFOLDERID &folderId, const std::wstring &
 static void removeShortcutAt(const KNOWNFOLDERID &folderId) {
     PWSTR folder = nullptr;
     if (SUCCEEDED(SHGetKnownFolderPath(folderId, 0, nullptr, &folder)) && folder) {
+        fs::removePath(fs::join(folder, L"CC Remote.lnk"));
         fs::removePath(fs::join(folder, L"TailRemote.lnk"));
         CoTaskMemFree(folder);
     }
@@ -461,7 +463,7 @@ bool performInstall(const std::wstring &targetDirStr, bool installService, bool 
         }
         if (!copied) {
             copyFailErr = lastCopyErr;
-            errOut = L"Could not copy all files. Close TailRemote and try again.";
+            errOut = L"Could not copy all files. Close CC Remote and try again.";
             copyOk = false;
             return false;
         }
@@ -547,9 +549,9 @@ bool performInstall(const std::wstring &targetDirStr, bool installService, bool 
     constexpr auto kUninstKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\TailRemote";
     setRegSz(HKEY_LOCAL_MACHINE, kAppKey, L"InstallLocation", targetDir);
     setRegSz(HKEY_LOCAL_MACHINE, kAppKey, L"Version", gVersion);
-    setRegSz(HKEY_LOCAL_MACHINE, kUninstKey, L"DisplayName", L"TailRemote");
+    setRegSz(HKEY_LOCAL_MACHINE, kUninstKey, L"DisplayName", L"CC Remote");
     setRegSz(HKEY_LOCAL_MACHINE, kUninstKey, L"DisplayVersion", gVersion);
-    setRegSz(HKEY_LOCAL_MACHINE, kUninstKey, L"Publisher", L"TailRemote");
+    setRegSz(HKEY_LOCAL_MACHINE, kUninstKey, L"Publisher", L"CC Remote");
     setRegSz(HKEY_LOCAL_MACHINE, kUninstKey, L"DisplayIcon", hostExe);
     setRegSz(HKEY_LOCAL_MACHINE, kUninstKey, L"InstallLocation", targetDir);
     setRegSz(HKEY_LOCAL_MACHINE, kUninstKey, L"UninstallString",

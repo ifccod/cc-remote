@@ -185,7 +185,7 @@ static void action_ai_fix(tr_wl_panel_t *p) {
                                                       : "not connected";
     char prompt[1024];
     snprintf(prompt, sizeof(prompt),
-             "Help me troubleshoot TailRemote on %s (host: %s). "
+             "Help me troubleshoot CC Remote on %s (host: %s). "
              "Status: Tailscale=%s; tailremote host=%s%s%s. "
              "Please help get Tailscale (tailscale up / serve), hardware video encoding "
              "(NVENC / VA-API), and Hyprland screen capture working cleanly.",
@@ -257,7 +257,7 @@ void tr_panel_relayout(tr_wl_panel_t *p) {
 
 static void action_toggle_direct(tr_wl_panel_t *p) {
     if (!p->state.host_running || p->state.host_port == 0) {
-        tr_panel_show_toast(p, "Start TailRemote host to enable Direct Network", 2200);
+        tr_panel_show_toast(p, "Start CC Remote host to enable Direct Network", 2200);
         return;
     }
     p->state.port_editing = false;
@@ -310,7 +310,7 @@ void tr_panel_action_commit_port_edit(tr_wl_panel_t *p) {
         return;
     }
     if (!p->state.host_running || p->state.host_port == 0) {
-        tr_panel_show_toast(p, "TailRemote host is not running", 2000);
+        tr_panel_show_toast(p, "CC Remote host is not running", 2000);
         return;
     }
     char payload[48];
@@ -337,7 +337,7 @@ static void action_cycle_direct_addr(tr_wl_panel_t *p) {
 
 static void action_rotate_direct_token(tr_wl_panel_t *p) {
     if (!p->state.host_running || p->state.host_port == 0) {
-        tr_panel_show_toast(p, "TailRemote host is not running", 2000);
+        tr_panel_show_toast(p, "CC Remote host is not running", 2000);
         return;
     }
     char err[128] = {0};
@@ -520,7 +520,7 @@ void tr_panel_handle_click(tr_wl_panel_t *p, tr_hit_t hit) {
         break;
     case TR_HIT_FOOTER_VERSION: {
         char msg[96];
-        snprintf(msg, sizeof(msg), "TailRemote v%s — Up to date",
+        snprintf(msg, sizeof(msg), "CC Remote v%s — Up to date",
                  p->state.version[0] ? p->state.version : TAILREMOTE_VERSION);
         tr_panel_show_toast(p, msg, 1800);
         break;

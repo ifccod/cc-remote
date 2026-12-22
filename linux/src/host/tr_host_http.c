@@ -371,7 +371,7 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
         strcmp(req->method, "PUT") == 0 || strcmp(req->method, "PATCH") == 0) {
         const char *origin = tailhttp_header(req, "Origin");
         if (!tailhttp_origin_matches(origin, expected_origin)) {
-            tailhttp_send_error(conn, 403, "Open this action from TailRemote.", NULL, false);
+            tailhttp_send_error(conn, 403, "Open this action from CC Remote.", NULL, false);
             return;
         }
     }

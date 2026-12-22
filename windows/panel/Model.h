@@ -288,7 +288,7 @@ inline WakeCallResult wakePeer(const std::string &peerKey) {
     opts.maxBytes = 32768;
     auto resp = tv::http::requestDirect(L"127.0.0.1", apiPort(), opts, 2000, 2000, 3000, 12000);
     if (!resp.transportOk) {
-        res.error = "TailRemote host did not respond.";
+        res.error = "CC Remote host did not respond.";
         return res;
     }
     auto doc = tv::JsonDoc::parse(resp.body);

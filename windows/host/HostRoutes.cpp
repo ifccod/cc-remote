@@ -596,7 +596,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
                 }
             } else {
                 auto outDoc = MutJsonDoc::object();
-                outDoc.root().set("error", "Virtual Display Driver is not installed. Click Add Virtual Display in the TailRemote panel on Windows to install it in one click.")
+                outDoc.root().set("error", "Virtual Display Driver is not installed. Click Add Virtual Display in the CC Remote panel on Windows to install it in one click.")
                              .set("code", "vdd-not-installed");
                 return reply(res, outDoc, 412);
             }

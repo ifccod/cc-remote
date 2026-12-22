@@ -88,7 +88,7 @@ bool stopWindowsServiceIfRunning(bool& attempted, std::string& errOut) {
             }
             stopRequested = true;
         } else {
-            errOut = "TailRemote is running as a Windows service. Run from an elevated terminal or approve UAC to stop it.";
+            errOut = "CC Remote is running as a Windows service. Run from an elevated terminal or approve UAC to stop it.";
         }
     }
     bool stopped = false;
@@ -103,7 +103,7 @@ bool stopWindowsServiceIfRunning(bool& attempted, std::string& errOut) {
             Sleep(200);
         }
         if (!stopped && errOut.empty())
-            errOut = "Timed out waiting for TailRemote Windows service to stop.";
+            errOut = "Timed out waiting for CC Remote Windows service to stop.";
     }
     CloseServiceHandle(svc);
     CloseServiceHandle(scm);
@@ -125,7 +125,7 @@ int runStart() {
     if (serviceManaged()) {
         auto sr = ensureServiceRunning(true);
         if (sr.status == ServiceStartStatus::Cancelled || sr.status == ServiceStartStatus::Failed) {
-            return fail(sr.error.empty() ? "Could not start the TailRemote service." : sr.error);
+            return fail(sr.error.empty() ? "Could not start the CC Remote service." : sr.error);
         }
     }
     if (!launchTrayDetached()) {
@@ -142,7 +142,7 @@ int runStart() {
         Sleep(250);
     }
     if (lastStatus) return emitStatus(*lastStatus, false);
-    return fail("Timed out waiting for TailRemote host on 127.0.0.1:17581.");
+    return fail("Timed out waiting for CC Remote host on 127.0.0.1:17581.");
 }
 
 int runStop() {
@@ -167,7 +167,7 @@ int runStop() {
         }
         stopped = 1;
     }
-    std::fputs(stopped > 0 ? "Stopped TailRemote.\n" : "TailRemote is not running.\n", stdout);
+    std::fputs(stopped > 0 ? "Stopped CC Remote.\n" : "CC Remote is not running.\n", stdout);
     std::fflush(stdout);
     return 0;
 }

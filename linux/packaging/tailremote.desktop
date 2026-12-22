@@ -1,6 +1,7 @@
 [Desktop Entry]
 Type=Application
-Name=TailRemote
+Name=CC Remote
+Name[zh_CN]=CC 远程
 Comment=Zero-client remote desktop over Tailscale
 Exec=/usr/bin/tailremote panel
 Icon=tailremote

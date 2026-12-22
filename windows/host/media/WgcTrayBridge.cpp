@@ -296,7 +296,7 @@ void runWgcTrayBridgeServer(const std::atomic_bool& quitting) {
     Security security;
     std::wstring name;
     if (!security.init() || !pipeName(name)) {
-        OutputDebugStringW(L"TailRemote WGC tray bridge unavailable\n");
+        OutputDebugStringW(L"CC Remote WGC tray bridge unavailable\n");
         return;
     }
     constexpr DWORD kMaxBridgeClients = 8;

@@ -307,13 +307,13 @@ int tr_omarchy_notify(const char *title, const char *body) {
 
     if (body && body[0] != '\0') {
         const char *argv[] = {
-            "notify-send", "-a", "TailRemote", "--", title, body, NULL
+            "notify-send", "-a", "CC Remote", "--", title, body, NULL
         };
         return tr_proc_spawn_detached(argv, NULL);
     }
 
     const char *argv[] = {
-        "notify-send", "-a", "TailRemote", "--", title, NULL
+        "notify-send", "-a", "CC Remote", "--", title, NULL
     };
     return tr_proc_spawn_detached(argv, NULL);
 }
@@ -584,7 +584,7 @@ void tr_sleep_inhibit_set(tr_sleep_inhibit_t *inh, bool active) {
         char *argv[] = {
             "systemd-inhibit",
             "--what=idle:sleep",
-            "--who=TailRemote",
+            "--who=CC Remote",
             "--why=Active remote desktop session",
             "--mode=block",
             "cat",

@@ -215,6 +215,32 @@ jobs:
           ctest --test-dir build-linux-asan --output-on-failure \
             -R "^(test_proc|test_tailhttp_guards|test_wol|test_capture_fit|test_input_keymap|test_input_xkb|test_transfer_pacer|test_update_check|test_panel_browser|test_local_auth|test_serve_error_log|test_tailscale|test_tailscale_proxy_peer|test_transfer_sanitize|test_vaapi_hevc_geom|test_vdisp_lifecycle)$"
 
+      # 手动触发时顺便打出预览包，不发布。
+      - name: Install packaging tools
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          pacman -S --noconfirm --needed nodejs npm zstd wl-clipboard
+          npm install --prefix /opt/esbuild --ignore-scripts esbuild@0.28.2
+
+      - name: Build Arch preview package
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          useradd -m builder
+          mkdir -p /tmp/pkg dist
+          cp linux/packaging/arch/PKGBUILD linux/packaging/arch/tailremote.install /tmp/pkg/
+          chown -R builder:builder /tmp/pkg
+          chmod -R a+rX "$PWD"
+          su - builder -c "cd /tmp/pkg && TAILREMOTE_SRC_DIR='$PWD' ESBUILD_PATH=/opt/esbuild/node_modules/@esbuild/linux-x64/bin/esbuild ESBUILD_VERSION=0.28.2 makepkg -f --noconfirm"
+          cp /tmp/pkg/tailremote-*.pkg.tar.zst dist/
+
+      - name: Upload Arch preview package
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: linux-arch-x86_64-preview
+          path: dist/tailremote-*.pkg.tar.zst
+          if-no-files-found: error
+
   macos-tests:
     name: macOS HostHTTPServerTests
     needs: changes

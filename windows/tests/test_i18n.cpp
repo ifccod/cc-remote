@@ -41,7 +41,7 @@ static void testAllLocalesAndKeys() {
         }
     }
 
-    CHECK(toUtf8(tr("en", Key::AppTitle)) == "TailRemote");
+    CHECK(toUtf8(tr("en", Key::AppTitle)) == "CC Remote");
     CHECK(toUtf8(tr("en", Key::DirectPortHint)) == "1024\xE2\x80\x93" "65535 (excluding 7443 and 17581)");
     CHECK(toUtf8(tr("en", Key::AiTailscaleFailed)) == "Tailscale connection hit an unexpected issue.");
     CHECK(toUtf8(tr("zh-Hans", Key::BtnCopyLink)) == "\xE5\xA4\x8D\xE5\x88\xB6\xE9\x93\xBE\xE6\x8E\xA5");

@@ -296,9 +296,9 @@ jobs:
       - name: Windows size ledger
         shell: pwsh
         run: |
-          $setup = "dist/TailRemote-${{ needs.meta.outputs.version }}-windows-x64-setup.exe"
+          $setup = "dist/CCRemote-${{ needs.meta.outputs.version }}-windows-x64-setup.exe"
           $setupBytes = (Get-Item -LiteralPath $setup).Length
-          $zip = "dist/TailRemote-${{ needs.meta.outputs.version }}-windows-x64.zip"
+          $zip = "dist/CCRemote-${{ needs.meta.outputs.version }}-windows-x64.zip"
           $zipBytes = (Get-Item -LiteralPath $zip).Length
           @(
             "### Windows Size Ledger"
@@ -325,8 +325,8 @@ jobs:
         with:
           name: windows-x64-unsigned
           path: |
-            dist/TailRemote-${{ needs.meta.outputs.version }}-windows-x64.zip
-            dist/TailRemote-${{ needs.meta.outputs.version }}-windows-x64-setup.exe
+            dist/CCRemote-${{ needs.meta.outputs.version }}-windows-x64.zip
+            dist/CCRemote-${{ needs.meta.outputs.version }}-windows-x64-setup.exe
           if-no-files-found: error
 
       - name: Submit Windows artifacts to SignPath.io
@@ -346,7 +346,7 @@ jobs:
         if: needs.meta.outputs.windows_signing == 'signpath'
         shell: pwsh
         run: |
-          $setup = 'dist-signed/TailRemote-${{ needs.meta.outputs.version }}-windows-x64-setup.exe'
+          $setup = 'dist-signed/CCRemote-${{ needs.meta.outputs.version }}-windows-x64-setup.exe'
           $setupBytes = (Get-Item -LiteralPath $setup).Length
           "Signed Windows setup.exe: $setupBytes bytes." >> $env:GITHUB_STEP_SUMMARY
 
@@ -356,8 +356,8 @@ jobs:
         with:
           name: windows-x64
           path: |
-            dist-signed/TailRemote-${{ needs.meta.outputs.version }}-windows-x64.zip
-            dist-signed/TailRemote-${{ needs.meta.outputs.version }}-windows-x64-setup.exe
+            dist-signed/CCRemote-${{ needs.meta.outputs.version }}-windows-x64.zip
+            dist-signed/CCRemote-${{ needs.meta.outputs.version }}-windows-x64-setup.exe
           if-no-files-found: error
 
   build-linux-arch:
@@ -441,14 +441,14 @@ jobs:
           [[ -f "release-artifacts/LanRemote-${V}-arm64.dmg" ]] && cp "release-artifacts/LanRemote-${V}-arm64.dmg" "latest-aliases/LanRemote-arm64.dmg"
           [[ -f "release-artifacts/LanRemote-${V}-arm64.zip" ]] && cp "release-artifacts/LanRemote-${V}-arm64.zip" "latest-aliases/LanRemote-arm64.zip"
           [[ -f "release-artifacts/LanRemote-${V}-arm64.tar.xz" ]] && cp "release-artifacts/LanRemote-${V}-arm64.tar.xz" "latest-aliases/LanRemote-arm64.tar.xz"
-          [[ -f "release-artifacts/TailRemote-${V}-windows-x64-setup.exe" ]] && cp "release-artifacts/TailRemote-${V}-windows-x64-setup.exe" "latest-aliases/TailRemote-windows-x64-setup.exe"
-          [[ -f "release-artifacts/TailRemote-${V}-windows-x64.zip" ]] && cp "release-artifacts/TailRemote-${V}-windows-x64.zip" "latest-aliases/TailRemote-windows-x64.zip"
+          [[ -f "release-artifacts/CCRemote-${V}-windows-x64-setup.exe" ]] && cp "release-artifacts/CCRemote-${V}-windows-x64-setup.exe" "latest-aliases/TailRemote-windows-x64-setup.exe"
+          [[ -f "release-artifacts/CCRemote-${V}-windows-x64.zip" ]] && cp "release-artifacts/CCRemote-${V}-windows-x64.zip" "latest-aliases/TailRemote-windows-x64.zip"
           shopt -s nullglob
           for pkg in release-artifacts/tailremote-*.pkg.tar.zst; do
             cp "$pkg" "latest-aliases/tailremote-x86_64.pkg.tar.zst"
             break
           done
-          (cd release-artifacts && shopt -s nullglob && sha256sum LanRemote-* TailRemote-* tailremote-*.pkg.tar.zst > SHA256SUMS.txt)
+          (cd release-artifacts && shopt -s nullglob && sha256sum LanRemote-* CCRemote-* tailremote-*.pkg.tar.zst > SHA256SUMS.txt)
           (cd latest-aliases && shopt -s nullglob && for f in LanRemote-* TailRemote-* tailremote-*; do sha256sum "$f" > "${f}.sha256"; done)
           ls -la release-artifacts latest-aliases
 
@@ -466,7 +466,7 @@ jobs:
             DRAFT="true"
           fi
           if [[ "$DRAFT" != "true" ]]; then
-            if [[ ! -f "release-artifacts/TailRemote-${V}-windows-x64.zip" || ! -f "release-artifacts/TailRemote-${V}-windows-x64-setup.exe" ]]; then
+            if [[ ! -f "release-artifacts/CCRemote-${V}-windows-x64.zip" || ! -f "release-artifacts/CCRemote-${V}-windows-x64-setup.exe" ]]; then
               echo "::error::Refusing to publish non-draft release without signed Windows artifacts."
               exit 1
             fi
@@ -501,7 +501,7 @@ jobs:
         with:
           subject-path: |
             release-artifacts/LanRemote-*
-            release-artifacts/TailRemote-*
+            release-artifacts/CCRemote-*
             release-artifacts/tailremote-*.pkg.tar.zst
             release-artifacts/SHA256SUMS.txt
 

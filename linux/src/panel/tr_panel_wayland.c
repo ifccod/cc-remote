@@ -353,7 +353,7 @@ int tr_panel_run(const tr_panel_config_t *cfg) {
     p.wd_theme = -1;
 
     if (!tr_panel_gfx_load(&p.gfx)) {
-        fprintf(stderr, "TailRemote Hub UI requires libcairo.so.2 (install cairo + pango).\n");
+        fprintf(stderr, "CC Remote Hub UI requires libcairo.so.2 (install cairo + pango).\n");
         return 1;
     }
 
@@ -430,7 +430,7 @@ int tr_panel_run(const tr_panel_config_t *cfg) {
 
     p.xdg_toplevel = xdg_surface_get_toplevel(p.xdg_surface);
     xdg_toplevel_add_listener(p.xdg_toplevel, &tr_panel_xdg_toplevel_listener, &p);
-    xdg_toplevel_set_title(p.xdg_toplevel, "TailRemote");
+    xdg_toplevel_set_title(p.xdg_toplevel, "CC Remote");
     xdg_toplevel_set_app_id(p.xdg_toplevel, "tailremote");
     xdg_toplevel_set_min_size(p.xdg_toplevel, TR_PANEL_MIN_W, TR_PANEL_MIN_H);
     xdg_toplevel_set_max_size(p.xdg_toplevel, TR_PANEL_MAX_W, TR_PANEL_MAX_H);

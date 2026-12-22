@@ -112,15 +112,15 @@ void testFormatSetupError() {
     CHECK(formatSetupError(packSetupError(SetupStage::HardenPermissions, 5u)) ==
           L"Could not set up the install folder.");
     CHECK(formatSetupError(packSetupError(SetupStage::CopyFiles, 32u)) ==
-          L"Could not copy all files. Close TailRemote and try again.");
+          L"Could not copy all files. Close CC Remote and try again.");
     CHECK(formatSetupError(packSetupError(SetupStage::ServiceOpenScm, 5u)) ==
-          L"TailRemote was installed, but Remote Unlock could not be set up.");
+          L"CC Remote was installed, but Remote Unlock could not be set up.");
     CHECK(formatSetupError(packSetupError(SetupStage::ServiceConfig, 2u)) ==
-          L"TailRemote was installed, but Remote Unlock could not be set up.");
+          L"CC Remote was installed, but Remote Unlock could not be set up.");
     CHECK(formatSetupError(packSetupError(SetupStage::ServiceLaunch, 5u)) ==
-          L"TailRemote was installed, but Remote Unlock could not be set up.");
+          L"CC Remote was installed, but Remote Unlock could not be set up.");
     CHECK(formatSetupError(packSetupError(SetupStage::ServiceStart, 1053u)) ==
-          L"TailRemote was installed, but Remote Unlock could not start.");
+          L"CC Remote was installed, but Remote Unlock could not start.");
     CHECK(formatSetupError(packSetupError(SetupStage::ServiceRemove, 5u)) ==
           L"Could not remove Remote Unlock.");
     CHECK(formatSetupError(packSetupError(SetupStage::Uninstall, 5u)) ==
