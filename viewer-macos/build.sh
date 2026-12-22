@@ -101,6 +101,12 @@ if [[ $mode == --test ]]; then
     TAILREMOTE_SKIP_WEBRTC=1 swift build "${host_build[@]}"
     b=$(TAILREMOTE_SKIP_WEBRTC=1 swift build --build-system native --package-path macos --show-bin-path)
     restore_lock
+    # 更新时把配对密钥交给新版：独立 HOME 加临时钥匙串，走真实更新流程。
+    if [[ $native == 1 ]]; then handoff_tls="$prefix/lib/libmbedtls.a"; else prefix=tailrtc/.deps/mbedtls-min; handoff_tls="$prefix/lib/libmbedtls_srv.a"; fi
+    swiftc -target arm64-apple-macosx13.0 -I "$b" -I "$b/CTailRTC.build" -I "$b/VirtualDisplay.build" -I "$b/Modules" \
+        tests/macos/KeychainHandoff.swift @"$b/TailRemote.product/Objects.LinkFileList" \
+        "$handoff_tls" "$prefix"/lib/lib{mbedx509,mbedcrypto}.a -o "$work/handoff"
+    bash tests/macos/keychain-handoff.sh "$work/handoff"
     # 测延迟时按发布模式优化控制端，避免调试版逐字节扫描开销影响 WebRTC 的渲染时序。
     if [[ ${CC_BENCHMARK:-0} == 1 ]]; then common+=(-Osize); fi
     if [[ $native == 1 ]]; then

@@ -10,6 +10,7 @@ import CCViewer
 @MainActor
 enum TailRemoteApp {
     static func main() {
+        if CommandLine.arguments.dropFirst() == [KeychainHandoff.argument] { KeychainHandoff.adopt() }
         #if CC_UNIFIED
         if CommandLine.arguments.contains("--check") {
             Viewer.checkLayout()

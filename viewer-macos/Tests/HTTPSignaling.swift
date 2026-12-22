@@ -145,6 +145,12 @@ private final class MockHost {
         precondition(shortName.origin.host == "macpro")
         precondition((try? Endpoint("http://[2001:db8::1]:7444", code: "")) == nil)
         print("IPv4 媒体描述及地址检查通过")
+        // 更新交接期间不能改动配对记录，解冻后恢复。
+        ViewerPairingFreeze.set(true)
+        precondition(!ViewerPairingFreeze.whileThawed { preconditionFailure("冻结时执行了改动") })
+        ViewerPairingFreeze.set(false)
+        var changed = false
+        precondition(ViewerPairingFreeze.whileThawed { changed = true } && changed)
         let dns = "studio.example.ts.net"
         let link = try Endpoint(dns, code: "")
         precondition(link.origin.absoluteString == "https://studio.example.ts.net:7443" && link.token.isEmpty)

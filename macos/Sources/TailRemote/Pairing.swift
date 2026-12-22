@@ -24,8 +24,6 @@ private struct PairingState: Codable, Sendable {
 /// trusted public keys are kept in Keychain, never in the JSON settings file.
 @MainActor
 final class PairingStore {
-    private nonisolated static let service = "com.ifccod.lanremote.pairing"
-    private nonisolated static let account = "host"
     struct Storage: Sendable {
         let read: @Sendable () -> (OSStatus, Data?)
         let add: @Sendable (Data) -> OSStatus
@@ -53,6 +51,16 @@ final class PairingStore {
         }
         #endif
         self.storage = Self.keychain
+    }
+
+    /// 私钥和每台可信设备的公钥都要能解析。
+    nonisolated static func isValidState(_ data: Data) -> Bool {
+        guard let state = try? JSONDecoder().decode(PairingState.self, from: data),
+              let raw = Data(base64Encoded: state.privateKey),
+              (try? Curve25519.Signing.PrivateKey(rawRepresentation: raw)) != nil else { return false }
+        return state.devices.allSatisfy { device in
+            Data(base64Encoded: device.publicKey).flatMap { try? Curve25519.Signing.PublicKey(rawRepresentation: $0) } != nil
+        }
     }
 
     private nonisolated static func newIdentity() -> PairingState {
@@ -159,7 +167,7 @@ final class PairingStore {
     }
 
     private func save(_ next: PairingState) -> Bool {
-        guard let state, next.privateKey == state.privateKey,
+        guard !KeychainHandoff.frozen, let state, next.privateKey == state.privateKey,
               let data = try? JSONEncoder().encode(next), storage.update(data) == errSecSuccess else { return false }
         self.state = next
         return true
@@ -167,8 +175,8 @@ final class PairingStore {
 
     private nonisolated static var query: [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrService as String: service,
-         kSecAttrAccount as String: account,
+         kSecAttrService as String: KeychainHandoff.hostService,
+         kSecAttrAccount as String: KeychainHandoff.hostAccount,
          kSecAttrSynchronizable as String: false]
     }
 

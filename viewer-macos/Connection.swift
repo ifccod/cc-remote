@@ -183,6 +183,20 @@ private struct ViewerPairingRecord: Codable {
     let privateKey: String
 }
 
+/// 更新时主程序要把配对密钥交给新版，这段时间不接受改动，免得刚写的记录被旧快照覆盖。
+public enum ViewerPairingFreeze {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var frozen = false
+    /// 返回后，已开始的写入都已完成，之后的写入会被拒绝。
+    public static func set(_ value: Bool) { lock.withLock { frozen = value } }
+    static func whileThawed(_ body: () -> Void) -> Bool {
+        lock.withLock {
+            if !frozen { body() }
+            return !frozen
+        }
+    }
+}
+
 private enum ViewerPairingKeychain {
     private static let service = "com.ifccod.lanremote.viewer-pairing"
 
@@ -196,7 +210,13 @@ private enum ViewerPairingKeychain {
         return try? JSONDecoder().decode(ViewerPairingRecord.self, from: data)
     }
 
-    static func save(_ record: ViewerPairingRecord) {
+    static func save(_ record: ViewerPairingRecord) throws {
+        guard ViewerPairingFreeze.whileThawed({ write(record) }) else {
+            throw ViewerError("CC 远程正在更新，请在重新启动后再配对。")
+        }
+    }
+
+    private static func write(_ record: ViewerPairingRecord) {
         guard let data = try? JSONEncoder().encode(record) else { return }
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
                                     kSecAttrAccount as String: record.hostFingerprint,
@@ -445,7 +465,7 @@ final class HostAPI {
         var updated = pairing
         updated.hostFingerprint = fingerprint
         updated.hostPublicKey = hostPublicKey
-        ViewerPairingKeychain.save(updated)
+        try ViewerPairingKeychain.save(updated)
         self.pairing = updated
         self.hostFingerprint = fingerprint
         _ = try await request("api/pairing/\(requestID)/reveal", ["nonce": clientNonce.base64EncodedString()])
@@ -474,7 +494,7 @@ final class HostAPI {
             pairing.hostPublicKey = hostPublicKey
             pairing.hostFingerprint = hostFingerprint
             self.hostFingerprint = hostFingerprint
-            ViewerPairingKeychain.save(pairing)
+            try ViewerPairingKeychain.save(pairing)
             self.pairing = pairing
             result["trusted"] = true
         }
@@ -511,7 +531,9 @@ final class HostAPI {
     }
 
     func forgetPairing() {
-        if let hostFingerprint { ViewerPairingKeychain.remove(hostFingerprint: hostFingerprint) }
+        guard ViewerPairingFreeze.whileThawed({
+            if let hostFingerprint { ViewerPairingKeychain.remove(hostFingerprint: hostFingerprint) }
+        }) else { return }
         var mappings = UserDefaults.standard.dictionary(forKey: "CCRemoteViewer.hostFingerprintByOrigin") as? [String: String] ?? [:]
         mappings.removeValue(forKey: origin.absoluteString)
         UserDefaults.standard.set(mappings, forKey: "CCRemoteViewer.hostFingerprintByOrigin")

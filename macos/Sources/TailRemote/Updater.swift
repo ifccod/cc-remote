@@ -31,13 +31,21 @@ final class AppUpdater {
     private(set) var lastAvailableRelease: UpdateRelease?
     private let makeSessionConfiguration: () -> URLSessionConfiguration
     private let executableURLProvider: @Sendable () -> URL?
+    private let relaunchExecutable: String
+    private let terminate: @MainActor () -> Void
+    /// 替换脚本最多等 30 秒。过了这个时间本进程还在，说明退出被取消，更新没有发生。
+    var abandonedAfter: TimeInterval = 35
     private let cachedInitialVersion: String?
 
     init(
         updatesEnabled: Bool = true,
         makeSessionConfiguration: @escaping () -> URLSessionConfiguration = { .ephemeral },
-        executableURLProvider: @escaping @Sendable () -> URL? = { InstalledAppBundle.currentProcessExecutableURL() }
+        executableURLProvider: @escaping @Sendable () -> URL? = { InstalledAppBundle.currentProcessExecutableURL() },
+        relaunchExecutable: String = "/usr/bin/open",
+        terminate: @escaping @MainActor () -> Void = { NSApp.terminate(nil) }
     ) {
+        self.relaunchExecutable = relaunchExecutable
+        self.terminate = terminate
         self.makeSessionConfiguration = makeSessionConfiguration
         self.executableURLProvider = executableURLProvider
         self.updatesEnabled = updatesEnabled
@@ -395,10 +403,6 @@ final class AppUpdater {
                                 self.state = .error(error.localizedDescription)
                                 NSLog("TailRemote update install failed: %@", error.localizedDescription)
                             case .success(let staged):
-                                var helperLaunched = false
-                                defer {
-                                    if !helperLaunched { try? FileManager.default.removeItem(at: staged.stageDir) }
-                                }
                                 do {
                                     let liveTarget = try self.requireInstalledApp()
                                     guard liveTarget.bundleURL == target.bundleURL else {
@@ -408,16 +412,9 @@ final class AppUpdater {
                                     }
                                     try Self.checkInstallWritable(for: liveTarget)
                                     self.state = .installing
-                                    try Self.launchSwapHelper(
-                                        newAppURL: staged.extractedApp,
-                                        targetAppURL: liveTarget.bundleURL,
-                                        stageDir: staged.stageDir
-                                    )
-                                    helperLaunched = true
-                                    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(150)) {
-                                        NSApp.terminate(nil)
-                                    }
+                                    self.handOffAndSwap(staged: staged, target: liveTarget)
                                 } catch {
+                                    try? FileManager.default.removeItem(at: staged.stageDir)
                                     self.state = .error(error.localizedDescription)
                                     NSLog("TailRemote update install failed: %@", error.localizedDescription)
                                 }
@@ -427,6 +424,41 @@ final class AppUpdater {
                 }
             }
         )
+    }
+
+    /// 先把配对密钥交给新版，再替换应用。交接失败不影响更新；没换成时把密钥写回，让本版本继续可读。
+    /// 真正替换发生在本进程退出之后，那时失败、崩溃或断电都来不及写回：重新打开的旧版会弹一次钥匙串授权，
+    /// 数据还在，读取失败也不会新建身份（见 PairingStore.load）。
+    private func handOffAndSwap(staged: (stageDir: URL, extractedApp: URL), target: InstalledAppBundle) {
+        KeychainHandoff.setFrozen(true)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let items = KeychainHandoff.readItems()
+            let handedOff = KeychainHandoff.send(items, to: staged.extractedApp)
+            // 超时或中途失败时，新版可能已经写了一部分。
+            if !handedOff { _ = KeychainHandoff.overwrite(items) }
+            DispatchQueue.main.async {
+                @MainActor func abandon(_ message: String) {
+                    _ = KeychainHandoff.overwrite(items)
+                    KeychainHandoff.setFrozen(false)
+                    self.state = .error(message)
+                    NSLog("TailRemote update install failed: %@", message)
+                }
+                do {
+                    try Self.launchSwapHelper(
+                        newAppURL: staged.extractedApp, targetAppURL: target.bundleURL,
+                        stageDir: staged.stageDir, relaunchExecutable: self.relaunchExecutable
+                    )
+                } catch {
+                    try? FileManager.default.removeItem(at: staged.stageDir)
+                    abandon(error.localizedDescription)
+                    return
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(150)) { self.terminate() }
+                DispatchQueue.main.asyncAfter(deadline: .now() + self.abandonedAfter) {
+                    abandon("应用没有退出，更新未完成，请重试。")
+                }
+            }
+        }
     }
 
     // MARK: - Alerts
