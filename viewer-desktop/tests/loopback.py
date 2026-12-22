@@ -9,9 +9,12 @@ import random
 import re
 import secrets
 import select
+import shutil
 import socket
+import ssl
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -163,6 +166,41 @@ def probe(program, host, frames, seconds, code=CODE):
     return p
 
 
+def untrusted_certificate(program):
+    """自签名证书的 HTTPS 主机必须在发送口令之前被拒绝。"""
+    openssl = shutil.which("openssl")
+    assert openssl, "测试需要 openssl 命令"
+    seen = []
+    with tempfile.TemporaryDirectory() as d:
+        subprocess.run([openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=127.0.0.1",
+                        "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", f"{d}/key.pem", "-out", f"{d}/cert.pem"],
+                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(f"{d}/cert.pem", f"{d}/key.pem")
+    listener = socket.create_server(("127.0.0.1", 0))
+
+    def serve():
+        while True:
+            try:
+                raw, _ = listener.accept()
+            except OSError:
+                return
+            try:
+                with context.wrap_socket(raw, server_side=True) as tls:
+                    seen.append(tls.recv(4096))
+            except OSError:
+                pass
+
+    threading.Thread(target=serve, daemon=True).start()
+    p = subprocess.Popen([program, f"https://127.0.0.1:{listener.getsockname()[1]}", "1", "5"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8")
+    p.stdin.write(CODE + "\n")
+    p.stdin.close()
+    r = result(p)
+    listener.close()
+    assert "证书" in r["error"] and not any(seen), (r, seen)
+    print("自签名 HTTPS 证书被拒绝，口令没有发出")
+
+
 def result(p, seconds=60):
     try:
         code = p.wait(timeout=seconds)
@@ -202,6 +240,7 @@ def main():
         assert word in r["error"] and r["frames"] == 0 and host.offer is None, r
     host.close()
     print("错误口令、重定向和缺少口令均被拒绝")
+    untrusted_certificate(program)
 
     for codec in ("H264", "H265"):
         host = Host(media, codec, loss=0.03)
