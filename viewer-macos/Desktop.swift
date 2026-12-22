@@ -146,14 +146,14 @@ final class Desktop: NSView {
         active = true
         window?.makeFirstResponder(self)
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyUp, .keyDown, .flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
-            guard let self, event.window === self.window else { return event }
+            guard let self else { return event }
             if [.leftMouseDown, .rightMouseDown, .otherMouseDown].contains(event.type) {
+                guard event.window === self.window else { return event }
                 // 浮条子控件会直接接收点击，先松开远端按键。
                 if self.controlling && !self.inside { self.releaseControl() }
                 return event
             }
-            guard self.tap == nil else { return event }
-            return self.handleKey(event) ? nil : event
+            return self.handleLocalKey(event) ? nil : event
         }
         if requiresClick { releaseControl() } else { enter() }
     }
@@ -214,6 +214,17 @@ final class Desktop: NSView {
         if let tap { CFMachPortInvalidate(tap); self.tap = nil }
         input.release()
         captureChanged?(paused ? "本机控制 · 点击画面恢复" : active && !autoCapture ? "本机控制 · 点击画面接管" : "本机控制")
+    }
+
+    func handleLocalKey(_ event: NSEvent) -> Bool {
+        guard tap == nil, let window else { return false }
+        if event.window !== window {
+            // Modifier changes can be windowless. Route only the language key
+            // to the focused Mac session. handleKey still enforces capture.
+            guard event.window == nil, event.type == .flagsChanged, input.macOSHost,
+                  event.keyCode == RemoteInput.languageKeyCode, focused else { return false }
+        }
+        return handleKey(event)
     }
 
     private func handleKey(_ event: NSEvent) -> Bool {

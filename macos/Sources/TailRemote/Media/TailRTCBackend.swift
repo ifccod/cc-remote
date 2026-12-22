@@ -406,6 +406,7 @@ final class TailRTCSession {
     private static func isInputDataChannelPayload(_ data: Data) -> Bool {
         guard let first = data.first else { return false }
         if first >= 0x01 && first <= 0x0A { return true }
+        if data == RemoteInputSource.request { return true }
         guard first == 0x7B,
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let type = object["type"] as? String else { return false }

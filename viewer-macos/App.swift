@@ -206,11 +206,21 @@ import VideoToolbox
     func matches(_ origin: URL) -> Bool { connectedToHost && origin == signalingOrigin }
 
     func controlTextDidChange(_ notification: Notification) {
+        if notification.object as? NSTextField === address,
+           let link = try? Endpoint(address.currentEditor()?.string ?? address.stringValue, code: ""),
+           !link.token.isEmpty || link.origin.scheme == "https" {
+            code.stringValue = ""
+        }
         updateEntry()
     }
 
     private func updateEntry() {
         let raw = address.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if signalingOrigin == nil, Endpoint.looksLikeLink(code.stringValue) {
+            let pasted = try? Endpoint(raw, code: code.stringValue)
+            entry.stringValue = pasted.map { "连接地址 · \(Self.signalingEntry($0.origin))" } ?? "请核对链接和主机地址"
+            return
+        }
         // 安全输入框的预览不能在输入途中逐字显示可能的口令。
         if signalingOrigin == nil && !raw.contains(".") && !raw.contains(":") {
             entry.stringValue = Endpoint.nearbyCode(address: raw, code: code.stringValue) != nil ? "局域网 · 点“连接”查找附近设备" : "等待输入访问口令或地址"
@@ -237,6 +247,21 @@ import VideoToolbox
         else { _ = window.cascadeTopLeft(from: NSApp.keyWindow.map { NSPoint(x: $0.frame.minX, y: $0.frame.maxY) } ?? .zero) }
         window.makeKeyAndOrderFront(nil)
     }
+
+    #if LOOPBACK_TEST
+    // Exercise the actual secure fields without presenting a window or using the pasteboard.
+    var connectionFieldsForTesting: (address: NSSecureTextField, code: NSSecureTextField, preview: NSTextField) {
+        (address, code, entry)
+    }
+
+    func submitForTesting() async -> String {
+        begin()
+        guard let pending = task else { preconditionFailure("未提交连接表单") }
+        await pending.value
+        precondition(address.isEnabled && code.isEnabled && connect.isEnabled && host == nil && api == nil)
+        return status.stringValue
+    }
+    #endif
 
     func checkLayout() {
         let viewer = self
@@ -289,7 +314,7 @@ import VideoToolbox
         let menu = viewer.desktopActionsMenu()
         let actions = menu.items.filter { !$0.isSeparatorItem }
         precondition(actions.map(\.title) == RemoteAction.allCases.map(\.rawValue) && actions.allSatisfy { $0.target === viewer && $0.image != nil }
-            && menu.items.filter(\.isSeparatorItem).count == 1, "桌面操作菜单不完整")
+            && menu.items.filter(\.isSeparatorItem).count == 2, "桌面操作菜单不完整")
         let more = viewer.moreMenu().items.filter { !$0.isSeparatorItem }
         precondition(more.map(\.action) == [#selector(refresh), #selector(settings), #selector(addTab)]
             && more.allSatisfy { $0.target === viewer && $0.image != nil }, "更多菜单不完整")
@@ -836,14 +861,17 @@ import VideoToolbox
         case .missionControl: return "rectangle.3.group"
         case .appWindows: return "macwindow.on.rectangle"
         case .showDesktop: return "menubar.dock.rectangle"
+        case .inputSource: return "globe"
         }
     }
 
-    // 两组：切换桌面 | 窗口总览。
+    // 桌面、窗口总览和远程输入法。
     private func desktopActionsMenu() -> NSMenu {
         let menu = NSMenu(title: "桌面操作")
         for action in RemoteAction.allCases {
-            if action == .missionControl { menu.addItem(.separator()) }
+            if action == .inputSource, host != nil,
+               !desktop.input.macOSHost || desktop.input.inputFeatures.contains("caps-lock") { continue }
+            if action == .missionControl || action == .inputSource { menu.addItem(.separator()) }
             let item = Self.menuItem(action.rawValue, symbol: Self.symbol(action), action: #selector(sendRemoteAction(_:)), target: self)
             item.representedObject = action.rawValue
             menu.addItem(item)
@@ -1114,7 +1142,9 @@ import VideoToolbox
             return
         }
         if !smart { fitConfirmed = false; fitStarted = false }
-        let nearbyCode = host == nil ? Endpoint.nearbyCode(address: address.stringValue, code: code.stringValue) : nil
+        let rawAddress = address.currentEditor()?.string ?? address.stringValue
+        let rawCode = code.currentEditor()?.string ?? code.stringValue
+        let nearbyCode = host == nil ? Endpoint.nearbyCode(address: rawAddress, code: rawCode) : nil
         if nearbyCode != nil {
             address.isEnabled = false
             code.isEnabled = false
@@ -1144,7 +1174,7 @@ import VideoToolbox
                         link = try Endpoint(selected, code: nearbyCode)
                         status.stringValue = "正在连接…"
                     } else {
-                        link = try Endpoint(address.stringValue, code: code.stringValue)
+                        link = try Endpoint(rawAddress, code: rawCode)
                     }
                     address.isEnabled = false
                     code.isEnabled = false
@@ -1183,6 +1213,9 @@ import VideoToolbox
             } catch {
                 guard !Task.isCancelled else { return }
                 disconnect()
+                if let error = error as? ViewerError, error.code == "session_required" || error.code == "passcode_rejected" {
+                    reset()
+                }
                 status.stringValue = (error as? ViewerError)?.message ?? "连接失败，请检查主机、网络和编码设置。"
             }
         }
@@ -1225,10 +1258,15 @@ import VideoToolbox
         let peer = Receiver()
         receiver = peer
         desktop.input.inputFeatures = api.inputFeatures
+        desktop.input.macOSHost = host.platform == "macos" || host.platform == "darwin"
         desktop.input.send = { [weak peer] data, hover in peer?.send(data, hover: hover) }
         peer.display(on: desktop)
         peer.onFailure = { [weak self] error in self?.failed(error) }
         peer.onCursor = { [weak self] name in self?.desktop.remoteCursor = name }
+        peer.onInputSourceUnavailable = { [weak self, weak peer] in
+            guard let self, let peer, self.receiver === peer else { return }
+            self.state.stringValue = "远端无法切换，请检查输入法、辅助功能和安全输入状态"
+        }
         let localIP = signalingOrigin?.scheme == "http" ? owner?.lanInterfaceIP(signalingOrigin?.host ?? "") : nil
         let sdp = try await peer.offer(codec: preferred, audio: audio, lanInterfaceIP: localIP)
         try Task.checkCancellation()

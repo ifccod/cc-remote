@@ -7,6 +7,153 @@ import CryptoKit
 
 // 只连接进程内的 TailRTC，使用合成画面，只解析输入，不向系统派发事件。
 @main struct Loopback {
+    @MainActor static func checkDirectLinks() async throws {
+        // No stored user settings, pairing record, screen capture or real device.
+        let emptyWebRoot = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let server = HostHTTPServer(webRoot: emptyWebRoot, port: 0, handler: { req in
+            precondition(req.direct && !req.local && req.clientIP == "127.0.0.1")
+            return try .json(["platform": "macos", "displays": [
+                ["id": "test", "name": "Synthetic", "pixelWidth": 640, "pixelHeight": 360]
+            ]])
+        }, createUpload: { _, _, _, _, _, _ in throw PlatformError("Unused", status: 500) },
+           downloadLookup: { _ in nil })
+        do {
+            let token = "AB2D34"
+            let port = try await server.startLoopbackDirectForTesting(token: token)
+            let ip = "127.0.0.1"
+            for raw in [DirectNetwork.shareURL(ip: ip, port: port, token: token),
+                        DirectNetwork.qrURL(ip: ip, port: port, token: token),
+                        DirectNetwork.baseURL(ip: ip, port: port) + "/?token=" + token] {
+                let link = try Endpoint(raw, code: "OLD123")
+                let api = HostAPI(link.origin)
+                let host = try await api.load(link.token)
+                precondition(host.platform == "macos" && host.displays.count == 1)
+                try await api.request("api/status")
+                do {
+                    _ = try await HostAPI(link.origin).load("")
+                    preconditionFailure("Cookie must not cross sessions")
+                } catch let error as ViewerError { precondition(error.code == "session_required") }
+            }
+            let direct = try Endpoint(DirectNetwork.baseURL(ip: ip, port: port), code: "ab2-d34")
+            _ = try await HostAPI(direct.origin).load(direct.token)
+            let pastedIntoPassword = try Endpoint(direct.origin.absoluteString,
+                code: DirectNetwork.shareURL(ip: ip, port: port, token: token))
+            _ = try await HostAPI(pastedIntoPassword.origin).load(pastedIntoPassword.token)
+            do {
+                _ = try await HostAPI(direct.origin).load("OLD123")
+                preconditionFailure("A wrong passcode must fail")
+            } catch let error as ViewerError { precondition(error.code == "passcode_rejected") }
+            await server.stop()
+        } catch {
+            await server.stop()
+            throw error
+        }
+        print("直连主机回环通过，含分享链接、二维码、旧链接、分组口令、会话隔离和错误口令拒绝")
+    }
+
+    @MainActor static func checkDirectForm() async throws {
+        // Stop at the screen permission check after a successful login. Never negotiate a stream.
+        NSApplication.shared.setActivationPolicy(.prohibited)
+        let owner = Viewer()
+        let emptyRoot = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let server = HostHTTPServer(webRoot: emptyRoot, port: 0, handler: { req in
+            precondition(req.direct && !req.local && req.clientIP == "127.0.0.1")
+            return try .json(["platform": "macos", "displays": [] as [[String: Any]], "screenRecording": false])
+        }, createUpload: { _, _, _, _, _, _ in throw PlatformError("Unused", status: 500) },
+           downloadLookup: { _ in nil })
+        do {
+            let token = "AB2D34", ip = "127.0.0.1"
+            let port = try await server.startLoopbackDirectForTesting(token: token)
+            let base = DirectNetwork.baseURL(ip: ip, port: port)
+            let link = DirectNetwork.shareURL(ip: ip, port: port, token: token)
+            let qr = DirectNetwork.qrURL(ip: ip, port: port, token: token)
+            owner.chooseNearby = { _ in base }
+
+            @MainActor func submit(_ text: String, intoCode: Bool = false, address: String = "",
+                                   oldCode: String = "", expecting: String = "屏幕录制") async {
+                let session = SessionWindow()
+                session.setupWindow(owner: owner)
+                defer { session.window.close() }
+                let fields = session.connectionFieldsForTesting
+                fields.address.stringValue = address
+                fields.code.stringValue = oldCode
+                let field = intoCode ? fields.code : fields.address
+                field.selectText(nil)
+                guard let editor = field.currentEditor() as? NSTextView else { preconditionFailure("安全输入框不可编辑") }
+                editor.insertText(text, replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+                precondition(editor.string == text && !session.window.isVisible)
+                if !oldCode.isEmpty { precondition(fields.code.stringValue.isEmpty) }
+                precondition(!fields.preview.stringValue.contains(token) && !fields.preview.stringValue.contains("OLD123"))
+                let status = await session.submitForTesting()
+                precondition(status.contains(expecting) && !session.window.isVisible)
+            }
+
+            for raw in [link, qr, base + "/?token=" + token] { await submit(raw, oldCode: "OLD123") }
+            await submit(link, intoCode: true, address: base)
+            await submit(link, intoCode: true)
+            await submit("AB2-D34")
+            await submit("OLD123", intoCode: true, address: base, expecting: "未接受访问口令")
+            await submit(link, intoCode: true, address: "127.0.0.1:1", expecting: "已选主机")
+            await server.stop()
+        } catch {
+            await server.stop()
+            throw error
+        }
+        print("离屏安全输入框到直连主机的 8 个连接场景通过")
+    }
+
+    @MainActor static func checkInputSources() {
+        typealias Source = RemoteInputSource.Source
+        let english = Source(id: "abc", languages: ["en"], ascii: true)
+        let pinyin = Source(id: "pinyin", languages: ["zh-Hans"], ascii: false)
+        let traditional = Source(id: "traditional", languages: ["zh_TW"], ascii: false)
+        let enabled = [traditional, english, pinyin]
+        func target(_ current: Source, _ previous: String? = nil) -> String? {
+            RemoteInputSource.target(from: current, enabled: enabled, lastChinese: previous, preferredLatin: english.id)
+        }
+        precondition(target(pinyin) == english.id && target(traditional) == english.id)
+        precondition(target(english, pinyin.id) == pinyin.id)
+        precondition(target(english, "removed") == traditional.id)
+        precondition(RemoteInputSource.target(from: english, enabled: [english],
+                                              lastChinese: nil, preferredLatin: nil) == nil)
+        let hex = Source(id: "hex", languages: ["", "en", "zh-Hans"], ascii: true)
+        precondition(!hex.chinese && RemoteInputSource.target(from: english, enabled: [hex, english, pinyin],
+                                                              lastChinese: nil, preferredLatin: nil) == pinyin.id)
+        precondition(RemoteInputSource.canToggle(among: enabled) && !RemoteInputSource.canToggle(among: [english, hex])
+            && !RemoteInputSource.canToggle(among: [pinyin]))
+        print("中英输入法选择通过，含多个中文方案、已移除方案和单一键盘")
+    }
+
+    @MainActor static func checkInputOrdering() async {
+        final class Log: @unchecked Sendable {
+            private let lock = NSLock()
+            private var events = [String]()
+            func add(_ s: String) { lock.withLock { events.append(s) } }
+            var all: [String] { lock.withLock { events } }
+        }
+        let input = SessionInputQueue(), order = Log(), releases = Log()
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            input.enqueue(release: { releases.add("1") }) { order.add("a") }
+            input.enqueueOnMain(release: { releases.add("2") }) { order.add("switch") }
+            input.enqueue(release: { releases.add("3") }) { order.add("b") }
+            input.enqueueOnMain(release: { releases.add("4") }) { order.add("switch") }
+            input.enqueue(release: { releases.add("5"); done.resume() }) { order.add("c") }
+        }
+        input.close { order.add("up") }
+        precondition(order.all == ["a", "switch", "b", "switch", "c", "up"])
+        precondition(releases.all == ["1", "2", "3", "4", "5"])
+
+        let closing = SessionInputQueue(), teardown = Log()
+        closing.enqueueOnMain(release: { teardown.add("main") }) { preconditionFailure("关闭后不应切换输入法") }
+        closing.enqueue(release: { teardown.add("letter") }) { preconditionFailure("关闭后不应派发字母") }
+        closing.close { teardown.add("up") }
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            DispatchQueue.main.async { done.resume() }
+        }
+        precondition(teardown.all.sorted() == ["letter", "main", "up"])
+        print("输入法切换与按键按序投递，关闭时取消未发送的切换和字母并归还预算")
+    }
+
     @MainActor static func checkLiveStats() async {
         let first = HostStats(["sampleSeconds": 10, "framesCaptured": 150, "framesEncoded": 200, "totalEncodeTime": 6])
         let sample: [String: Any] = ["sampleSeconds": 12, "framesCaptured": 184, "framesEncoded": 238, "totalEncodeTime": 7.71]
@@ -44,6 +191,10 @@ import CryptoKit
     }
 
     @MainActor static func main() async throws {
+        try await checkDirectLinks()
+        try await checkDirectForm()
+        checkInputSources()
+        await checkInputOrdering()
         let link = try Endpoint("HTTP://127.0.0.1:7444/T/ABCDEF", code: "")
         precondition(link.origin.absoluteString == "http://127.0.0.1:7444" && link.token == "ABCDEF")
         let bare = try Endpoint("127.0.0.1", code: "123456")
@@ -268,7 +419,8 @@ import CryptoKit
             let receiver = Receiver()
             defer { receiver.close(); sender.close() }
             let input = RemoteInput()
-            input.inputFeatures = ["wheel-phase", "rotate", "smart-zoom"]
+            input.macOSHost = true
+            input.inputFeatures = ["wheel-phase", "rotate", "smart-zoom", "input-source"]
             input.send = { receiver.send($0, hover: $1) }
             var frames = 0, sent = false, cursor = ""
             var actualSize = (width: 0, height: 0)
@@ -276,13 +428,20 @@ import CryptoKit
             // 和正式会话一样串行接收输入；逐条转给独立的 MainActor 任务会打乱按键顺序。
             let inputQueue = SessionInputQueue()
             sender.onInputDataChannelMessage = { data, release in
-                inputQueue.enqueue(release: release) { collector.add(data) }
+                if data == RemoteInputSource.request {
+                    inputQueue.enqueueOnMain(release: release) { collector.add(data) }
+                } else {
+                    inputQueue.enqueue(release: release) { collector.add(data) }
+                }
             }
             defer {
                 sender.onInputDataChannelMessage = nil
                 inputQueue.close {}
             }
-            sender.onDataChannelMessage = { data in collector.add(data) }
+            sender.onDataChannelMessage = { data in
+                precondition(data != RemoteInputSource.request, "输入法切换不能绕开有序输入队列")
+                collector.add(data)
+            }
             receiver.onFailure = { print($0) }
             receiver.onCursor = { cursor = $0 }
             let offer = try await receiver.offer(codec: codec, audio: false)
@@ -449,6 +608,7 @@ import CryptoKit
                     input.release()
                     input.perform(.missionControl)
                     input.perform(.showDesktop)
+                    input.perform(.inputSource)
                     _ = sender.sendDataChannelText(#"{"type":"cursor-shape","cursor":"text"}"#)
                     sent = true
                 }
@@ -456,7 +616,7 @@ import CryptoKit
                     let snap = await sender.stats(includeExtended: true)
                     steadyStartStats = (DispatchTime.now().uptimeNanoseconds, snap)
                 }
-                if frames >= targetFrames && collector.valid && cursor == "text" { break }
+                if frames >= targetFrames && collector.valid && collector.sourceSwitches == 1 && cursor == "text" { break }
                 let now = DispatchTime.now().uptimeNanoseconds
                 if now - loopStart >= maxWaitNs { break }
                 if control.isDone {
@@ -593,7 +753,11 @@ import CryptoKit
             guard frames >= targetFrames, collector.valid, cursor == "text" else {
                 throw ViewerError("回环检查未通过：\(codec) 收帧 \(frames)/\(targetFrames)，输入 \(collector.valid)，光标 \(cursor == "text")")
             }
-            if !benchmark { collector.checkChannelOrdering() }
+            precondition(collector.sourceSwitches == 1, "输入法切换必须且只能到达主机一次")
+            if !benchmark {
+                collector.checkChannelOrdering()
+                print("中英切换指令经实际数据通道到达一次，无系统输入注入")
+            }
         }
     }
 }
@@ -824,9 +988,12 @@ private final class Messages: @unchecked Sendable {
     private let lock = NSLock()
     private var events = [BinaryInputFrame]()
     private var ack = false
+    private var switches = 0
+    var sourceSwitches: Int { lock.withLock { switches } }
     func add(_ data: Data) {
         lock.withLock {
             if data == Data("video-ready".utf8) { ack = true }
+            if data == Data("switch-input-source".utf8) { switches += 1 }
             if let event = BinaryInputFrame.decode(data) { events.append(event) }
         }
     }

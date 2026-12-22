@@ -431,12 +431,44 @@ final class MediaEngine {
 final class SessionInputQueue: @unchecked Sendable {
     let queue = DispatchQueue(label: "com.reddawn.tailremote.input", qos: .userInteractive)
     private var closed = false
+    private enum Action {
+        case input(() -> Void)
+        case main(@MainActor () -> Void)
+    }
+    private typealias Item = (action: Action, release: () -> Void)
+    private var waitingForMain = false
+    private var pending: [Item] = []
 
     func enqueue(release: @escaping () -> Void, _ deliver: @escaping () -> Void) {
-        queue.async {
-            defer { release() }
-            guard !self.closed else { return }
-            deliver()
+        queue.async { self.submit((.input(deliver), release)) }
+    }
+
+    func enqueueOnMain(release: @escaping () -> Void, _ deliver: @escaping @MainActor () -> Void) {
+        queue.async { self.submit((.main(deliver), release)) }
+    }
+
+    // A language change must finish before the next character. The main
+    // thread can synchronously close this queue, so never wait on it here.
+    // Pending items retain their existing transport budget until released.
+    private func submit(_ item: Item) {
+        guard !closed else { item.release(); return }
+        if waitingForMain { pending.append(item); return }
+        switch item.action {
+        case .input(let action):
+            action()
+            item.release()
+        case .main(let action):
+            waitingForMain = true
+            DispatchQueue.main.async {
+                if self.queue.sync(execute: { !self.closed }) { action() }
+                item.release()
+                self.queue.async {
+                    self.waitingForMain = false
+                    while !self.waitingForMain && !self.pending.isEmpty {
+                        self.submit(self.pending.removeFirst())
+                    }
+                }
+            }
         }
     }
 
@@ -444,6 +476,8 @@ final class SessionInputQueue: @unchecked Sendable {
         queue.sync {
             guard !closed else { return }
             closed = true
+            for item in pending { item.release() }
+            pending.removeAll()
             releaseHeld()
         }
     }
@@ -659,8 +693,15 @@ private final class ActiveSession {
                 self.capture.requestKeyframe()
             }
         }
-        transport.onInputDataChannelMessage = { [inputQueue, controls] data, release in
-            inputQueue.enqueue(release: release) { controls.handle(data) }
+        transport.onInputDataChannelMessage = { [weak self, inputQueue, controls] data, release in
+            if data == RemoteInputSource.request {
+                inputQueue.enqueueOnMain(release: release) { [weak self] in
+                    guard let self, self.connected, !self.closed else { return }
+                    if !RemoteInputSource.toggle() { self.sendMessage("input-source-unavailable") }
+                }
+            } else {
+                inputQueue.enqueue(release: release) { controls.handle(data) }
+            }
         }
     }
 

@@ -77,6 +77,58 @@ import AppKit
         input.perform(.showDesktop)
         precondition(frames == f11)
         frames.removeAll()
+
+        // No events are posted to the desktop. A short 中/英 tap can arrive
+        // with the lock bit clear or as a pair of closely spaced notifications.
+        let localSource = CGEventSource(stateID: .privateState)!
+        func language(_ ms: UInt64, _ lock: Bool, _ type: CGEventType = .flagsChanged) {
+            let event = CGEvent(keyboardEventSource: localSource, virtualKey: 57, keyDown: type != .keyUp)!
+            event.type = type
+            event.flags = lock ? .maskAlphaShift : []
+            event.timestamp = ms * 1_000_000
+            precondition(input.keyboard(NSEvent(cgEvent: event)!))
+        }
+        input.macOSHost = true
+        input.inputFeatures.insert("input-source")
+        let sourceChange = Data("switch-input-source".utf8)
+        language(1000, false)
+        language(1030, true)
+        precondition(frames == [sourceChange])
+        language(1350, true)
+        language(1700, false, .keyDown)
+        language(1750, false, .keyUp)
+        input.perform(.inputSource)
+        input.release()
+        precondition(frames == Array(repeating: sourceChange, count: 4))
+        frames.removeAll()
+        // The local lock light stays out of remote text after capture is released and resumed.
+        let letter = CGEvent(keyboardEventSource: localSource, virtualKey: 0, keyDown: true)!
+        letter.flags = .maskAlphaShift
+        func type() { precondition(input.keyboard(NSEvent(cgEvent: letter)!)) }
+        type()
+        precondition(frames.first?[1] == 0)
+        input.release()
+        frames.removeAll()
+        // A Mac without both input sources keeps the ordinary Caps Lock key.
+        input.inputFeatures.remove("input-source")
+        input.inputFeatures.insert("caps-lock")
+        input.macOSHost = true
+        language(1900, true)
+        type()
+        precondition(frames.count == 2 && frames[0] == Data([5, 16, 0, 8] + "CapsLock".utf8) && frames[1][1] == 16)
+        input.release()
+        input.inputFeatures.remove("caps-lock")
+        frames.removeAll()
+        language(2100, false)
+        checkKeys("Space")
+        input.macOSHost = false
+        language(2500, true)
+        language(2850, false)
+        precondition(frames == [Data([5, 16, 0, 8] + "CapsLock".utf8), Data([6, 0, 0, 8] + "CapsLock".utf8)])
+        frames.removeAll()
+        input.release()
+        print("中英键、重复事件、桌面菜单、旧主机快捷键和非 Mac 大写锁定通过")
+
         func checkSmartZoom(_ restore: Bool) {
             precondition(frames.count == 1)
             let json = try! JSONSerialization.jsonObject(with: frames[0]) as! [String: Any]
@@ -188,8 +240,21 @@ import AppKit
         desktop.mouseEntered(with: down)
         desktop.mouseMoved(with: move)
         precondition(desktop.requiresClick && frames.isEmpty)
+        let change = CGEvent(keyboardEventSource: localSource, virtualKey: 57, keyDown: true)!
+        change.type = .flagsChanged
+        change.flags = []
+        change.timestamp = 5_000_000_000
+        let windowless = NSEvent(cgEvent: change)!
+        input.macOSHost = true
+        input.inputFeatures.insert("input-source")
+        precondition(windowless.window == nil && !desktop.handleLocalKey(windowless) && frames.isEmpty)
         click()
         precondition(!desktop.requiresClick && frames.isEmpty)
+        precondition(desktop.handleLocalKey(windowless) && frames == [sourceChange])
+        frames.removeAll()
+        input.macOSHost = false
+        input.inputFeatures.remove("input-source")
+        precondition(!desktop.handleLocalKey(windowless) && frames.isEmpty)
         click()
         precondition(frames.map { $0[0] } == [2, 3])
         desktop.mouseDown(with: down)

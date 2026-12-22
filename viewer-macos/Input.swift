@@ -12,6 +12,7 @@ enum RemoteAction: String, CaseIterable {
     case missionControl = "调度中心"
     case appWindows = "应用窗口"
     case showDesktop = "显示桌面"
+    case inputSource = "切换中/英输入法"
 
     var keyCode: UInt16 {
         switch self {
@@ -20,14 +21,19 @@ enum RemoteAction: String, CaseIterable {
         case .missionControl: return 126
         case .appWindows: return 125
         case .showDesktop: return 103 // F11，使用远端 macOS 的默认快捷键。
+        case .inputSource: return 49 // Space, with Control on older Macs.
         }
     }
 }
 
 final class RemoteInput {
+    static let languageKeyCode: UInt16 = 57
     var send: (Data, Bool) -> Void = { _, _ in }
     /// Capabilities advertised by the host. An empty set means an older host.
     var inputFeatures: Set<String> = []
+    var macOSHost = false { didSet { languageKeyUsed = false } }
+    private var lastLanguagePress: TimeInterval?
+    private var languageKeyUsed = false
     private var keys = Set<UInt16>()
     private var buttons = Set<UInt8>()
     private var seq: UInt32 = 0
@@ -58,7 +64,20 @@ final class RemoteInput {
     }
 
     func keyboard(_ event: NSEvent) -> Bool {
-        let keyCode = event.keyCode, mods = Self.modifiers(event.modifierFlags)
+        let keyCode = event.keyCode
+        var mods = Self.modifiers(event.modifierFlags)
+        if macOSHost && keyCode == Self.languageKeyCode && !inputFeatures.contains("caps-lock") {
+            // The Chinese 中/英 key can emit flagsChanged with the lock bit
+            // clear. Its state describes the local lock, not a physical key-up.
+            if event.type == .keyUp || (event.type == .keyDown && event.isARepeat) { return true }
+            if let previous = lastLanguagePress, event.timestamp >= previous,
+               event.timestamp - previous < 0.15 { return true }
+            lastLanguagePress = event.timestamp
+            languageKeyUsed = true
+            perform(.inputSource)
+            return true
+        }
+        if languageKeyUsed && macOSHost { mods &= ~16 }
         if event.type == .flagsChanged {
             guard (54...63).contains(keyCode) else { return false }
             let flags: [NSEvent.ModifierFlags] = [.command, .command, .shift, .capsLock, .option, .control, .shift, .option, .control, .function]
@@ -213,6 +232,16 @@ final class RemoteInput {
     }
 
     func perform(_ action: RemoteAction) {
+        if action == .inputSource {
+            guard macOSHost else { return }
+            if inputFeatures.contains("input-source") {
+                send(Data("switch-input-source".utf8), false)
+                return
+            }
+            // Older hosts understand only ordinary keys. Never add a shortcut
+            // to a user's active chord or release their held modifiers.
+            guard keys.isEmpty else { return }
+        }
         let code = action.keyCode
         let held = keys.contains(59) || keys.contains(62)
         let control = action != .showDesktop
@@ -231,6 +260,7 @@ final class RemoteInput {
     }
 
     func release() {
+        lastLanguagePress = nil
         cancelGestures()
         if let scroll = activeScroll {
             activeScroll = nil

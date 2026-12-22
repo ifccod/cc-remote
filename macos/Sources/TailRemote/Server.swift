@@ -231,6 +231,22 @@ actor HostHTTPServer {
     }
 
     func configureDirect(_ config: DirectNetworkConfig) async throws {
+        try await configureDirect(config, bindHost: "0.0.0.0")
+    }
+
+    #if DEBUG
+    /// Exercise the production cookie and passcode flow with no LAN listener.
+    func startLoopbackDirectForTesting(token: String) async throws -> UInt16 {
+        precondition(directListener == nil && !token.isEmpty)
+        try await configureDirect(.init(enabled: true, port: 0, token: token), bindHost: "127.0.0.1")
+        guard let port = await directListener?.listeningPort else {
+            throw PlatformError("Loopback listener unavailable", status: 500)
+        }
+        return port
+    }
+    #endif
+
+    private func configureDirect(_ config: DirectNetworkConfig, bindHost: String) async throws {
         directGeneration &+= 1
         let gen = directGeneration
 
@@ -257,7 +273,7 @@ actor HostHTTPServer {
         }
 
         // Start the new listener before stopping the existing one.
-        let newServer = TailHTTPServer(host: "0.0.0.0", port: config.port, reuse: true, pacer: pacer)
+        let newServer = TailHTTPServer(host: bindHost, port: config.port, reuse: true, pacer: pacer)
         let newTask = Task {
             do { try await newServer.run { request in await self.httpResponseDirect(to: request) } }
             catch is CancellationError { }

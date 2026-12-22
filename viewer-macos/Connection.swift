@@ -32,8 +32,29 @@ struct Endpoint {
         return compact.utf8.count == 6 && compact.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) }
     }
 
+    static func looksLikeLink(_ value: String) -> Bool {
+        let lower = value.lowercased()
+        return lower.contains("://") || ((lower.contains(".") || lower.contains(":")) &&
+               (lower.contains("/t/") || lower.contains("?token=")))
+    }
+
     init(_ text: String, code: String) throws {
         let raw = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let explicit = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        if Self.looksLikeLink(explicit) {
+            // A nearby host can prefill the first field and focus the second.
+            // Never send an entire URL as a password to the prefilled origin.
+            let pasted = try Endpoint(explicit, code: "")
+            if !raw.isEmpty {
+                let selected = try Endpoint(raw, code: "")
+                guard selected.origin == pasted.origin else {
+                    throw ViewerError("链接和已选主机的地址不同，请将完整链接粘贴到地址栏。")
+                }
+            }
+            guard !pasted.token.isEmpty else { throw ViewerError("链接不含口令，请将地址填入地址栏。") }
+            self = pasted
+            return
+        }
         if Self.looksLikeCode(raw) || (raw.isEmpty && !code.isEmpty) { throw ViewerError(Self.missingAddress) }
         let bare = !raw.contains("://")
         let invalid = ViewerError("请输入主机复制的直连链接，或地址和口令。")
@@ -47,11 +68,18 @@ struct Endpoint {
             throw ViewerError("请使用 Tailscale 卡片的 HTTPS 域名链接。直连请用 IP 地址和口令。")
         }
         let path = parts.path.split(separator: "/")
-        let explicit = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        // A pasted share URL is one complete credential. A password left in
+        // the other field can belong to a different host.
         if path.count == 2 && path[0].lowercased() == "t" && parts.query == nil {
-            token = explicit.isEmpty ? String(path[1]) : explicit
+            token = String(path[1])
         } else if path.isEmpty {
-            token = explicit.isEmpty ? parts.queryItems?.first(where: { $0.name == "token" })?.value ?? "" : explicit
+            let tokens = (parts.queryItems ?? []).filter { $0.name == "token" }
+            if let item = tokens.first {
+                guard tokens.count == 1, let value = item.value, !value.isEmpty else { throw invalid }
+                token = value
+            } else {
+                token = explicit
+            }
         } else { throw invalid }
         guard token.utf8.count <= 256 else { throw invalid }
         parts.path = ""
@@ -223,6 +251,7 @@ final class HostAPI {
     private var pairingLoaded = false
     private var hostFingerprint: String?
     private var pendingClientNonce: Data?
+    private var passcodeAccepted = false
     private(set) var inputFeatures: Set<String> = []
     init(_ origin: URL) {
         self.origin = origin
@@ -292,7 +321,19 @@ final class HostAPI {
             if code == "pairing_revoked" {
                 throw ViewerError("此设备已被主机撤销，请输入口令重新连接。", code: code)
             }
-            throw ViewerError("口令错误或已失效，请重新复制主机链接。", code: code)
+            if code == "pairing_invalid" || (path != "api/auth" && requestNonce != nil) {
+                throw ViewerError("设备配对验证失败。请检查两台电脑的时间和主机的可信设备列表。", code: "pairing_invalid")
+            }
+            if path == "api/auth" {
+                throw ViewerError("主机未接受访问口令。请核对主机当前的六位口令，或重新复制局域网链接。", code: "passcode_rejected")
+            }
+            if isTailnet {
+                throw ViewerError("Tailscale 身份验证失败，请检查登录状态和设备访问权限。", code: "session_required")
+            }
+            let message = passcodeAccepted
+                ? "口令已通过，但主机会话失效。请重新连接这台主机。"
+                : "此地址需要验证。请粘贴含口令的完整局域网链接，或填写主机的访问口令。"
+            throw ViewerError(message, code: "session_required")
         case 403: throw ViewerError(isTailnet ? "主机拒绝了 Tailscale 请求，请检查分享地址和设备访问规则。" : "主机拒绝连接，请检查地址和访问权限。")
         case 409:
             let code = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["code"] as? String
@@ -322,7 +363,11 @@ final class HostAPI {
             }
             try Task.checkCancellation()
         }
-        if !token.isEmpty { try await request("api/auth", ["token": token]) }
+        if !token.isEmpty {
+            passcodeAccepted = false
+            try await request("api/auth", ["token": token])
+            passcodeAccepted = true
+        }
         let data: Data
         do {
             data = try await request("api/status")
@@ -658,6 +703,7 @@ final class Receiver: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegat
     var onReady: (() -> Void)?
     var onFailure: ((String) -> Void)?
     var onCursor: ((String) -> Void)?
+    var onInputSourceUnavailable: (() -> Void)?
     private let frameLock = NSLock()
     private var latest: CVPixelBuffer?
     // 主线程读解码回调数时，不等渲染器的 flush 或 enqueue。
@@ -775,6 +821,7 @@ final class Receiver: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegat
         stopRendering()
         onReady = nil
         onCursor = nil
+        onInputSourceUnavailable = nil
     }
 
     private func fail(_ message: String) { if !closed { onFailure?(message) } }
@@ -850,7 +897,9 @@ final class Receiver: NSObject, RTCPeerConnectionDelegate, RTCDataChannelDelegat
     }
     func dataChannel(_ dc: RTCDataChannel, didReceiveMessageWith buffer: RTCDataBuffer) {
         guard !buffer.isBinary, buffer.data.count < 128, let text = String(data: buffer.data, encoding: .utf8) else { return }
-        if ["session-replaced", "direction-switched"].contains(text) {
+        if text == "input-source-unavailable" {
+            DispatchQueue.main.async { [weak self] in if self?.closed == false { self?.onInputSourceUnavailable?() } }
+        } else if ["session-replaced", "direction-switched"].contains(text) {
             DispatchQueue.main.async { [weak self] in self?.fail("主机已切换会话。") }
         } else if let cursor = Self.cursorShape(text) {
             DispatchQueue.main.async { [weak self] in if self?.closed == false { self?.onCursor?(cursor) } }

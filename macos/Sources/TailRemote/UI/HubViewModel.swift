@@ -305,17 +305,20 @@ final class HubViewModel {
             if prevConnections == 0 && connections > 0 {
                 updater.checkIfStale()
             }
-            if !directInFlight {
-                directEnabled = host.directConfig.enabled
-            }
-            directPort = host.directConfig.port
-            directToken = host.directConfig.token
-            directError = host.directError
-            let ifaces = DirectNetwork.interfaces()
-            directInterfaces = ifaces
-            if !ifaces.contains(where: { $0.address == selectedDirectAddress }) {
-                selectedDirectAddress = ifaces.first?.address ?? ""
-            }
+            refreshDirectState()
+        }
+    }
+
+    private func refreshDirectState() {
+        let config = host.directConfig
+        if !directInFlight { directEnabled = config.enabled }
+        directPort = config.port
+        directToken = config.token
+        directError = host.directError
+        let ifaces = DirectNetwork.interfaces()
+        directInterfaces = ifaces
+        if !ifaces.contains(where: { $0.address == selectedDirectAddress }) {
+            selectedDirectAddress = ifaces.first?.address ?? ""
         }
     }
 
@@ -495,9 +498,13 @@ final class HubViewModel {
     }
 
     func copyDirectURL() {
-        guard let directShareURL else { return }
+        // The visible card is a snapshot. A token rotation or interface change
+        // can occur between its last refresh and the click.
+        performBatch { refreshDirectState() }
+        // directError can describe a failed change while the old listener and link still work.
+        guard !directInFlight, let directShareURL else { return }
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(directShareURL, forType: .string)
+        guard NSPasteboard.general.setString(directShareURL, forType: .string) else { return }
         directCopied = true
         directCopyResetWork?.cancel()
         let work = DispatchWorkItem { [weak self] in

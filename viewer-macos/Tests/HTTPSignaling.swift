@@ -7,10 +7,12 @@ private final class MockHost {
     private let listener: NWListener
     private let queue = DispatchQueue(label: "viewer.http.test")
     private var requests = [String]()
+    private let statusDenial: String?
     var calls: [String] { queue.sync { requests } }
     var origin: String { "http://127.0.0.1:\(listener.port!.rawValue)" }
 
-    init() throws {
+    init(statusDenial: String? = nil) throws {
+        self.statusDenial = statusDenial
         let params = NWParameters.tcp
         params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         listener = try NWListener(using: params)
@@ -78,6 +80,9 @@ private final class MockHost {
         case "GET /api/status":
             if cookie == nil { return response("{}", status: "401 Unauthorized") }
             precondition(cookie == session)
+            if let statusDenial {
+                return response(statusDenial, status: "401 Unauthorized")
+            }
             return response(#"{"platform":"darwin","displays":[{"id":"d1","name":"Mock","pixelWidth":3840,"pixelHeight":2160}],"inputFeatures":["wheel-phase","rotate","smart-zoom","gesture-binary"]}"#)
         case "POST /api/offer":
             precondition(cookie == session)
@@ -123,6 +128,19 @@ private final class MockHost {
         }
         let direct = try Endpoint("studio.local:7444", code: "ABC-234")
         precondition(direct.origin.host == "studio.local" && direct.token == "ABC-234")
+        for path in ["/t/ABC234", "/T/ABC234/", "/?token=ABC234", "/?token=ABC%32%33%34"] {
+            let pasted = try Endpoint("http://127.0.0.1:7444" + path, code: "OLD123")
+            precondition(pasted.token == "ABC234" && pasted.origin.absoluteString == "http://127.0.0.1:7444")
+        }
+        for path in ["/?token=", "/?token=X&token=Y", "/t/XYZ?token=ABC234"] {
+            precondition((try? Endpoint("http://127.0.0.1:7444" + path, code: "OLD123")) == nil)
+        }
+        for address in ["", "127.0.0.1:7444", "http://127.0.0.1:7444/t/OLD123"] {
+            let pasted = try Endpoint(address, code: "http://127.0.0.1:7444/t/ABC234")
+            precondition(pasted.token == "ABC234" && pasted.origin.absoluteString == "http://127.0.0.1:7444")
+        }
+        precondition((try? Endpoint("127.0.0.1:7445", code: "http://127.0.0.1:7444/t/ABC234")) == nil)
+        precondition((try? Endpoint("other.local:7444", code: "studio.local:7444/?token=ABC234")) == nil)
         let shortName = try Endpoint("macpro:7444", code: "ABC-234")
         precondition(shortName.origin.host == "macpro")
         precondition((try? Endpoint("http://[2001:db8::1]:7444", code: "")) == nil)
@@ -139,7 +157,7 @@ private final class MockHost {
         let remote = try await HostAPI(nearby.origin).load(nearby.token)
         precondition(remote.displays.count == 1 && chosen.calls == ["POST /api/auth", "GET /api/status"])
         let mock = try MockHost()
-        let endpoint = try Endpoint(mock.origin + "/t/test-code", code: "")
+        let endpoint = try Endpoint(mock.origin + "/t/test-code", code: "bad-code")
         let api = HostAPI(endpoint.origin)
         func rejected(_ client: HostAPI, _ code: String, _ reason: String) async throws {
             do {
@@ -149,6 +167,12 @@ private final class MockHost {
         }
         try await rejected(api, "bad-code", "口令")
         try await rejected(api, "redirect", "307")
+        for (json, reason) in [("{}", "口令已通过"), (#"{"code":"pairing_invalid"}"#, "配对验证失败")] {
+            let denied = try MockHost(statusDenial: json)
+            let scanned = try Endpoint(denied.origin + "/T/ABC-234", code: "bad-code")
+            try await rejected(HostAPI(scanned.origin), scanned.token, reason)
+            precondition(denied.calls == ["POST /api/auth", "GET /api/status"])
+        }
         let host = try await api.load(endpoint.token)
         precondition(host.inputFeatures == ["wheel-phase", "rotate", "smart-zoom", "gesture-binary"] && api.inputFeatures.contains("wheel-phase"))
         let display = host.displays[0]

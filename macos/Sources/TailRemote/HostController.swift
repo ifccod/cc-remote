@@ -532,7 +532,7 @@ final class HostController {
             "connections": media.sessionCount, "sessions": sessions,
             "displays": displays.list(), "supportsTemporaryDisplay": true,
             "codecs": media.supportedCodecs, "localSettings": req.local,
-            "inputFeatures": ["wheel-phase", "rotate", "smart-zoom", "gesture-binary"],
+            "inputFeatures": ["wheel-phase", "rotate", "smart-zoom", "gesture-binary", RemoteInputSource.canToggle ? "input-source" : "caps-lock"],
             "pairingSupported": pairing.ready,
             "pairingState": pairing.status,
             "update": AppUpdater.shared.remoteStatusPayload(),
