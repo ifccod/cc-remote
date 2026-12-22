@@ -2,12 +2,14 @@
 set -euo pipefail
 
 fail() { printf '%s\n' "$*" >&2; exit 1; }
-usage() { printf '用法：%s [--publish] [--notes-file] <发布说明文件>\n默认仅在本地打包。\n' "$0"; }
+usage() { printf '用法：%s [--publish] [--extras <目录>] [--notes-file] <发布说明文件>\n默认仅在本地打包。--extras 目录里放同版本的 Windows、Linux 安装包，一并发布。\n' "$0"; }
 publish=false
 notes=
+extras=
 while (( $# )); do
     case "$1" in
         --publish) publish=true ;;
+        --extras) shift; [[ $# -gt 0 && -d "$1" ]] || fail '找不到 --extras 目录'; extras=$(cd "$1" && pwd) ;;
         --notes-file) shift; [[ $# -gt 0 && -z "$notes" ]] || fail '请指定一份发布说明文件'; notes=$1 ;;
         -h|--help) usage; exit 0 ;;
         -*) fail "未知参数 $1" ;;
@@ -33,6 +35,12 @@ out=".build/lanremote-$version"
 zip="CCRemote-$version-arm64.zip"
 xz_name="CCRemote-$version-arm64.tar.xz"
 assets=("$zip" "$xz_name" SHA256SUMS latest.json)
+# 清单里的平台名和对应的安装包，与各端更新程序一致。
+packages=("windows-x64 CCRemote-$version-windows-x64.zip"
+    "windows-x64-setup CCRemote-$version-windows-x64-setup.exe"
+    "linux-arch-x86_64 tailremote-$version-1-x86_64.pkg.tar.zst"
+    "linux-ubuntu24.04-x86_64 tailremote_$version-ubuntu24.04_amd64.deb"
+    "linux-ubuntu26.04-x86_64 tailremote_$version-ubuntu26.04_amd64.deb")
 
 verify_app() {
     local app=$1 id=com.ifccod.lanremote actual exe
@@ -54,6 +62,19 @@ mkdir -p .build
 work=$(mktemp -d "$PWD/.build/.lanremote.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 cp "$notes" "$work/notes.md"
+: > "$work/packages"
+if [[ -n "$extras" ]]; then
+    for file in "$extras"/*; do
+        found=
+        for entry in "${packages[@]}"; do
+            if [[ "${entry#* }" == "${file##*/}" ]]; then found=$entry; fi
+        done
+        [[ -n "$found" ]] || fail "不认识的安装包 ${file##*/}，版本应为 $version"
+        cp "$file" "$work/"
+        printf '%s\n' "$found" >> "$work/packages"
+        assets+=("${file##*/}")
+    done
+fi
 ditto "$host" "$work/CC远程.app"
 # 显式标记 ZIP 路径使用 UTF-8，避免非 macOS 解压工具误读中文名称。
 /usr/bin/tar --format zip --options zip:hdrcharset=UTF-8,zip:compression-level=9 --no-mac-metadata -cf "$work/$zip" -C "$work" 'CC远程.app'
@@ -73,6 +94,7 @@ verify_app "$work/check/CC远程.app"
     /usr/bin/tar -xJf "$xz_name" -C check-xz
     verify_app 'check-xz/CC远程.app'
     shasum -a 256 "$zip" "$xz_name" > SHA256SUMS
+    while read -r _ file; do shasum -a 256 "$file"; done < packages >> SHA256SUMS
     python3 -I - "$version" "https://github.com/$repo/releases/download/$tag" <<'PY'
 import json, sys
 from pathlib import Path
@@ -80,12 +102,14 @@ version, base = sys.argv[1:]
 notes = Path('notes.md').read_text(encoding='utf-8').strip()
 if not notes:
     sys.exit('发布说明不能为空')
-(digest, name), (xz_digest, xz_name) = [line.split() for line in Path('SHA256SUMS').read_text().splitlines()]
+(digest, name), (xz_digest, xz_name), *extras = [line.split() for line in Path('SHA256SUMS').read_text().splitlines()]
 url = f'{base}/{name}'
 # 2.4.0 优先读取改名前的地址，GitHub 会重定向到新仓库。
 legacy = url.replace('/ifccod/cc-remote/', '/ifccod/tailremote/')
 platforms = {'macos-arm64': {'url': url, 'urls': [legacy], 'sha256': digest,
                             'xzUrl': f'{base}/{xz_name}', 'xzSha256': xz_digest}}
+for line, (sha, file) in zip(Path('packages').read_text().splitlines(), extras):
+    platforms[line.split()[0]] = {'version': version, 'url': f'{base}/{file}', 'urls': [f'{base}/{file}'], 'sha256': sha}
 manifest = {'version': version, 'notes': notes, 'platforms': platforms}
 Path('latest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
 PY
@@ -108,7 +132,7 @@ esac
 refs=$(git ls-remote --refs origin refs/heads/main "refs/tags/$tag")
 [[ "$refs" == "$head"$'\trefs/heads/main' ]] || fail "远端 main 与 HEAD 不一致或标签 $tag 已存在"
 
-# 仅在四个资产均上传并核对后公开。中断时保留草稿供检查。
+# 仅在全部资产均上传并核对后公开。中断时保留草稿供检查。
 (
     cd "$out"
     gh release create "$tag" --repo "github.com/$repo" --target "$head" --draft \

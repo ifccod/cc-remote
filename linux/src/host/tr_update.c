@@ -223,7 +223,7 @@ bool tr_update_parse_manifest(const char *json, size_t json_len,
 
     const tr_jv_t *platforms = tr_jv_get(root, "platforms");
     const tr_jv_t *linux_plat = tr_jv_is_obj(platforms)
-                                    ? tr_jv_get(platforms, "linux-arch-x86_64")
+                                    ? tr_jv_get(platforms, TR_UPDATE_PLATFORM)
                                     : NULL;
 
     const char *raw_ver = NULL;
@@ -296,12 +296,12 @@ bool tr_update_format_command(const char *latest_version, const char *pkg_url,
         snprintf(url_buf, sizeof(url_buf), "%s", pkg_url);
     } else {
         snprintf(url_buf, sizeof(url_buf),
-                 TR_RELEASES_URL "/download/" TR_RELEASE_TAG_PREFIX "%s/tailremote-%s-1-x86_64.pkg.tar.zst",
+                 TR_RELEASES_URL "/download/" TR_RELEASE_TAG_PREFIX "%s/" TR_UPDATE_PKG_FORMAT,
                  norm_ver, norm_ver);
     }
 
     int n = snprintf(out, cap,
-                     "sudo pacman -U '%s' && systemctl --user restart tailremote-host.service",
+                     TR_UPDATE_INSTALL_FORMAT " && systemctl --user restart tailremote-host.service",
                      url_buf);
     return n > 0 && (size_t)n < cap;
 }
@@ -324,7 +324,8 @@ bool tr_update_build_terminal_argv(const char *term, const char *cmd, const char
                strcmp(term, "konsole") == 0 || strcmp(term, "xterm") == 0) {
         argv_out[argc++] = term;
         argv_out[argc++] = "-e";
-    } else if (strcmp(term, "kitty") == 0 || strcmp(term, "gnome-terminal") == 0) {
+    } else if (strcmp(term, "kitty") == 0 || strcmp(term, "gnome-terminal") == 0 ||
+               strcmp(term, "ptyxis") == 0) {
         argv_out[argc++] = term;
         argv_out[argc++] = "--";
     } else if (strcmp(term, "wezterm") == 0) {
@@ -363,6 +364,7 @@ bool tr_update_launch_terminal(const char *latest_version, const char *pkg_url) 
         "kitty",
         "foot",
         "wezterm",
+        "ptyxis",
         "gnome-terminal",
         "konsole",
         "xfce4-terminal",

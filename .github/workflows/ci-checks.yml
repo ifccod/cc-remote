@@ -294,6 +294,8 @@ jobs:
           apt-get install -y -qq ./dist/*.deb
           tailremote --version
           python3 tests/host/pairing_contract.py --launch /usr/bin/tailremote
+          # The panel offers updates, so it has to stay open on GNOME (124: still running when stopped).
+          su tester -c "'$PWD/linux/tests/test_gnome.sh' sh -c 'timeout 5 tailremote panel; test \$? = 124'"
           test -f /usr/share/tailremote/web/index.html
           apt-get purge -y -qq tailremote
           test ! -e /usr/bin/tailremote

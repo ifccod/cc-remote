@@ -101,6 +101,25 @@ PY
     /usr/bin/tar -xJf CCRemote-9.8.7-arm64.tar.xz -C xz-contents
     diff -qr zip-contents xz-contents
 )
+mkdir extras
+printf deb > extras/tailremote_9.8.7-ubuntu24.04_amd64.deb
+printf exe > extras/CCRemote-9.8.7-windows-x64-setup.exe
+run --extras extras
+(
+    cd .build/lanremote-9.8.7
+    shasum -a 256 -c SHA256SUMS
+    python3 -I - <<'PY'
+import hashlib, json, pathlib
+m = json.loads(pathlib.Path('latest.json').read_text())['platforms']
+assert set(m) == {'macos-arm64', 'windows-x64-setup', 'linux-ubuntu24.04-x86_64'}
+deb = m['linux-ubuntu24.04-x86_64']
+assert deb['urls'] == ['https://github.com/ifccod/cc-remote/releases/download/lanremote-v9.8.7/tailremote_9.8.7-ubuntu24.04_amd64.deb']
+assert deb['sha256'] == hashlib.sha256(b'deb').hexdigest()
+assert m['windows-x64-setup']['sha256'] == hashlib.sha256(b'exe').hexdigest()
+PY
+)
+printf old > extras/tailremote_9.8.6-ubuntu24.04_amd64.deb
+reject '不认识的安装包' --extras extras
 scenario=mismatch; reject '版本为 9.8.6' --publish
 scenario=dirty; reject '工作树不干净' --publish
 scenario=behind; reject 'HEAD 与 origin/main 不一致' --publish

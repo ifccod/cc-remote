@@ -182,6 +182,13 @@ target_include_directories(tailremote PRIVATE
   "${TR_SHARED_DIR}"
   "${CMAKE_CURRENT_BINARY_DIR}"
 )
+# The update command and package follow the distribution this is built on.
+if(EXISTS /etc/os-release)
+  file(STRINGS /etc/os-release os_release REGEX "^(ID|VERSION_ID)=")
+  if(os_release MATCHES "(^|;)ID=ubuntu" AND os_release MATCHES "VERSION_ID=\"([0-9.]+)\"")
+    add_compile_definitions(TR_UPDATE_UBUNTU="${CMAKE_MATCH_1}")
+  endif()
+endif()
 if(NOT DEFINED TAILREMOTE_VERSION)
   set(TAILREMOTE_VERSION "3.2.2")
 endif()

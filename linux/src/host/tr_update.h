@@ -12,6 +12,18 @@ extern "C" {
 #define TR_RELEASE_TAG_PREFIX "lanremote-v"
 #define TR_UPDATE_DEFAULT_URL TR_RELEASES_URL "/latest/download/latest.json"
 
+/* A build updates to the package made for the system it was built on. */
+#ifdef TR_UPDATE_UBUNTU /* "24.04", set by CMake */
+#define TR_UPDATE_PLATFORM "linux-ubuntu" TR_UPDATE_UBUNTU "-x86_64"
+#define TR_UPDATE_PKG_FORMAT "tailremote_%s-ubuntu" TR_UPDATE_UBUNTU "_amd64.deb"
+#define TR_UPDATE_INSTALL_FORMAT \
+    "f=$(mktemp -d)/tailremote.deb && curl -fL -o \"$f\" '%s' && sudo apt-get install \"$f\" && systemctl --user daemon-reload"
+#else
+#define TR_UPDATE_PLATFORM "linux-arch-x86_64"
+#define TR_UPDATE_PKG_FORMAT "tailremote-%s-1-x86_64.pkg.tar.zst"
+#define TR_UPDATE_INSTALL_FORMAT "sudo pacman -U '%s'"
+#endif
+
 typedef struct {
     bool available;
     char current[64];
@@ -36,7 +48,7 @@ bool tr_update_parse_manifest(const char *json, size_t json_len,
                               const char *current_version,
                               tr_update_info_t *out);
 
-/* Format the Arch/Omarchy pacman upgrade command for an available update. */
+/* Format the pacman or apt upgrade command for an available update. */
 bool tr_update_format_command(const char *latest_version, const char *pkg_url,
                               char *out, size_t cap);
 

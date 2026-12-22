@@ -38,7 +38,7 @@ Section: net
 Priority: optional
 Homepage: https://github.com/ifccod/cc-remote
 Installed-Size: $(du -sk "$pkg/usr" | cut -f1)
-Depends: $libs, libcurl4t64 | libcurl4, libxkbcommon0, libcairo2, libpangocairo-1.0-0, libwayland-cursor0, pipewire
+Depends: $libs, curl, libcurl4t64 | libcurl4, libxkbcommon0, libcairo2, libpangocairo-1.0-0, libwayland-cursor0, pipewire
 Recommends: libva2, libva-drm2, libgbm1, wireplumber, wl-clipboard, libnotify-bin, zenity
 Suggests: tailscale
 Description: CC Remote desktop host
