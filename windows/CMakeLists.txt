@@ -188,7 +188,12 @@ add_library(host STATIC
   host/updater/UpdaterApply.cpp
   host/VirtualDisplay.cpp
   host/VirtualDisplayPackage.cpp
+  ../shared/cc_pairing.c
+  ../shared/monocypher.c
+  ../shared/monocypher-ed25519.c
 )
+set_target_properties(host PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
+target_include_directories(host PUBLIC ../shared)
 target_link_libraries(host PUBLIC rtc winhttp wtsapi32 wintrust version setupapi cfgmgr32 newdev windowscodecs powrprof)
 
 add_executable(TailRemote WIN32
@@ -310,6 +315,11 @@ if(TAILREMOTE_BUILD_TESTS)
   add_executable(test_transfer_path tests/test_transfer_path.cpp)
   target_include_directories(test_transfer_path PRIVATE host)
   add_test(NAME test_transfer_path COMMAND test_transfer_path)
+
+  add_executable(test_cc_pairing ../shared/tests/test_cc_pairing.c ../shared/cc_pairing.c ../shared/monocypher.c ../shared/monocypher-ed25519.c)
+  target_include_directories(test_cc_pairing PRIVATE ../shared)
+  set_target_properties(test_cc_pairing PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
+  add_test(NAME test_cc_pairing COMMAND test_cc_pairing)
 
   add_executable(test_miniqr tests/test_miniqr.cpp ../shared/MiniQr.c)
   set_target_properties(test_miniqr PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)

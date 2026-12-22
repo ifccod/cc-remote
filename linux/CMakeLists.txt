@@ -163,6 +163,9 @@ set(TR_LINUX_SOURCES
   src/panel/tr_panel_events.c
   src/panel/tr_panel_wayland.c
   "${TR_SHARED_DIR}/MiniQr.c"
+  "${TR_SHARED_DIR}/cc_pairing.c"
+  "${TR_SHARED_DIR}/monocypher.c"
+  "${TR_SHARED_DIR}/monocypher-ed25519.c"
   src/main.c
   ${TR_WL_GENERATED_SRCS}
   ${TR_WL_GENERATED_HDRS}
@@ -224,6 +227,12 @@ if(BUILD_TESTING)
     add_test(NAME test_software_stream COMMAND test_software_stream)
     set_tests_properties(test_software_stream PROPERTIES TIMEOUT 30)
   endif()
+  add_executable(test_cc_pairing "${TR_SHARED_DIR}/tests/test_cc_pairing.c" "${TR_SHARED_DIR}/cc_pairing.c"
+    "${TR_SHARED_DIR}/monocypher.c" "${TR_SHARED_DIR}/monocypher-ed25519.c")
+  target_include_directories(test_cc_pairing PRIVATE "${TR_SHARED_DIR}")
+  target_compile_options(test_cc_pairing PRIVATE -Wall -Wextra -Werror)
+  add_test(NAME test_cc_pairing COMMAND test_cc_pairing)
+
   add_executable(test_transfer_pacer tests/test_transfer_pacer.c)
   add_test(NAME test_transfer_pacer COMMAND test_transfer_pacer)
 
