@@ -172,6 +172,8 @@ set(TR_LINUX_SOURCES
   ${TR_WL_GENERATED_HDRS}
 )
 
+# Unmodified third-party code: GCC -O3 reports a read past 32 bytes that the length check above it rules out.
+set_source_files_properties("${TR_SHARED_DIR}/monocypher-ed25519.c" PROPERTIES COMPILE_OPTIONS "-Wno-array-bounds")
 add_executable(tailremote ${TR_LINUX_SOURCES})
 target_include_directories(tailremote PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/include"
