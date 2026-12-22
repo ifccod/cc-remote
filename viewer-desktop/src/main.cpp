@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -302,6 +303,26 @@ private:
         if (connection_->clipboard) connection_->clipboard->pull(clipChange_);
     }
 
+    // 画面上用本机的硬件光标显示远端形状；工具条和黑边上用普通箭头。
+    void showCursor() {
+        std::string shape = "default";
+        if (streaming() && inside_ && onPicture_ && !overBar_) shape = connection_->session->cursor();
+        if (shape == shape_) return;
+        shape_ = shape;
+        if (shape == "none") { SDL_HideCursor(); return; }
+        static const std::map<std::string, SDL_SystemCursor> known = {
+            {"text", SDL_SYSTEM_CURSOR_TEXT}, {"pointer", SDL_SYSTEM_CURSOR_POINTER}, {"crosshair", SDL_SYSTEM_CURSOR_CROSSHAIR},
+            {"wait", SDL_SYSTEM_CURSOR_WAIT}, {"progress", SDL_SYSTEM_CURSOR_PROGRESS}, {"not-allowed", SDL_SYSTEM_CURSOR_NOT_ALLOWED},
+            {"move", SDL_SYSTEM_CURSOR_MOVE}, {"grab", SDL_SYSTEM_CURSOR_POINTER}, {"grabbing", SDL_SYSTEM_CURSOR_MOVE},
+            {"ew-resize", SDL_SYSTEM_CURSOR_EW_RESIZE}, {"ns-resize", SDL_SYSTEM_CURSOR_NS_RESIZE},
+            {"nwse-resize", SDL_SYSTEM_CURSOR_NWSE_RESIZE}, {"nesw-resize", SDL_SYSTEM_CURSOR_NESW_RESIZE}};
+        const auto it = known.find(shape);
+        const SDL_SystemCursor id = it == known.end() ? SDL_SYSTEM_CURSOR_DEFAULT : it->second;
+        if (!cursors_[id]) cursors_[id] = SDL_CreateSystemCursor(id);  // 随程序退出释放
+        SDL_SetCursor(cursors_[id] ? cursors_[id] : SDL_GetDefaultCursor());
+        SDL_ShowCursor();
+    }
+
     void openAudio(Session& session) {
         if (!session.hasAudio()) return;
         const SDL_AudioSpec spec = {SDL_AUDIO_F32, 2, 48000};
@@ -323,9 +344,9 @@ private:
             SDL_SetWindowKeyboardGrab(window_, false);
             SDL_SetWindowFullscreen(window_, false);
             SDL_SetWindowTitle(window_, "CC 远程");
-            SDL_ShowCursor();
         }
-        live_ = bar_ = false;
+        live_ = bar_ = overBar_ = false;
+        showCursor();
         status_ = reason;
         SDL_DestroyTexture(texture_);
         texture_ = nullptr;
@@ -346,6 +367,7 @@ private:
             }
             Session& session = *connection_->session;
             session.poll();
+            showCursor();
             bool changed = false;
             if (Picture picture = session.takePicture()) { upload(*picture); changed = true; }
             if (!live_ && session.ready()) {
@@ -444,7 +466,10 @@ private:
             if (e.motion.y <= 2 && !e.motion.state) { bar_ = true; barUntil_ = SDL_GetTicks() + 1500; }
             overBar_ = bar_ && e.motion.x >= barRect_.x && e.motion.x < barRect_.x + barRect_.w && e.motion.y < barRect_.y + barRect_.h;
             if (bar_) interface_ = true;
-            overBar_ ? SDL_ShowCursor() : SDL_HideCursor();
+            inside_ = true;
+            const SDL_FPoint p = remote(e.motion.x, e.motion.y);
+            onPicture_ = p.x >= 0 && p.x < 1 && p.y >= 0 && p.y < 1;
+            showCursor();
         }
         const uint8_t mods = remoteMods(SDL_GetModState());
         switch (e.type) {
@@ -470,7 +495,6 @@ private:
         case SDL_EVENT_WINDOW_FOCUS_LOST:
             input_.release();
             SDL_SetWindowKeyboardGrab(window_, false);
-            SDL_ShowCursor();
             pullClipboard();
             break;
         case SDL_EVENT_WINDOW_FOCUS_GAINED:
@@ -478,7 +502,8 @@ private:
             pushClipboard();
             break;
         case SDL_EVENT_WINDOW_MOUSE_LEAVE:
-            SDL_ShowCursor();
+            inside_ = false;
+            showCursor();
             break;
         default: break;
         }
@@ -609,6 +634,9 @@ private:
     int64_t clipChange_ = 0;  // 本机剪贴板的变化次数
     Uint64 started_ = 0, barUntil_ = 0;
     SDL_FRect barRect_ = {};
+    std::map<SDL_SystemCursor, SDL_Cursor*> cursors_;
+    std::string shape_ = "default";  // 正在显示的光标
+    bool inside_ = false, onPicture_ = false;
     bool live_ = false, bar_ = false, canPair_ = false, muted_ = false, shareClipboard_ = true, overBar_ = false, interface_ = true, quit_ = false;
 };
 }  // namespace

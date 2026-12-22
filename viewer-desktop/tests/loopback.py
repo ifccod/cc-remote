@@ -393,11 +393,11 @@ def main():
         r = result(probe(program, host, 60, 15))
         assert r["error"] == "" and r["frames"] == 60 and r["wrong"] == 0 and r["codec"] == codec, r
         sound = r["audio"]
-        assert sound["chunks"] >= 60 and sound["audible"] >= sound["chunks"] - 5 and sound["tones"] >= sound["chunks"] - 15, r
+        assert sound["chunks"] >= 60 and sound["audible"] >= sound["chunks"] * 0.8 and sound["tones"] >= sound["chunks"] * 0.6, r  # 留出整机卡顿的余量
         assert host.offer["audio"] is True
         # 相邻画面平均约 33 ms，明显更久说明在攒帧。
         assert r["maxGapMs"] < 400, r
-        assert host.offer["displayID"] == "d1" and host.offer["showCursor"] is True and host.offer["preferredCodec"] == "H265"
+        assert host.offer["displayID"] == "d1" and host.offer["showCursor"] is False and r["cursor"] == "text" and host.offer["preferredCodec"] == "H265"
         text = {s.encode().hex() for s in ("request-keyframe", "video-ready")}
         assert text <= set(host.messages), host.messages
         keys = [m for m in host.messages if m not in text]

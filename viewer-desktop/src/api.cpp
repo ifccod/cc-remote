@@ -174,8 +174,8 @@ HostInfo HostApi::load(const std::string& token) {
 }
 
 Answer HostApi::offer(const Display& display, const std::string& sdp, const std::string& codec) {
-    // 光标先由主机画进画面，本地光标形状以后再做。
-    const std::string body = json{{"displayID", display.id}, {"sdp", sdp}, {"fps", 60}, {"showCursor", true},
+    // 光标不画进画面，由本机按主机发来的形状显示，移动没有延迟。
+    const std::string body = json{{"displayID", display.id}, {"sdp", sdp}, {"fps", 60}, {"showCursor", false},
                                   {"audio", sdp.find("m=audio") != std::string::npos}, {"clientId", clientID_}, {"preferredCodec", codec}}.dump();
     std::string nonce;
     HttpResponse r = request("POST", "api/offer", &body, {}, &nonce);

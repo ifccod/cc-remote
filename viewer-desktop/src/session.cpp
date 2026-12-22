@@ -2,6 +2,8 @@
 
 #include "endpoint.h"
 
+#include <nlohmann/json.hpp>
+
 #include <chrono>
 #include <memory>
 #include <utility>
@@ -88,6 +90,14 @@ void Session::poll() {
         if (e == "!input-lost") throw ViewerError("输入通道中断，请重新连接。");
         if (e == "session-replaced" || e == "direction-switched") throw ViewerError("主机已切换会话。");
         if (e == "!open mouse") mouseOpen_ = true;
+        if (e[0] == '{') {
+            const nlohmann::json j = nlohmann::json::parse(e, nullptr, false);
+            if (!j.is_object()) continue;
+            const auto type = j.find("type"), shape = j.find("cursor"), embedded = j.find("embedded");
+            if (type == j.end()) continue;
+            if (*type == "cursor-shape" && shape != j.end() && shape->is_string()) cursor_ = shape->get<std::string>();
+            if (*type == "cursor-embedded" && embedded != j.end() && embedded->is_boolean()) embedded_ = embedded->get<bool>();
+        }
         if (e == "!open input") {
             inputOpen_ = true;
             if (!picture) sendText("request-keyframe");

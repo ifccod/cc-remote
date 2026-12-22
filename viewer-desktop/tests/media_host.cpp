@@ -21,7 +21,7 @@ extern "C" {
 #endif
 
 static std::mutex outputMutex;
-static std::atomic<bool> connected{false}, restart{false}, quit{false};
+static std::atomic<bool> connected{false}, restart{false}, quit{false}, shape{false};
 
 static void line(const std::string& s) {
     std::lock_guard lock(outputMutex);
@@ -55,6 +55,7 @@ int main(int argc, char** argv) {
         std::string s = "M ";
         for (size_t i = 0; i < size; ++i) { s += "0123456789abcdef"[data[i] >> 4]; s += "0123456789abcdef"[data[i] & 15]; }
         if (std::string((const char*)data, size) == "request-keyframe") restart = true;
+        if (std::string((const char*)data, size) == "video-ready") shape = true;
         line(s + "\n");
     };
     tailrtc_t* host = tailrtc_create(&config);
@@ -95,6 +96,9 @@ int main(int argc, char** argv) {
         std::this_thread::sleep_until(due);
         if (!connected) continue;
         if (restart.exchange(false)) index = 0;
+        if (shape.exchange(false))
+            for (const std::string m : {R"({"type":"cursor-embedded","embedded":true})", R"({"type":"cursor-shape","cursor":"text"})", "{坏的", R"({"type":"cursor-embedded","embedded":false})"})
+                tailrtc_send_datachannel(host, m.c_str(), m.size());
         tailrtc_video_frame_t f = {};
         f.codec = h265 ? TAILRTC_CODEC_H265 : TAILRTC_CODEC_H264;
         f.data = (const uint8_t*)frames[index].data();

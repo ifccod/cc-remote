@@ -33,6 +33,8 @@ public:
     bool hasAudio() const { return audio_ != nullptr; }
     bool ready() const { return ready_; }
     bool hardware();
+    // 主机光标的形状（CSS 名称），“none” 表示主机已画进画面或隐藏了光标。
+    std::string cursor() const { return embedded_ ? "none" : cursor_; }
     tailrtc_client_stats_t stats();
 
 private:
@@ -61,6 +63,7 @@ private:
     Picture latest_;
     bool gotPicture_ = false, hardware_ = false;
 
-    bool inputOpen_ = false, mouseOpen_ = false, ready_ = false;
+    bool inputOpen_ = false, mouseOpen_ = false, ready_ = false, embedded_ = false;
+    std::string cursor_ = "default";
     std::thread decoder_;
 };
