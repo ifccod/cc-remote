@@ -76,6 +76,7 @@ typedef struct {
 } dmabuf_buf_t;
 
 struct tr_capture {
+    struct tr_gnome_capture *gnome; /* set on GNOME; nothing below is used then */
     char         display_id[64];
     int          target_fps;
     tr_frame_cb  on_frame;

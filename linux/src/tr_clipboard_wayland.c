@@ -1,4 +1,5 @@
 #include "tr_input.h"
+#include "gnome/tr_gnome.h"
 #include "tr_proc.h"
 
 #include <errno.h>
@@ -125,13 +126,22 @@ int tr_clipboard_read(char *mime_out, size_t mime_cap, uint8_t **data_out, size_
     *data_out = NULL;
     *len_out = 0;
 
+    const bool gnome = tr_gnome_detect();
+
     /* Probe advertised MIME types first */
     const char *list_argv[] = { "wl-paste", "--list-types", NULL };
     uint8_t *types_buf = NULL;
     size_t types_len = 0;
     const char *chosen_mime = NULL;
 
-    if (run_capture_stdout(list_argv, 1000, TR_CLIP_TYPES_CAP, &types_buf, &types_len) == 0 &&
+    if (gnome) {
+        types_buf = calloc(1, TR_CLIP_TYPES_CAP);
+        if (!types_buf || tr_gnome_clipboard_read(NULL, (char *)types_buf, TR_CLIP_TYPES_CAP, 0, NULL, NULL) != 0) {
+            free(types_buf);
+            return -1;
+        }
+    }
+    if ((gnome || run_capture_stdout(list_argv, 1000, TR_CLIP_TYPES_CAP, &types_buf, &types_len) == 0) &&
         types_buf != NULL) {
         const char *types_str = (const char *)types_buf;
         if (mime_list_contains(types_str, "x-kde-passwordManagerHint")) {
@@ -167,7 +177,9 @@ int tr_clipboard_read(char *mime_out, size_t mime_cap, uint8_t **data_out, size_
     const bool is_text = (strncmp(mime_copy, "text/", 5) == 0) ||
                          (strcmp(mime_copy, "UTF8_STRING") == 0);
     int rc = -1;
-    if (is_text) {
+    if (gnome) {
+        rc = tr_gnome_clipboard_read(mime_copy, NULL, 0, TR_CLIP_MAX_BYTES, data_out, len_out);
+    } else if (is_text) {
         const char *argv[] = { "wl-paste", "--no-newline", "--type", mime_copy, NULL };
         rc = run_capture_stdout(argv, TR_CLIP_TIMEOUT_MS, TR_CLIP_MAX_BYTES, data_out, len_out);
         if (rc != 0) {
@@ -207,6 +219,8 @@ int tr_clipboard_write(const char *mime, const uint8_t *data, size_t len) {
     } else {
         snprintf(mime_buf, sizeof(mime_buf), "%s", "text/plain;charset=utf-8");
     }
+
+    if (tr_gnome_detect()) return tr_gnome_clipboard_write(mime_buf, data, len);
 
     int pipefd[2];
     if (pipe(pipefd) != 0) {

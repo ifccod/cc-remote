@@ -390,6 +390,12 @@ tr_input_t *tr_input_create_for_display(const char *display_id) {
     if (!in) {
         return NULL;
     }
+    if (tr_gnome_detect()) {
+        in->gnome = tr_gnome_input_create(display_id);
+        if (in->gnome) return in;
+        free(in);
+        return NULL;
+    }
 
     if (display_id && display_id[0]) {
         snprintf(in->target_output_name, sizeof(in->target_output_name), "%s", display_id);
@@ -456,6 +462,10 @@ void tr_input_set_output(tr_input_t *in, const char *display_id) {
     if (!in) {
         return;
     }
+    if (in->gnome) {
+        tr_gnome_input_set_output(in->gnome, display_id);
+        return;
+    }
 
     pthread_mutex_lock(&in->lock);
     if (display_id && display_id[0]) {
@@ -473,6 +483,11 @@ void tr_input_set_output(tr_input_t *in, const char *display_id) {
 
 void tr_input_destroy(tr_input_t *in) {
     if (!in) {
+        return;
+    }
+    if (in->gnome) {
+        tr_gnome_input_destroy(in->gnome);
+        free(in);
         return;
     }
 
@@ -557,6 +572,10 @@ void tr_input_mouse_move(tr_input_t *in, double norm_x, double norm_y) {
     if (norm_y < 0.0) norm_y = 0.0;
     if (norm_y > 1.0) norm_y = 1.0;
 
+    if (in->gnome) {
+        tr_gnome_input_move(in->gnome, norm_x, norm_y);
+        return;
+    }
     const uint32_t x = (uint32_t)(norm_x * 65535.0 + 0.5);
     const uint32_t y = (uint32_t)(norm_y * 65535.0 + 0.5);
 
@@ -580,6 +599,10 @@ void tr_input_mouse_button(tr_input_t *in, uint32_t button_index, bool down) {
         return;
     }
 
+    if (in->gnome) {
+        tr_gnome_input_button(in->gnome, code, down);
+        return;
+    }
     pthread_mutex_lock(&in->lock);
     tr_input_sync_events_locked(in, false, false);
     if (in->vptr && in->display) {
@@ -616,6 +639,10 @@ void tr_input_mouse_wheel(tr_input_t *in, double dx, double dy) {
     if (dy < -10000.0) dy = -10000.0;
     if (dy >  10000.0) dy =  10000.0;
 
+    if (in->gnome) {
+        tr_gnome_input_wheel(in->gnome, dx, dy);
+        return;
+    }
     pthread_mutex_lock(&in->lock);
     tr_input_sync_events_locked(in, false, false);
     if (in->vptr && in->display) {
@@ -643,6 +670,18 @@ void tr_input_magnify(tr_input_t *in, tr_magnify_phase_t phase,
         return;
     }
 
+    if (in->gnome) {
+        /* Zoom is Ctrl plus the wheel, as below. */
+        const bool zoom = phase != TR_MAGNIFY_END;
+        if (zoom && has_pos && isfinite(norm_x) && isfinite(norm_y)) tr_input_mouse_move(in, norm_x, norm_y);
+        if (zoom && isfinite(amount) && amount != 0.0) {
+            const double step = amount < -4.0 ? -4.0 : amount > 4.0 ? 4.0 : amount;
+            tr_gnome_input_key(in->gnome, TR_KEY_LEFTCTRL, true, 0);
+            tr_gnome_input_wheel(in->gnome, 0.0, -step * 100.0);
+            tr_gnome_input_key(in->gnome, TR_KEY_LEFTCTRL, false, 0);
+        }
+        return;
+    }
     pthread_mutex_lock(&in->lock);
     tr_input_sync_events_locked(in, false, false);
     bool need_flush = false;
@@ -691,6 +730,10 @@ void tr_input_magnify(tr_input_t *in, tr_magnify_phase_t phase,
 
 void tr_input_release_all(tr_input_t *in) {
     if (!in) {
+        return;
+    }
+    if (in->gnome) {
+        tr_gnome_input_release_all(in->gnome);
         return;
     }
 
@@ -752,6 +795,10 @@ void tr_input_release_all(tr_input_t *in) {
 
 void tr_input_set_idle_inhibit(tr_input_t *in, bool active) {
     if (!in) {
+        return;
+    }
+    if (in->gnome) {
+        tr_gnome_input_idle_inhibit(in->gnome, active);
         return;
     }
 

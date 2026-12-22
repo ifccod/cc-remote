@@ -3,6 +3,7 @@
 #endif
 
 #include "tr_capture_internal.h"
+#include "gnome/tr_gnome.h"
 #include "tr_json.h"
 #include "util/tr_hypr.h"
 
@@ -86,6 +87,7 @@ static int list_hyprland(tr_display_t *out, int max_out) {
 }
 
 int tr_capture_list_displays(tr_display_t *out, int max_out) {
+    if (tr_gnome_detect()) return tr_gnome_list_displays(out, max_out);
     int count = list_hyprland(out, max_out);
     if (count >= 0 || tr_hypr_detect()) return count;
     return tr_capture_list_wayland(out, max_out);
@@ -98,6 +100,7 @@ int tr_capture_ensure_headless(int width, int height, int fps, float scale,
     if (height <= 0) height = 1080;
     if (fps <= 0)    fps = 60;
     if (scale <= 0.0f) scale = 1.0f;
+    if (tr_gnome_detect()) return tr_gnome_ensure_virtual(width, height, fps, scale, out_name, out_cap, out_created);
 
     const char *mon_name = "TAILREMOTE";
     tr_display_t list[TR_MAX_OUTPUTS];
@@ -174,6 +177,7 @@ int tr_capture_ensure_headless(int width, int height, int fps, float scale,
 }
 
 int tr_capture_remove_headless(const char *name) {
+    if (tr_gnome_detect()) return tr_gnome_remove_virtual();
     const char *target = (name && name[0]) ? name : "TAILREMOTE";
     const char *argv[] = {"hyprctl", "output", "remove", target, NULL};
     return run_hyprctl(argv, NULL, NULL);
