@@ -49,6 +49,7 @@ typedef struct {
     uint8_t commitment[32];
     uint8_t host_nonce[32];
     bool revealed;
+    bool prompted; /* for the host's own dialog; the core never reads it */
     char code[7];
     uint64_t deadline_s; /* monotonic */
     int64_t expires_at;  /* wall clock, for display */

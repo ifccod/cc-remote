@@ -125,6 +125,7 @@ set(TR_LINUX_SOURCES
   src/host/tr_host_status.c
   src/host/tr_host_media.c
   src/host/tr_host_offer.c
+  src/host/tr_host_pairing.c
   src/host/tr_host_sessions.c
   src/host/tr_host_transfer.c
   src/host/tr_update.c

@@ -14,6 +14,7 @@
 #include "tr_tailscale.h"
 #include "transfer/tr_transfer.h"
 #include "tailrtc.h"
+#include "cc_pairing.h"
 
 #include <limits.h>
 #include <pthread.h>
@@ -43,6 +44,7 @@ typedef struct tr_session {
     char id[40];
     char owner[64];
     char client_id[65];
+    char pair_device[CC_PAIR_ID_CAP]; /* proven by signature, empty otherwise */
     char display_id[64];
     char host_ip[64];
     bool direct;
@@ -128,10 +130,20 @@ struct tr_host {
     pthread_cond_t reaper_cv;
     bool reaper_stop;
     atomic_bool update_stop;
+
+    pthread_mutex_t pair_mu;
+    pthread_cond_t pair_cv;
+    pthread_t pair_thread;
+    bool pair_thread_started;
+    bool pair_stop;
+    atomic_bool pair_dismiss;
+    char pair_asking[CC_PAIR_REQUEST_CAP];
+    cc_pairing_t pair;
 };
 
 /* tr_host.c */
 uint64_t tr_host_now_ms(void);
+bool tr_host_random_bytes(uint8_t *out, size_t len);
 bool tr_host_generate_random_hex(char *out, size_t nbytes);
 int tr_host_generate_direct_token(char *out, size_t cap);
 bool tr_host_is_short_direct_token(const char *token);
@@ -171,7 +183,19 @@ void tr_host_teardown_session_resources(tr_session_t *s);
 
 /* tr_host_offer.c */
 void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req,
-                          bool is_direct_req, uint64_t offer_direct_gen);
+                          bool is_direct_req, uint64_t offer_direct_gen, const char *paired_device);
+
+/* tr_host_pairing.c */
+typedef enum { TR_PROOF_VALID, TR_PROOF_INVALID, TR_PROOF_REVOKED, TR_PROOF_UNAVAILABLE } tr_host_proof_t;
+void tr_host_pairing_start(tr_host_t *host);
+void tr_host_pairing_stop(tr_host_t *host);
+tr_host_proof_t tr_host_check_proof(tr_host_t *host, const tailhttp_req_t *req);
+bool tr_host_device_is_paired(tr_host_t *host, const char *device_id);
+bool tr_host_sign_answer(tr_host_t *host, const char *session_id, const char *offer, const char *answer,
+                         const char *request_nonce, char out[CC_B64_64]);
+void tr_host_write_pairing_status(tr_host_t *host, tr_jb_t *jb);
+void tr_host_handle_pairing(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req,
+                            bool local, const char *paired_device);
 
 /* tr_host_sessions.c */
 bool tr_host_parse_valid_fps(const tr_jv_t *v, int *out);

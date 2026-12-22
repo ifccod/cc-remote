@@ -95,6 +95,10 @@ static int read_csprng_bytes(uint8_t *buf, size_t len) {
     return 0;
 }
 
+bool tr_host_random_bytes(uint8_t *out, size_t len) {
+    return read_csprng_bytes(out, len) == 0;
+}
+
 int tr_host_generate_direct_token(char *out, size_t cap) {
     if (!out || cap < TR_SHORT_DIRECT_TOKEN_LEN + 1) {
         if (out && cap > 0) memset(out, 0, cap);
@@ -515,6 +519,8 @@ tr_host_t *tr_host_create(const tr_host_config_t *cfg) {
     pthread_mutex_init(&host->vdisp_mu, NULL);
     pthread_mutex_init(&host->sleep_inhibit_mu, NULL);
     pthread_mutex_init(&host->reaper_mu, NULL);
+    pthread_mutex_init(&host->pair_mu, NULL);
+    pthread_cond_init(&host->pair_cv, NULL);
     pthread_condattr_t cv_attr;
     pthread_condattr_init(&cv_attr);
     pthread_condattr_setclock(&cv_attr, CLOCK_MONOTONIC);
@@ -575,7 +581,9 @@ int tr_host_start(tr_host_t *host) {
         snprintf(host->hostname, sizeof(host->hostname), "%s", host->ts.hostname);
     }
 
+    tr_host_pairing_start(host);
     if (tr_host_start_http(host) != 0) {
+        tr_host_pairing_stop(host);
         if (host->local_key_written) {
             tr_settings_remove_local_key(host->local_key);
             host->local_key_written = false;
@@ -669,6 +677,7 @@ void tr_host_stop(tr_host_t *host) {
         host->direct_http = NULL;
         host->direct_port = 0;
     }
+    tr_host_pairing_stop(host);
     if (host->serve_owned || host->serve_started) {
         tr_tailscale_serve_stop(host->cfg.https_port);
         host->serve_started = false;
@@ -705,6 +714,8 @@ void tr_host_destroy(tr_host_t *host) {
     if (host->transfer) tr_transfer_destroy(host->transfer);
     pthread_cond_destroy(&host->reaper_cv);
     pthread_mutex_destroy(&host->reaper_mu);
+    pthread_cond_destroy(&host->pair_cv);
+    pthread_mutex_destroy(&host->pair_mu);
     pthread_mutex_destroy(&host->sleep_inhibit_mu);
     pthread_mutex_destroy(&host->vdisp_mu);
     pthread_mutex_destroy(&host->direct_ctrl_mu);

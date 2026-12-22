@@ -317,6 +317,52 @@ static void handle_direct_control(tr_host_t *host, tailhttp_conn_t *conn, const 
     free(json);
 }
 
+static bool has_header(const tailhttp_req_t *req, const char *name) {
+    const char *value = tailhttp_header(req, name);
+    return value && value[0];
+}
+
+/*
+ * Checks the paired device signature, when the request carries one. Returns false
+ * after answering the request itself. *paired stays NULL when there is no proof.
+ */
+static bool check_device_proof(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req,
+                               bool is_direct_req, const char **paired) {
+    bool upload = strncmp(req->path, "/api/files/upload", 17) == 0; /* streamed, so its body is not signed */
+    if (!has_header(req, "X-TailRemote-Device-ID") || (upload && !is_direct_req)) return true;
+    if (is_direct_req) {
+        if (!has_header(req, "X-TailRemote-Device-Timestamp") || !has_header(req, "X-TailRemote-Device-Nonce") ||
+            !has_header(req, "X-TailRemote-Device-Signature")) return true;
+        int retry_after = auth_rate_limit_retry_after(host, req->peer_ip);
+        if (retry_after > 0) {
+            auth_send_rate_limited(conn, retry_after, false);
+            return false;
+        }
+    }
+    tr_host_proof_t proof = upload ? TR_PROOF_INVALID : tr_host_check_proof(host, req);
+    if (proof == TR_PROOF_VALID) {
+        if (is_direct_req) auth_clear_failures(host, req->peer_ip);
+        *paired = tailhttp_header(req, "X-TailRemote-Device-ID");
+        return true;
+    }
+    if (proof == TR_PROOF_UNAVAILABLE) {
+        tailhttp_send_error(conn, 503, "Pairing identity is unavailable.", "pairing_unavailable", false);
+        return false;
+    }
+    if (is_direct_req) {
+        auth_record_failure(host, req->peer_ip);
+        int retry_after = auth_rate_limit_retry_after(host, req->peer_ip);
+        if (retry_after > 0) {
+            auth_send_rate_limited(conn, retry_after, false);
+            return false;
+        }
+    }
+    bool revoked = proof == TR_PROOF_REVOKED;
+    tailhttp_send_error(conn, 401, revoked ? "Trusted device proof has been revoked." : "Trusted device proof is invalid.",
+                        revoked ? "pairing_revoked" : "pairing_invalid", true);
+    return false;
+}
+
 static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
                                 const tailhttp_req_t *req, bool is_direct_req) {
     /* Reject public Tailscale Funnel requests */
@@ -378,7 +424,8 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
 
     /* Direct Network authentication */
     uint64_t direct_auth_gen = 0;
-    bool direct_cookie_auth = false;
+    bool direct_authenticated = false;
+    const char *paired_device = NULL;
     bool clear_stale_cookie = false;
     if (is_direct_req) {
         if (strcmp(req->method, "GET") == 0 &&
@@ -468,8 +515,16 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
             return;
         }
 
+        if (!check_device_proof(host, conn, req, true, &paired_device)) return;
+        if (paired_device) {
+            pthread_mutex_lock(&host->mu);
+            direct_auth_gen = host->direct_auth_gen;
+            pthread_mutex_unlock(&host->mu);
+            direct_authenticated = true;
+        }
+
         char cookie_val[128] = {0};
-        if (tailhttp_cookie(req, "tr_auth", cookie_val, sizeof(cookie_val))) {
+        if (!paired_device && tailhttp_cookie(req, "tr_auth", cookie_val, sizeof(cookie_val))) {
             int retry_after = auth_rate_limit_retry_after(host, req->peer_ip);
             if (retry_after > 0) {
                 auth_send_rate_limited(conn, retry_after, false);
@@ -482,7 +537,7 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
             gen = host->direct_auth_gen;
             pthread_mutex_unlock(&host->mu);
             if (cur_tok[0] && tailhttp_const_time_eq(cookie_val, cur_tok)) {
-                direct_cookie_auth = true;
+                direct_authenticated = true;
                 direct_auth_gen = gen;
             } else {
                 auth_record_failure(host, req->peer_ip);
@@ -495,7 +550,7 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
             }
         }
 
-        if (strncmp(req->path, "/api/", 5) == 0 && !direct_cookie_auth) {
+        if (strncmp(req->path, "/api/", 5) == 0 && !direct_authenticated) {
             if (clear_stale_cookie) {
                 static const char unauth[] = "{\"error\":\"Authentication required.\",\"authRequired\":true}";
                 tailhttp_send_json(conn, 401, unauth, sizeof(unauth) - 1, TR_CLEAR_AUTH_COOKIE_HDR);
@@ -504,9 +559,16 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
             }
             return;
         }
+    } else if (!check_device_proof(host, conn, req, false, &paired_device)) {
+        return;
     }
 
     /* API Routes */
+    if (strcmp(req->path, "/api/pairing") == 0 || strncmp(req->path, "/api/pairing/", 13) == 0) {
+        tr_host_handle_pairing(host, conn, req, local, paired_device);
+        return;
+    }
+
     if (strcmp(req->method, "GET") == 0 && strcmp(req->path, "/api/device") == 0) {
         tr_host_handle_device(host, conn, req, is_direct_req);
         return;
@@ -538,7 +600,7 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
     }
 
     if (strcmp(req->method, "POST") == 0 && strcmp(req->path, "/api/offer") == 0) {
-        tr_host_handle_offer(host, conn, req, is_direct_req, direct_auth_gen);
+        tr_host_handle_offer(host, conn, req, is_direct_req, direct_auth_gen, paired_device);
         return;
     }
 
@@ -580,7 +642,7 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
     /* SPA entry points & static web/ assets */
     if (strcmp(req->path, "/") == 0 || strcmp(req->path, "/index.html") == 0 ||
         strncmp(req->path, "/display/", 9) == 0) {
-        bool allow_inline = !is_direct_req || direct_cookie_auth;
+        bool allow_inline = !is_direct_req || direct_authenticated;
         const char *extra = clear_stale_cookie
             ? "Cache-Control: no-store\r\n" TR_CLEAR_AUTH_COOKIE_HDR
             : NULL;

@@ -152,8 +152,11 @@ void cc_iso8601(int64_t t, char out[21])
     unsigned doy = doe - (365 * yoe + yoe / 4 - yoe / 100), mp = (5 * doy + 2) / 153;
     unsigned m = mp < 10 ? mp + 3 : mp - 9;
     unsigned y = (unsigned)(yoe + era * 400) + (m <= 2);
-    snprintf(out, 21, "%04u-%02u-%02uT%02u:%02u:%02uZ", y % 10000, m, (doy - (153 * mp + 2) / 5 + 1) % 100,
+    char text[64]; /* wide enough for any unsigned, so the compiler can see it fits */
+    snprintf(text, sizeof(text), "%04u-%02u-%02uT%02u:%02u:%02uZ", y % 10000, m, (doy - (153 * mp + 2) / 5 + 1) % 100,
              s / 3600, s / 60 % 60, s % 60);
+    memcpy(out, text, 20);
+    out[20] = 0;
 }
 
 /* ---------- messages ---------- */

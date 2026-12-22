@@ -330,23 +330,73 @@ bool tr_settings_load_share_tab_is_direct(void) {
     return is_direct;
 }
 
-bool tr_settings_local_key_path(char *out, size_t cap) {
+static bool sibling_path(const char *name, char *out, size_t cap) {
     if (!out || cap == 0) return false;
     const char *override = getenv("TAILREMOTE_SETTINGS_PATH");
     if (override && override[0]) {
         const char *slash = strrchr(override, '/');
         if (slash && slash != override) {
             size_t dir_len = (size_t)(slash - override);
-            int n = snprintf(out, cap, "%.*s/local.key", (int)dir_len, override);
+            int n = snprintf(out, cap, "%.*s/%s", (int)dir_len, override, name);
             return n > 0 && (size_t)n < cap;
         }
-        int n = snprintf(out, cap, "local.key");
+        int n = snprintf(out, cap, "%s", name);
         return n > 0 && (size_t)n < cap;
     }
     char dir[PATH_MAX];
     if (!tr_settings_config_dir(dir, sizeof(dir))) return false;
-    int n = snprintf(out, cap, "%s/local.key", dir);
+    int n = snprintf(out, cap, "%s/%s", dir, name);
     return n > 0 && (size_t)n < cap;
+}
+
+bool tr_settings_local_key_path(char *out, size_t cap) {
+    return sibling_path("local.key", out, cap);
+}
+
+bool tr_settings_write_pairing(const char *text, size_t len) {
+    char path[PATH_MAX];
+    if (!sibling_path("pairing.txt", path, sizeof(path))) return false;
+    int lock_fd = tr_settings_lock_acquire(path);
+    if (lock_fd < 0) return false;
+    bool ok = tr_settings_write_atomic_0600(path, text, len);
+    tr_settings_lock_release(lock_fd);
+    return ok;
+}
+
+bool tr_settings_read_pairing(char **text, size_t *len, bool *missing) {
+    *text = NULL;
+    *len = 0;
+    *missing = false;
+    char path[PATH_MAX];
+    if (!sibling_path("pairing.txt", path, sizeof(path))) return false;
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0) {
+        *missing = errno == ENOENT;
+        return false;
+    }
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != geteuid() ||
+        (st.st_mode & 0077) != 0 || st.st_size <= 0 || st.st_size > 256 * 1024) {
+        close(fd);
+        return false;
+    }
+    size_t cap = (size_t)st.st_size;
+    char *buf = (char *)malloc(cap);
+    size_t n = 0;
+    while (buf && n < cap) {
+        ssize_t r = read(fd, buf + n, cap - n);
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) break;
+        n += (size_t)r;
+    }
+    close(fd);
+    if (!buf || n != cap) {
+        free(buf);
+        return false;
+    }
+    *text = buf;
+    *len = n;
+    return true;
 }
 
 bool tr_settings_is_valid_local_key(const char *key) {

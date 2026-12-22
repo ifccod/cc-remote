@@ -4,6 +4,7 @@
 #include "tr_json.h"
 #include "tr_omarchy.h"
 #include "panel/tr_panel.h"
+#include "panel/tr_panel_state.h"
 #include "tr_settings.h"
 #include "tr_tailscale.h"
 #include "util/tr_hypr.h"
@@ -67,6 +68,9 @@ static void print_help(void) {
         "  tailremote panel [options]  Open the native Wayland / Omarchy Hub UI\n"
         "  tailremote up [options]     Start the CC Remote host server\n"
         "  tailremote status           Show Tailscale, display, encoder, and Omarchy status\n"
+        "  tailremote pair             List pairing requests and trusted devices\n"
+        "  tailremote pair allow <ID>  Trust the device behind a pairing request\n"
+        "  tailremote pair revoke <ID> Remove a trusted device and end its sessions\n"
         "  tailremote --version, -v    Print version\n"
         "  tailremote --help, -h       Show this help\n\n"
         "Options for 'panel':\n"
@@ -493,6 +497,68 @@ static int cmd_status(int argc, char **argv) {
     return 0;
 }
 
+static int cmd_pair(int argc, char **argv) {
+    uint16_t port = 7442;
+    const char *words[2] = { NULL, NULL };
+    int count = 0;
+    for (int i = 0; i < argc; ++i) {
+        if (strcmp(argv[i], "--port") == 0 && i + 1 < argc) {
+            int v = atoi(argv[++i]);
+            if (v > 0 && v <= 65535) port = (uint16_t)v;
+        } else if (count < 2) {
+            words[count++] = argv[i];
+        } else {
+            count = 3;
+        }
+    }
+    bool allow = count == 2 && strcmp(words[0], "allow") == 0;
+    bool revoke = count == 2 && strcmp(words[0], "revoke") == 0;
+    if ((count != 0 && !allow && !revoke) ||
+        (count == 2 && strspn(words[1], "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_") !=
+                           strlen(words[1]))) {
+        fprintf(stderr, "Usage: tailremote pair [allow <ID> | revoke <ID>] [--port <N>]\n");
+        return 1;
+    }
+    char path[256] = "/api/pairing";
+    if (count == 2) snprintf(path, sizeof(path), "/api/pairing/%s/%s", words[1], allow ? "confirm" : "revoke");
+
+    const size_t cap = 65536;
+    char *buf = (char *)malloc(cap);
+    const char *body = NULL;
+    size_t blen = 0;
+    int status = 0;
+    if (!buf || !tr_panel_local_http_request(port, allow ? "POST" : revoke ? "DELETE" : "GET", path,
+                                             allow ? "{}" : NULL, 3000, buf, cap, &body, &blen, &status)) {
+        fprintf(stderr, "CC Remote is not running on port %u\n", (unsigned)port);
+        free(buf);
+        return 1;
+    }
+    tr_jv_t *root = tr_json_parse(body, blen);
+    if (status != 200) {
+        fprintf(stderr, "%s\n", tr_jv_str(tr_jv_get(root, "error"), "Request failed"));
+    } else if (count == 2) {
+        printf("%s\n", allow ? "Trusted." : "Removed.");
+    } else {
+        const tr_jv_t *pending = tr_jv_get(root, "pending"), *devices = tr_jv_get(root, "devices");
+        printf("Requests:%s\n", tr_jv_len(pending) ? "" : "   none");
+        for (size_t i = 0; i < tr_jv_len(pending); ++i) {
+            const tr_jv_t *p = tr_jv_at(pending, i);
+            const char *code = tr_jv_str(tr_jv_get(p, "code"), "");
+            printf("  - %s  code %s  ID %s\n", tr_jv_str(tr_jv_get(p, "name"), ""),
+                   code[0] ? code : "(waiting)", tr_jv_str(tr_jv_get(p, "id"), ""));
+        }
+        printf("Trusted:%s\n", tr_jv_len(devices) ? "" : "    none");
+        for (size_t i = 0; i < tr_jv_len(devices); ++i) {
+            const tr_jv_t *d = tr_jv_at(devices, i);
+            printf("  - %s  paired %s  ID %s\n", tr_jv_str(tr_jv_get(d, "name"), ""),
+                   tr_jv_str(tr_jv_get(d, "pairedAt"), ""), tr_jv_str(tr_jv_get(d, "id"), ""));
+        }
+    }
+    tr_json_free(root);
+    free(buf);
+    return status == 200 ? 0 : 1;
+}
+
 static int cmd_up(int argc, char **argv) {
     tr_host_config_t cfg;
     memset(&cfg, 0, sizeof(cfg));
@@ -664,6 +730,9 @@ int main(int argc, char **argv) {
     }
     if (strcmp(argv[1], "status") == 0) {
         return cmd_status(argc - 2, argv + 2);
+    }
+    if (strcmp(argv[1], "pair") == 0) {
+        return cmd_pair(argc - 2, argv + 2);
     }
     if (strcmp(argv[1], "panel") == 0) {
         return cmd_panel(argc - 2, argv + 2);

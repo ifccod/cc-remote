@@ -99,7 +99,7 @@ static bool is_desktop_peer_os(const char *os) {
 }
 
 void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req,
-                          bool is_direct_req, uint64_t offer_direct_gen) {
+                          bool is_direct_req, uint64_t offer_direct_gen, const char *paired_device) {
     if (!is_direct_req && !host->cfg.allow_local_offer && tr_host_is_local_request(host, req, is_direct_req)) {
         tailhttp_send_error(conn, 403, "Open CC Remote from another tailnet device", NULL, false);
         return;
@@ -318,6 +318,7 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
     }
     snprintf(s->owner, sizeof(s->owner), "%s", owner);
     snprintf(s->client_id, sizeof(s->client_id), "%s", client_id);
+    snprintf(s->pair_device, sizeof(s->pair_device), "%s", paired_device ? paired_device : "");
     snprintf(s->display_id, sizeof(s->display_id), "%s", display_id);
     snprintf(s->host_ip, sizeof(s->host_ip), "%s", host_ips[0]);
     s->direct = is_direct_req;
@@ -357,6 +358,12 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
     char answer_sdp[16384];
     int rc = tailrtc_handle_offer(s->rtc, offer_sdp, host_ips, ip_count,
                                   answer_sdp, sizeof(answer_sdp));
+    char signature[CC_B64_64];
+    char signature_hdr[CC_B64_64 + 64] = {0};
+    if (rc == 0 && tr_host_sign_answer(host, s->id, offer_sdp, answer_sdp,
+                                       tailhttp_header(req, "X-TailRemote-Device-Nonce"), signature)) {
+        snprintf(signature_hdr, sizeof(signature_hdr), "X-TailRemote-Host-Signature: %s\r\n", signature);
+    }
     tr_json_free(body);
 
     if (rc != 0) {
@@ -421,7 +428,8 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
          host->direct_auth_gen != offer_direct_gen)) {
         direct_revoked = true;
     }
-    if (!stopping_now && !direct_revoked && !offer_invalidated && !offer_replaced) {
+    bool pairing_revoked = s->pair_device[0] && !tr_host_device_is_paired(host, s->pair_device);
+    if (!stopping_now && !direct_revoked && !pairing_revoked && !offer_invalidated && !offer_replaced) {
         if (s->client_id[0]) {
             for (int i = 0; i < TR_MAX_SESSIONS; ++i) {
                 tr_session_t *existing = host->sessions[i];
@@ -463,6 +471,8 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
         tr_host_teardown_session_resources(s);
         if (direct_revoked) {
             tailhttp_send_error(conn, 401, "Direct Network token revoked", NULL, false);
+        } else if (pairing_revoked) {
+            tailhttp_send_error(conn, 401, "Trusted device proof has been revoked.", "pairing_revoked", true);
         } else if (offer_invalidated) {
             tailhttp_send_error(conn, 409, "The other desktop is controlling this one.",
                                 "reverse-control", false);
@@ -484,6 +494,6 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
     tr_jb_obj_end(&jb);
     size_t jlen = 0;
     char *json = tr_jb_take(&jb, &jlen);
-    tailhttp_send_json(conn, 200, json, jlen, NULL);
+    tailhttp_send_json(conn, 200, json, jlen, signature_hdr[0] ? signature_hdr : NULL);
     free(json);
 }
