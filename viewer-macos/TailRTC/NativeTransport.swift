@@ -170,8 +170,9 @@ final class NativeSink: @unchecked Sendable {
 
         mutating func admitVideo(key: Bool, size: Int, now: UInt64) -> Bool {
             guard !stopped else { return false }
-            // The first VideoToolbox session can take several frame periods to
-            // initialize. Later, a repaired gap can release several references
+            // The first VideoToolbox session takes 80-130 ms to initialize on a
+            // cold process, longer under load. Dropping a reference meanwhile
+            // costs a whole new keyframe. Later, a repaired gap can release several references
             // together. Only rearm on an idle decoder, never on a backlog.
             if let lastArrival {
                 if !starting && videoCount == 0 && now &- lastArrival >= 40_000_000 {
@@ -184,9 +185,9 @@ final class NativeSink: @unchecked Sendable {
             // At 60 fps the next live picture can arrive while the decoder
             // still holds four to six recovered references. Cover two frame
             // periods after the first repair, without delaying any decode.
-            let window: UInt64 = starting ? 100_000_000 : 40_000_000
+            let window: UInt64 = starting ? 400_000_000 : 40_000_000
             let inBurst = burstStart.map { now &- $0 < window } ?? false
-            let extraRoom = inBurst && videoCount < 12 && size <= Self.unitLimit - videoBytes
+            let extraRoom = inBurst && videoCount < (starting ? 48 : 12) && size <= Self.unitLimit - videoBytes
             guard (1...Self.unitLimit).contains(size), videoCount < 4 || extraRoom,
                   key || !lostReference else {
                 dropped += 1

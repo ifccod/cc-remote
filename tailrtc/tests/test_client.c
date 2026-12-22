@@ -594,6 +594,23 @@ static void test_initial_keyframe(void)
     CHECK(st.plis_sent == 0 && atomic_load(&hs.keyframe_req) == 0);
     tailrtc_client_request_keyframe(client);
     CHECK(wait_for(&hs.keyframe_req, 1, 1000));
+    /* Pictures dropped while waiting re-arm the request inside its rate limit.
+     * The IDR that answers it must cancel that request, not trigger another. */
+    CHECK(send_frame(host, 6000, 0, 5000) > 0);
+    for (int i = 0; i < 100; i++) {
+        tailrtc_client_get_stats(client, &st);
+        if (st.frames_dropped) break;
+        tailrtc_os_sleep_ms(1);
+    }
+    CHECK(st.frames_dropped == 1);
+    CHECK(send_frame(host, 9000, 1, 5000) > 0);
+    CHECK(wait_for(&cs.frames, 2, 1500));
+    tailrtc_os_sleep_ms(CLIENT_PLI_RETRY_MS + 20);
+    /* Count at the client: the host callback hides repeats within 300 ms. */
+    tailrtc_client_get_stats(client, &st);
+    CHECK(st.plis_sent == 1);
+    tailrtc_client_request_keyframe(client);
+    CHECK(wait_for(&hs.keyframe_req, 2, 1000));
     tailrtc_client_destroy(client);
     tailrtc_destroy(host);
 

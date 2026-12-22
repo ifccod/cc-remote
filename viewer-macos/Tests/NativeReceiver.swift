@@ -237,14 +237,14 @@ import Foundation
         avc.fixedBenchmarkBitrateBps = 4_000_000
         precondition(!avc.deferVideoFrame(pending: 900, forceKeyFrame: true))
 
-        // A 60 ms first decode at high frame rates must not lose reference
+        // A 130 ms first decode at up to 120 fps must not lose reference
         // pictures. Bound the startup exception by time, bytes and count.
         var burst = NativeSink.Gate()
-        for i in 0..<12 {
+        for i in 0..<48 {
             precondition(burst.admitVideo(key: i == 0, size: 1024, now: UInt64(i) * 8_000_000))
         }
-        precondition(!burst.admitVideo(key: false, size: 1, now: 99_999_999))
-        for _ in 0..<12 { burst.completeVideo(size: 1024) }
+        precondition(!burst.admitVideo(key: false, size: 1, now: 399_999_999))
+        for _ in 0..<48 { burst.completeVideo(size: 1024) }
         precondition(burst.videoCount == 0 && burst.videoBytes == 0)
         var large = NativeSink.Gate()
         for i in 0..<4 {
@@ -254,7 +254,7 @@ import Foundation
         precondition(large.videoBytes == NativeSink.Gate.unitLimit)
         var expired = NativeSink.Gate()
         for i in 0..<4 { precondition(expired.admitVideo(key: i == 0, size: 1, now: 0)) }
-        precondition(!expired.admitVideo(key: false, size: 1, now: 100_000_000))
+        precondition(!expired.admitVideo(key: false, size: 1, now: 400_000_000))
 
         var recovery = NativeSink.Gate()
         precondition(recovery.admitVideo(key: true, size: 1024, now: 0))

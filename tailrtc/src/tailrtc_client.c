@@ -387,7 +387,13 @@ static void deliver_frames(tailrtc_client_t *c, uint64_t now)
             c->nnack = keep;
         }
         if (f.discontinuous && !f.is_keyframe) c->waiting_keyframe = 1;
-        if (f.is_keyframe) c->waiting_keyframe = 0;
+        if (f.is_keyframe) {
+            c->waiting_keyframe = 0;
+            /* This picture answers every request made while waiting for it. A
+             * later loss still surfaces as a discontinuity after this frame.
+             * Keep the first PLI: older hosts use it to select their pacing. */
+            if (c->stats.plis_sent) c->pli_requested = 0;
+        }
         if (c->waiting_keyframe) {
             c->stats.frames_dropped++;
             c->pli_requested = 1;
