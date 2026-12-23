@@ -51,6 +51,57 @@ import CryptoKit
         print("直连主机回环通过，含分享链接、二维码、旧链接、分组口令、会话隔离和错误口令拒绝")
     }
 
+    /// 真正的 Mac 主机和控制端：输一次口令就记住，再连免口令，移除后要重新输。不采集画面，密钥只在内存里。
+    @MainActor static func checkRemembering() async throws {
+        let identity = try JSONSerialization.data(withJSONObject: ["privateKey": Curve25519.Signing.PrivateKey().rawRepresentation.base64EncodedString(), "devices": []])
+        let store = PairingStore(storage: .init(read: { (errSecSuccess, identity) }, add: { _ in errSecSuccess }, update: { _ in errSecSuccess }))
+        await store.load()
+        let settings = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString), token = "AB2D34"
+        let mac = HostController(displays: PlatformDisplays(settingsURL: settings), pairing: store)
+        mac.directConfig = DirectNetworkConfig(enabled: true, port: 7444, token: token)
+        let server = HostHTTPServer(webRoot: settings, port: 0, handler: { req in
+            let response = await mac.handle(req)
+            guard req.path == "/api/status", response.status == 200, var json = try JSONSerialization.jsonObject(with: response.body) as? [String: Any] else { return response }
+            json["screenRecording"] = true // 测试程序没有录屏权限，构建机也可能没有显示器
+            json["displays"] = [["id": "test", "name": "Synthetic", "pixelWidth": 640, "pixelHeight": 360]]
+            return try .json(json)
+        }, createUpload: { _, _, _, _, _, _ in throw PlatformError("Unused", status: 500) }, downloadLookup: { _ in nil },
+           // 与 App.swift 里的接法相同
+           pairingVerifier: { [host = mac] headers, method, path, bodyHash in
+               guard let deviceID = headers["x-tailremote-device-id"],
+                     let timestamp = headers["x-tailremote-device-timestamp"],
+                     let nonce = headers["x-tailremote-device-nonce"],
+                     let signature = headers["x-tailremote-device-signature"] else { return .invalid }
+               return await MainActor.run {
+                   guard host.pairing.ready else { return .unavailable }
+                   guard host.pairing.device(id: deviceID) != nil else { return .revoked }
+                   return host.pairing.verifyDigest(deviceID: deviceID, timestamp: timestamp, nonce: nonce,
+                                                   method: method, path: path, bodyHash: bodyHash, signature: signature,
+                                                   consumeNonce: true) ? .valid : .invalid
+               }
+           })
+        defer { Task { await server.stop() } }
+        let origin = URL(string: DirectNetwork.baseURL(ip: "127.0.0.1", port: try await server.startLoopbackDirectForTesting(token: token)))!
+        let first = HostAPI(origin)
+        defer { first.forgetPairing() }
+        _ = try await first.load("AB2-D34")
+        let refusal = await first.remember(passcode: "AB2-D34", deviceName: "测试 Mac")
+        precondition(refusal == nil && first.isTrusted && mac.pairedDevices.map(\.name) == ["测试 Mac"], "输过口令后没有记住")
+        let second = HostAPI(origin)
+        _ = try await second.load("")
+        precondition(second.isTrusted, "记住后仍要口令")
+        precondition(mac.revokePairing(deviceID: mac.pairedDevices[0].id))
+        do {
+            _ = try await HostAPI(origin).load("")
+            preconditionFailure("移除后仍能免口令登录")
+        } catch let error as ViewerError { precondition(error.code == "pairing_revoked", error.message) }
+        let third = HostAPI(origin)
+        _ = try await third.load(token)
+        _ = await third.remember(passcode: token, deviceName: "测试 Mac")
+        precondition(third.isTrusted && mac.pairedDevices.count == 1, "移除后重新输口令没有记住")
+        print("Mac 主机和控制端：输一次口令就记住、再连免口令、移除后重新输口令，全部通过")
+    }
+
     @MainActor static func checkDirectForm() async throws {
         // Stop at the screen permission check after a successful login. Never negotiate a stream.
         NSApplication.shared.setActivationPolicy(.prohibited)
@@ -250,6 +301,7 @@ import CryptoKit
 
     @MainActor static func main() async throws {
         try await checkDirectLinks()
+        try await checkRemembering()
         try await checkDirectForm()
         checkInputSources()
         await checkInputOrdering()

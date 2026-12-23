@@ -305,6 +305,7 @@ final class HostAPI {
     private var hostFingerprint: String?
     private var pendingClientNonce: Data?
     private var passcodeAccepted = false
+    private var distrusted = false // 主机不认本机的记录，这次连接不用它
     /// 用口令登录就会被主机记住，不用另外配对。
     private(set) var remembers = false
     private(set) var inputFeatures: Set<String> = []
@@ -424,14 +425,8 @@ final class HostAPI {
             try await request("api/auth", ["token": token])
             passcodeAccepted = true
         }
-        let data: Data
-        do {
-            data = try await request("api/status")
-        } catch let error as ViewerError where Self.shouldRetryAfterPairingRevoked(error, hasPassword: !token.isEmpty) {
-            forgetPairing()
-            data = try await request("api/status")
-        }
-        let host = try JSONDecoder().decode(Host.self, from: data)
+        var signer = pairing?.trusted == true ? pairing?.deviceID : nil
+        var host = try JSONDecoder().decode(Host.self, from: try await status(hasPassword: !token.isEmpty))
         inputFeatures = Set(host.inputFeatures ?? [])
         remembers = !token.isEmpty && host.pairingSupported == true && host.pairingByPasscode == true
         if let fingerprint = host.pairingHostFingerprint {
@@ -439,7 +434,13 @@ final class HostAPI {
                 throw ViewerError(hostIdentityChanged)
             }
             hostFingerprint = fingerprint
-            pairing = ViewerPairingKeychain.load(hostFingerprint: fingerprint)
+            if !distrusted { pairing = ViewerPairingKeychain.load(hostFingerprint: fingerprint) }
+            // 按指纹找到的旧记录还没给主机看过，可能早已被移除：带上签名再问一次。
+            if pairing?.trusted == true, pairing?.deviceID != signer {
+                signer = pairing?.deviceID
+                host = try JSONDecoder().decode(Host.self, from: try await status(hasPassword: !token.isEmpty))
+                guard host.pairingHostFingerprint == fingerprint else { throw ViewerError(hostIdentityChanged) }
+            }
             var mappings = UserDefaults.standard.dictionary(forKey: "CCRemoteViewer.hostFingerprintByOrigin") as? [String: String] ?? [:]
             mappings[origin.absoluteString] = fingerprint
             UserDefaults.standard.set(mappings, forKey: "CCRemoteViewer.hostFingerprintByOrigin")
@@ -452,8 +453,17 @@ final class HostAPI {
         return host
     }
 
-    static func shouldRetryAfterPairingRevoked(_ error: ViewerError, hasPassword: Bool) -> Bool {
-        error.code == "pairing_revoked" && hasPassword
+    /// 主机不认本机的记录时，用这次的口令或 Tailscale 身份继续。局域网里没给口令的不重试，停下来让用户输。
+    private func status(hasPassword: Bool) async throws -> Data {
+        do {
+            return try await request("api/status")
+        } catch let error as ViewerError where error.code == "pairing_revoked" && (hasPassword || isTailnet) {
+            forgetPairing()
+        } catch let error as ViewerError where error.code == "pairing_invalid" && isTailnet {
+            // 主机没说清是移除了还是时间不对，只是这次不用，不删记录。
+            (pairing, distrusted) = (nil, true)
+        }
+        return try await request("api/status")
     }
 
     /// 刚用口令登录的，让主机记住本机，以后不用口令。要在 offer 之前，offer 才会核对主机签名。

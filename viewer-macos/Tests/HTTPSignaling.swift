@@ -102,9 +102,11 @@ private final class MockHost {
 
 /// 只回配对相关的请求，验证用口令登录后自动记住。
 private final class PairingHost: URLProtocol {
+    static let tailnet = "cc-pairing-check.example.ts.net"
+    nonisolated(unsafe) static var denial: String? // 主机不认签名时的回应
     nonisolated(unsafe) static var reply = "", calls: [String] = [], hang = false, listed = false
     nonisolated(unsafe) static var key = Curve25519.Signing.PrivateKey(), reveal: [String: Any] = [:], device = "", signed = false
-    override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "pairing.invalid" }
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host?.hasSuffix("pairing.invalid") == true || request.url?.host == tailnet }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}
     override func startLoading() {
@@ -119,6 +121,13 @@ private final class PairingHost: URLProtocol {
         let json = (try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:]
         Self.calls.append(path)
         var out: [String: Any] = [:]
+        let proof = request.value(forHTTPHeaderField: "X-TailRemote-Device-Signature") != nil
+        if let denial = Self.denial, proof, path != "/api/auth" {
+            client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 401, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data(denial.utf8))
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        }
         switch path {
         case "/api/auth": out = ["ok": true]
         case "/api/status":
@@ -167,7 +176,43 @@ private final class PairingHost: URLProtocol {
         lost.forgetPairing()
         let (dead, _) = try await run("", hang: true)
         precondition(!dead.isTrusted)
-        print("用口令登录后自动记住：成功、拒绝、应答丢失都通过")
+        // 主机移除了这台 Mac，再从别的地址连：输一次口令就够，Tailscale 不用口令也能连上。
+        let yes = #"{"revealed":true,"trusted":true}"#, revoked = #"{"code":"pairing_revoked"}"#
+        func at(_ address: String) -> HostAPI { HostAPI(URL(string: address)!, configuration: config) }
+        defer { denial = nil }
+        _ = try await run(yes)
+        denial = revoked
+        let moved = at("http://new.pairing.invalid:7444")
+        _ = try await moved.load("ABC234")
+        precondition(!moved.isTrusted, "已被移除的旧记录仍当作可信")
+        denial = nil
+        _ = await moved.remember(passcode: "ABC234", deviceName: "测试")
+        precondition(moved.isTrusted, "换地址后没有重新记住")
+        let back = at("http://new.pairing.invalid:7444")
+        _ = try await back.load("")
+        precondition(back.isTrusted, "重新记住后没有记下新地址")
+        denial = revoked
+        do {
+            _ = try await at("http://new.pairing.invalid:7444").load("")
+            preconditionFailure("局域网里没有口令，应当停下")
+        } catch let error as ViewerError { precondition(error.code == "pairing_revoked") }
+        denial = "{}"
+        let unsure = at("https://\(tailnet):7443")
+        _ = try await unsure.load("")
+        _ = try await unsure.request("api/x")
+        precondition(!unsure.isTrusted && !signed, "Tailscale 下没有改用账号身份")
+        denial = nil
+        let kept = at("https://\(tailnet):7443")
+        _ = try await kept.load("")
+        precondition(kept.isTrusted, "只是验证失败就删了记录")
+        denial = revoked
+        let gone = at("https://\(tailnet):7443")
+        _ = try await gone.load("")
+        denial = nil
+        let after = at("https://\(tailnet):7443")
+        _ = try await after.load("")
+        precondition(!gone.isTrusted && !after.isTrusted, "已被移除的记录没有删掉")
+        print("用口令登录后自动记住：成功、拒绝、应答丢失、被移除后换地址都通过")
     }
 }
 
