@@ -75,7 +75,7 @@ test('智能适配只在主动选择后创建 Mac 虚拟屏，合并窗口和全
   document.dispatchEvent(new Event('fullscreenchange'));
   t.mock.timers.tick(400);
   await flush();
-  assert.deepEqual(s.requests[2].target, { width: 1200, height: 600, hiDPI: true });
+  assert.deepEqual(s.requests[2].target, { width: 1600, height: 800, hiDPI: true });
   assert.ok(s.requests.slice(1).every((r) => r.path === '/api/displays/virtual/mode' && r.method === 'POST'));
   assert.deepEqual(s.errors, []);
 });

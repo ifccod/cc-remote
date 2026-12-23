@@ -346,6 +346,11 @@ import VideoToolbox
     #endif
 
     func checkLayout() {
+        for (w, h) in [(760, 500), (1024, 660), (1600, 1000), (3000, 600)] as [(CGFloat, CGFloat)] {
+            let screen = Self.virtualSize(for: CGSize(width: w, height: h))
+            precondition(screen.width >= 1280 && screen.height >= 800 && max(screen.width, screen.height) <= 4096 && abs(screen.width / screen.height - w / h) < 0.01, "虚拟屏太小或比例不对")
+        }
+        precondition(Self.virtualSize(for: CGSize(width: 1600, height: 1000)) == CGSize(width: 1600, height: 1000), "窗口够大时应与窗口一样大")
         let viewer = self
         let root = viewer.window.contentView!
         root.layoutSubtreeIfNeeded()
@@ -1359,7 +1364,7 @@ import VideoToolbox
     private func note(_ change: (inout KnownHost) -> Void) {
         guard let api, let host else { return }
         let origin = api.origin.absoluteString
-        HostBook.record(origin, fingerprint: trusted ? api.identity : nil, lan: host.lanOrigins) {
+        HostBook.record(origin, fingerprint: trusted ? api.identity : nil, claimed: host.pairingHostFingerprint, lan: host.lanOrigins) {
             $0.paired = api.isTrusted
             change(&$0)
         }
@@ -1610,7 +1615,8 @@ import VideoToolbox
             } catch {
                 guard !Task.isCancelled else { return }
                 let why = error as? ViewerError ?? ViewerError("连接失败，请检查主机、网络和编码设置。")
-                if why.transient || entered && why.code == "identity" && dropRoute() { reconnect() } else { giveUp(why) }
+                let next = entered && (why.transient || why.code == "identity") && dropRoute()
+                if why.transient || next { reconnect() } else { giveUp(why) }
             }
         }
     }
@@ -1774,8 +1780,8 @@ import VideoToolbox
         if smart {
             guard fitConfirmed else { throw ViewerError("请确认是否使用虚拟显示器。") }
             let size = desktop.bounds.size
-            let factor = min(4096 / max(size.width, size.height), max(1, 640 / size.width, 600 / size.height))
-            var body: [String: Any] = ["width": Int((size.width * factor).rounded()), "height": Int((size.height * factor).rounded()), "hiDPI": true, "refreshRate": max(60, selectedRate)]
+            let screen = Self.virtualSize(for: size)
+            var body: [String: Any] = ["width": Int(screen.width), "height": Int(screen.height), "hiDPI": true, "refreshRate": max(60, selectedRate)]
             if host.fit == .temporary { body["resizeOnly"] = fitStarted }
             let data = try await api.request(host.fit.rawValue, body)
             target = try JSONDecoder().decode(Display.self, from: data)
@@ -1797,6 +1803,12 @@ import VideoToolbox
         guard !Task.isCancelled else { Task { await api.retire(offer.sessionID) }; return }
         advance(.waiting)
         try await accept(offer, peer)
+    }
+
+    /// 虚拟屏跟窗口同比例，但不小于 1280×800：再小很多应用缩不进去，会伸到屏幕外。窗口更小时整体缩小显示。
+    static func virtualSize(for window: CGSize) -> CGSize {
+        let factor = min(4096 / max(window.width, window.height), max(1, 1280 / window.width, 800 / window.height))
+        return CGSize(width: (window.width * factor).rounded(), height: (window.height * factor).rounded())
     }
 
     private struct Offer { let sessionID, sdp, codec: String }

@@ -78,11 +78,12 @@ public struct KnownHost: Codable, Equatable {
     }
 
     /// 刚连上的排到最前。这个地址从此只属于它，别的主机若只有这一个地址就去掉。
-    static func recorded(_ new: KnownHost, in list: [KnownHost]) -> [KnownHost] {
+    /// claimed 是主机自报的指纹，没核实，只用来认出这个地址已经换了一台主机。
+    static func recorded(_ new: KnownHost, claimed: String?, in list: [KnownHost]) -> [KnownHost] {
         var new = new, rest: [KnownHost] = []
         for var host in list {
             let same = new.fingerprint != nil && host.fingerprint == new.fingerprint
-                || host.origin == new.origin && (host.fingerprint == nil || new.fingerprint == nil)
+                || host.origin == new.origin && (host.fingerprint == nil || new.fingerprint == nil && host.fingerprint == claimed)
                 || new.fingerprint != nil && host.fingerprint == nil && host.name == new.name && new.lan?.contains(host.origin) == true
             if same { new.absorb(host); continue }
             host.others = host.others?.filter { $0 != new.origin }
@@ -172,11 +173,11 @@ public enum Routes {
         store(Array(list.prefix(40)))
     }
     /// 连上之后记下来，和同一台主机的其他地址合成一条。fingerprint 只能给核实过的。
-    static func record(_ origin: String, fingerprint: String?, lan: [String], _ change: (inout KnownHost) -> Void) {
+    static func record(_ origin: String, fingerprint: String?, claimed: String? = nil, lan: [String], _ change: (inout KnownHost) -> Void) {
         var next = KnownHost(origin: origin)
         (next.fingerprint, next.lan) = (fingerprint, lan)
         change(&next)
-        store(Array(KnownHost.recorded(next, in: all).prefix(40)))
+        store(Array(KnownHost.recorded(next, claimed: claimed, in: all).prefix(40)))
     }
     /// 升级后合并一次旧记录。
     public static func merge() {
@@ -251,6 +252,16 @@ public enum Routes {
         precondition(host(home)?.name == "别家" && host(tail)?.used == [tail], "地址换了主人后没有分开")
         record(tail, fingerprint: "f", lan: [other]) { $0.name = "书房" }
         precondition(host(other)?.fingerprint == "f" && all.count == 2, "没记住时的旧记录没有合进来")
+        // 旧地址换成了另一台没记住的主机：只拿走这个地址；还是原来那台就照旧合在一起
+        let box = KnownHost.merged([known(home, "书房", 5, paired: true), known(tail, "书房", 4)], prints: [home: "f", tail: "f"])
+        for claim in ["g", nil] {
+            store(box)
+            record(home, fingerprint: nil, claimed: claim, lan: []) { $0.name = "别家" }
+            precondition(host(home)?.used == [home] && host(tail)?.name == "书房" && host(tail)?.used == [tail] && host(tail)?.fingerprint == "f", "没记住的新主机占走了原来那台的记录")
+        }
+        store(box)
+        record(home, fingerprint: nil, claimed: "f", lan: []) { $0.name = "书房" }
+        precondition(all.count == 1 && host(tail)?.used == [home, tail], "同一台主机忘记后再连，记录分成了两条")
         precondition([home, "http://172.16.0.1:7444", tail, "http://100.64.0.1:7444", "http://172.32.0.1", "https://10.0.0.1", "http://8.8.8.8"].map(Routes.rank) == [0, 0, 1, 1, 2, 2, 2])
         precondition(Routes.lan([home, "192.168.1.6", "http://8.8.8.8:7444", "http://10.0.0.1:7444/t/abc", tail]) == [home, "http://192.168.1.6:7444"], "只能收局域网地址")
     }

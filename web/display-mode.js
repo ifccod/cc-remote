@@ -91,7 +91,8 @@ function windowTarget(stage, display) {
   if (!(width > 0 && height > 0)) return null;
   const hiDPI = (display?.pixelWidth / display?.width || window.devicePixelRatio) >= 1.5;
   const limit = hiDPI ? 4096 : 8192;
-  const scale = Math.min(1, limit / Math.max(width, height));
+  // 同比例但不小于 1280×800：再小很多应用缩不进去，会伸到屏幕外。窗口更小时整体缩小显示。
+  const scale = Math.min(limit / Math.max(width, height), Math.max(1, 1280 / width, 800 / height));
   const target = normalizeMacVirtualTarget({
     width: Math.round(width * scale), height: Math.round(height * scale), hiDPI,
   });
