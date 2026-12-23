@@ -467,7 +467,7 @@ actor HostHTTPServer {
                                                   bodyHash)
         }
         if pairingResult == .unavailable {
-            return .error("主机配对身份暂不可用，请在主机的「可信设备」中重试。", status: 503, code: "pairing_unavailable")
+            return .error("主机配对身份暂不可用，请在主机菜单栏「已记住的设备」中重试。", status: 503, code: "pairing_unavailable")
         }
         let pairingValid = pairingResult == .valid
         let pairingRevoked = pairingResult == .revoked

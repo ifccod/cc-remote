@@ -76,7 +76,7 @@ final class StatusBadgeAppearanceTests: SettingsIsolatedTestCase {
             selectedDirectAddress: "",
             directError: nil,
             directCopied: false,
-            shareTab: .direct,
+            shareTab: .direct, rememberedDevices: [],
             aiCopiedTarget: nil,
             updaterState: .idle,
             appVersion: "2.2.0"

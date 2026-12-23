@@ -591,9 +591,7 @@ final class DirectShareCard: NSObject {
 
         // 附近设备只拿到地址，首次连接要手动输入口令，所以口令必须在这里可见。
         codeTitleLabel.stringValue = lang.t("direct.code")
-        codeLabel.stringValue = DirectNetworkConfig.isShortToken(state.directToken)
-            ? state.directToken.prefix(3) + "-" + state.directToken.suffix(3)
-            : lang.t("direct.codeLegacy")
+        codeLabel.stringValue = DirectNetworkConfig.displayCode(state.directToken) ?? lang.t("direct.codeLegacy")
         codeLabel.toolTip = lang.t("direct.codeHelp")
         codeRow.isHidden = state.directToken.isEmpty
 
