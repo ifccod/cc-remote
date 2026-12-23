@@ -20,7 +20,7 @@ BEGIN
             VALUE "LegalCopyright", "TailRemote and CC Remote Contributors (AGPL-3.0)"
             VALUE "OriginalFilename", "@TV_ORIGINAL_FILENAME@"
             VALUE "ProductName", "CC Remote"
-            VALUE "ProductVersion", "@PROJECT_VERSION@"
+            VALUE "ProductVersion", "@_tv_ver@"
         END
     END
     BLOCK "VarFileInfo"

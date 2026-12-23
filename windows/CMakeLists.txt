@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-set(TAILREMOTE_VERSION "3.2.4-beta.1" CACHE STRING "Release version (e.g. 1.0.2 or v1.0.2)")
+set(TAILREMOTE_VERSION "3.2.4-beta.2" CACHE STRING "Release version (e.g. 1.0.2 or v1.0.2)")
 string(REGEX REPLACE "^[vV]" "" _tv_ver "${TAILREMOTE_VERSION}")
 if(_tv_ver MATCHES "^([0-9]+\\.[0-9]+\\.[0-9]+)")
   set(TV_NUMERIC_VERSION "${CMAKE_MATCH_1}")
@@ -193,9 +193,10 @@ add_library(host STATIC
   ../shared/monocypher.c
   ../shared/monocypher-ed25519.c
 )
+set_source_files_properties(host/updater/Updater.cpp PROPERTIES COMPILE_DEFINITIONS "TAILREMOTE_VERSION=\"${_tv_ver}\"")
 set_target_properties(host PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
 target_include_directories(host PUBLIC ../shared)
-target_link_libraries(host PUBLIC rtc winhttp wtsapi32 wintrust version setupapi cfgmgr32 newdev windowscodecs powrprof)
+target_link_libraries(host PUBLIC rtc winhttp wtsapi32 wintrust setupapi cfgmgr32 newdev windowscodecs powrprof)
 
 add_executable(TailRemote WIN32
   host/Main.cpp
@@ -381,6 +382,11 @@ if(TAILREMOTE_BUILD_TESTS)
     LIBRARIES ws2_32 iphlpapi shell32 ole32 oleaut32 user32 advapi32 uuid bcrypt crypt32 winhttp wintrust)
 
   if(MSVC)
+    add_executable(test_updater_version tests/test_updater_version.cpp)
+    target_link_libraries(test_updater_version PRIVATE host)
+    target_compile_definitions(test_updater_version PRIVATE EXPECTED_VERSION="${_tv_ver}")
+    add_test(NAME test_updater_version COMMAND test_updater_version)
+
     foreach(_tv_test test_json test_i18n test_capture_fit test_software_fallback test_software_pipeline test_encoder_async test_transfer_path test_miniqr test_tailopus test_lzma_bcj test_wake_on_lan test_direct_network test_input test_virtual_display_mode test_tailnet_serve test_browser_select test_setup_error test_session_bitrate test_transfer_download test_privileged_boundaries)
       target_compile_options(${_tv_test} PRIVATE /utf-8)
     endforeach()

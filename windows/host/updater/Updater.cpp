@@ -101,26 +101,9 @@ std::string archKeyBase() {
 
 } // namespace
 
+// Set by CMake. The numeric version resource cannot tell 3.2.4-beta.1 from 3.2.4.
 std::string currentVersion() {
-    auto self = detail::selfExecutablePath();
-    if (!self.empty()) {
-        DWORD handle = 0;
-        DWORD size = GetFileVersionInfoSizeW(self.c_str(), &handle);
-        if (size > 0) {
-            std::vector<uint8_t> buf(size);
-            if (GetFileVersionInfoW(self.c_str(), 0, size, buf.data())) {
-                VS_FIXEDFILEINFO* fi = nullptr;
-                UINT len = 0;
-                if (VerQueryValueW(buf.data(), L"\\", reinterpret_cast<void**>(&fi), &len) && fi) {
-                    int major = HIWORD(fi->dwFileVersionMS);
-                    int minor = LOWORD(fi->dwFileVersionMS);
-                    int patch = HIWORD(fi->dwFileVersionLS);
-                    return std::to_string(major) + "." + std::to_string(minor) + "." + std::to_string(patch);
-                }
-            }
-        }
-    }
-    return "1.0.0";
+    return TAILREMOTE_VERSION;
 }
 
 bool isNewerVersion(const std::string& remote, const std::string& current) {
