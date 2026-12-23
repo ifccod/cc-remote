@@ -413,9 +413,12 @@ void startWork() {
         bool ok = false;
         std::wstring err;
         if (isElevated()) {
+            // Shortcuts are COM objects, and this thread has no apartment of its own.
+            CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
             uint32_t code = 0;
             ok = uninstall ? performUninstall(err, &code) : performInstall(dir, svc, desk, err, &code);
             if (!ok && err.empty() && code != 0) err = tv::formatSetupError(code, uninstall);
+            CoUninitialize();
         } else {
             ok = runElevatedSetupWorker(owner, uninstall, dir, svc, desk, err);
         }
