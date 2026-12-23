@@ -218,6 +218,7 @@ import VideoToolbox
     private var live = false     // 当前会话已出过画面
     private var lostAt: Date?    // 正在自动重连时，是第一次断开的时间
     private var attempt = 0
+    private var mySessions = Set<String>() // 这个窗口用过的会话，用来认出占着主机的是不是别人
 
     // MARK: 每台主机的设置
 
@@ -241,6 +242,12 @@ import VideoToolbox
         sound.state = s.sound ? .on : .off
         chosenDisplay = s.displayID
         updateQualityButton()
+    }
+
+    /// 只改过设置、没连过的主机还没有名称，用地址代替。
+    private static func name(_ known: KnownHost?, _ origin: URL) -> String {
+        if let name = known?.name, !name.isEmpty { return name }
+        return origin.host ?? "主机"
     }
 
     private func remember() {
@@ -300,7 +307,7 @@ import VideoToolbox
         let known = HostBook.host(link.origin.absoluteString)
         if !link.token.isEmpty || link.origin.scheme == "https" || known?.paired == true { begin(); return }
         target = link.origin
-        targetName = known?.name ?? link.origin.host ?? "主机"
+        targetName = Self.name(known, link.origin)
         askCode("口令在对方电脑的 CC 远程「本机共享」里。连上后可以配对，以后不用再输。")
     }
 
@@ -513,6 +520,7 @@ import VideoToolbox
                 v.subviews.forEach(walk)
             }
             precondition(!stage.isHidden && stage.frame == root.bounds, "\(what)没有盖住窗口")
+            precondition(form.isHidden, "\(what)下面的表单仍能接到按键")
             walk(stage)
             precondition(stage.buttonOffset < 1.5, "\(what)的按钮没有居中")
         }
@@ -534,7 +542,22 @@ import VideoToolbox
         stage.lost(attempt: 3, retry: {}, leave: {})
         precondition(stage.buttonTitles == ["立即重试", "断开"] && stage.detailText.contains("3"))
         fits("断线重连")
-        stage.isHidden = true
+        // 口令框里按回车只提交一次，也不会触发被盖住的旧按钮。
+        let enter = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                                     context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)!
+        var pressed = 0
+        stage.failed(name: "主机", message: "", tips: [], asksCode: true, buttons: [.init(title: "连接", primary: true) { pressed += 1 }])
+        root.layoutSubtreeIfNeeded()
+        precondition(stage.code.currentEditor() != nil, "口令框没有获得焦点")
+        window.sendEvent(enter)
+        precondition(pressed == 1, "在口令框里按回车没有提交，或提交了 \(pressed) 次")
+        precondition(connect.isHiddenOrHasHiddenAncestor && connect.isEnabled, "回车会落到被盖住的表单")
+        typealias S = Host.Session
+        precondition(!Host.inUse([], mine: ["a"]) && !Host.inUse([S(id: "a", connectionState: "connected")], mine: ["a"])
+            && !Host.inUse([S(id: "b", connectionState: "connecting")], mine: ["a"])
+            && Host.inUse([S(id: "a", connectionState: "connected"), S(id: "b", connectionState: "connected")], mine: ["a"]), "占用判断错误")
+        precondition(Self.name(KnownHost(origin: "http://192.0.2.1:7444"), URL(string: "http://192.0.2.1:7444")!) == "192.0.2.1", "没有名称时应显示地址")
+        stopStream()
         targetName = "主机"
         // 换设置或重连时留住最后的画面，不闪回表单。
         desktop.isHidden = false
@@ -714,6 +737,7 @@ import VideoToolbox
         }
         updateQualityButton()
         renderStats()
+        stage.covered = form
         root.addSubview(stage)
         let hug = chrome.widthAnchor.constraint(equalToConstant: 0)
         hug.priority = .init(1)
@@ -1376,7 +1400,10 @@ import VideoToolbox
                                             tailnet ? "两台电脑的 Tailscale 是否都已连接" : "两台电脑是否在同一网络，对方的地址是否变了"]
         stage.failed(name: targetName, message: error.message, tips: tips, asksCode: false, buttons: [
             .init(title: "重试", primary: true) { [weak self] in self?.begin() },
-            .init(title: "调整连接设置") { [weak self] in self?.stage.isHidden = true }, homeButton])
+            .init(title: "调整连接设置") { [weak self] in
+                self?.stage.isHidden = true
+                self?.form.isHidden = false
+            }, homeButton])
     }
 
     private func giveUp(_ error: ViewerError) {
@@ -1410,6 +1437,13 @@ import VideoToolbox
                 let service = HostAPI(origin)
                 let remote = try await service.load("")
                 try Task.checkCancellation()
+                // 重连期间在主面板忘记了配对：没有签名可核对，不能只凭地址连上去。
+                guard service.isTrusted || Tailnet.matches(origin.host ?? "") else {
+                    throw ViewerError("本机已忘记这台主机的配对。请输入访问口令重新连接。", code: "session_required")
+                }
+                if Host.inUse(remote.sessions ?? [], mine: mySessions) {
+                    throw ViewerError("另一台设备正在控制这台主机，已停止自动重连。点“重试”会接管，并断开那台设备。", code: "in-use")
+                }
                 let watching = smart ? nil : host?.displays[safe: display.indexOfSelectedItem]?.id
                 let wasSmart = smart
                 adopt(remote, service)
@@ -1441,6 +1475,7 @@ import VideoToolbox
     private func reset() {
         edited = false
         stage.isHidden = true
+        form.isHidden = false
         api = nil
         host = nil
         signalingOrigin = nil
@@ -1513,7 +1548,7 @@ import VideoToolbox
                     target = link.origin
                     updateEntry()
                     let known = HostBook.host(link.origin.absoluteString)
-                    targetName = known.map(\.name).flatMap { $0.isEmpty ? nil : $0 } ?? link.origin.host ?? "主机"
+                    targetName = Self.name(known, link.origin)
                     if edited { remember() } else { apply(known?.settings ?? HostSettings()) }
                     advance(.finding)
                     let service = HostAPI(link.origin)
@@ -1630,6 +1665,7 @@ import VideoToolbox
         for (key, value) in target.limit(qualityChoice) { request[key] = value }
         let offerResponse = try await api.requestWithResponse("api/offer", request)
         let answer = try JSONDecoder().decode(Answer.self, from: offerResponse.data)
+        mySessions.insert(answer.sessionID)
         try api.verifyHostIdentity(sessionID: answer.sessionID,
                                    offerSDP: sdp,
                                    answerSDP: answer.sdp,

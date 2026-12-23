@@ -22,6 +22,8 @@ import AppKit
     private let buttons = NSStackView()
     private var actions = [StageButton]()
     private(set) var step: Step?
+    /// 被整页盖住的表单。只盖不藏的话，回车和 Tab 仍会落到它的按钮和输入框上。
+    weak var covered: NSView?
     var titleText: String { title.stringValue }
     var detailText: String { detail.stringValue }
     var buttonTitles: [String] { actions.map(\.title) }
@@ -67,6 +69,9 @@ import AppKit
         code.controlSize = .large
         code.bezelStyle = .roundedBezel
         code.font = .systemFont(ofSize: 15)
+        code.target = self
+        code.action = #selector(submit)
+        (code.cell as? NSTextFieldCell)?.sendsActionOnEndEditing = false // 只在按回车时提交
         buttons.spacing = 8
         for row in [buttons, steps] { row.setHuggingPriority(.required, for: .horizontal) } // 换页后按新内容收紧，才能居中
 
@@ -101,6 +106,8 @@ import AppKit
     override func rightMouseDown(with event: NSEvent) {}
     override func scrollWheel(with event: NSEvent) {}
 
+    @objc private func submit() { actions.first(where: \.primary)?.performClick(nil) }
+
     private func show(_ symbol: String, warning: Bool, veil: Bool, title text: String, detail note: String, tips list: [String], asksCode: Bool, buttons items: [Button]) {
         let tint = warning ? Self.amber : Self.jade
         icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 28, weight: .light))
@@ -123,6 +130,7 @@ import AppKit
         actions = items.map { StageButton($0) }
         actions.forEach { buttons.addArrangedSubview($0) }
         actions.first(where: \.primary)?.keyEquivalent = "\r"
+        if !veil { covered?.isHidden = true }
         let appeared = isHidden
         isHidden = false
         if appeared || warning { NSAccessibility.post(element: self, notification: .layoutChanged, userInfo: [.uiElements: [title]]) }

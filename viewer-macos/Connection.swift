@@ -173,6 +173,15 @@ struct Host: Decodable {
     let pairingSupported: Bool?
     let pairingHostFingerprint: String?
     let inputFeatures: [String]?
+
+    struct Session: Decodable { let id, connectionState: String? }
+    let sessions: [Session]?
+
+    /// 另一台设备是否正连着这台主机。主机只留一个控制端，这时自动重连会把对方挤下线。
+    /// 只认 connected：应答丢失时，主机上可能留着我们自己没连成的会话。
+    static func inUse(_ sessions: [Session], mine: Set<String>) -> Bool {
+        sessions.contains { $0.connectionState == "connected" && !mine.contains($0.id ?? "") }
+    }
 }
 
 struct Answer: Decodable { let sessionID, sdp: String }
