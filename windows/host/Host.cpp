@@ -455,8 +455,13 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
             if (!ok) {
                 return replyError(res, applyErr.empty() ? "Could not apply Direct Network settings" : applyErr, 500);
             }
+            // Only now: with the old passcode still valid a removed device could be remembered again.
+            const bool forget = body.boolean("rotateToken", false) && body.boolean("forgetDevices", false);
+            const bool forgotten = forget && forgetDevices(state);
             std::lock_guard lock(mutex);
-            reply(res, directStatusDoc(directCfg, directError, true));
+            auto status = directStatusDoc(directCfg, directError, true);
+            if (forget) status.root().set("devicesForgotten", forgotten);
+            reply(res, status);
         }
         // Release revoked Direct sessions after both locks.
     });
@@ -483,6 +488,7 @@ bool serve(bool test, std::atomic_bool& quitting, void* fixtureWindow, const cha
             Sleep(200);
             bool hasSessions = false;
             if (++ticks % 5 == 0) {
+                closeUnpairedSessions(state); // removed from the "remembered" notice, which cannot reach the sessions
                 std::vector<std::shared_ptr<Session>> expired;
                 {
                     std::lock_guard lock(mutex);

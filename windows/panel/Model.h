@@ -179,8 +179,11 @@ inline std::optional<std::wstring> updateDirect(const std::string &payload) {
     auto conn = tv::http::connectDirect(L"127.0.0.1", apiPort(), 2000, 2000, 2000, 4000);
     if (!conn) return L"Host unavailable";
     std::string err;
-    if (!request(conn, L"/api/direct", payload, &err))
+    auto doc = request(conn, L"/api/direct", payload, &err);
+    if (!doc)
         return wide(err.empty() ? "host request failed" : err);
+    if (!doc.root().boolean("devicesForgotten", true))
+        return L"The passcode was changed, but some remembered devices could not be removed.";
     return std::nullopt;
 }
 inline std::optional<tv::JsonDoc> fetchHostUpdateState() {

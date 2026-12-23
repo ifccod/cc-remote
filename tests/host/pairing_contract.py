@@ -128,7 +128,8 @@ def run(base, local, direct, token, offer=None):
     call(base, 'POST', '/api/direct', {'enabled': False}, local)
     s, r, _ = call(base, 'POST', '/api/direct', {'enabled': True}, local)
     check('restart direct access', (s, r['enabled']), (200, True))
-    cookie = login(direct, r['token'])
+    token = r['token']
+    cookie = login(direct, token)
 
     if offer:
         display = call(direct, 'GET', '/api/status', headers=dev.proof('GET', '/api/status'))[1]['displays'][0]['id']
@@ -162,6 +163,50 @@ def run(base, local, direct, token, offer=None):
     bad.id = 'a/b'
     check('bad identity', bad.request(direct, cookie)[0], 400)
     check('unknown route', call(base, 'POST', '/api/pairing/x/y', {}, local)[0], 404)
+
+    # One passcode: a device that sends it again with the reveal is trusted without comparing codes.
+    check('only direct access offers it', [call(b, 'GET', '/api/status', headers=h)[1].get('pairingByPasscode')
+                                           for b, h in ((direct, cookie), (base, local))], [True, None])
+
+    def remember(who, to=direct, headers=cookie, **extra):
+        rid = who.request(to, headers)[1]['requestID']
+        body = {'nonce': b64(who.nonce), 'passcode': token, 'timestamp': time.time(), **extra}
+        s, r, _ = call(to, 'POST', f'/api/pairing/{rid}/reveal', body, headers)
+        left = [p for p in call(base, 'GET', '/api/pairing', headers=local)[1]['pending'] if p['id'] == rid]
+        return s, r.get('trusted'), r.get('reason'), len(left)
+
+    dev = Device('记住我')
+    check('wrong passcode', remember(dev, passcode='ZZZZZZ'), (200, False, 'passcode', 0))
+    check('empty passcode', remember(dev, passcode=''), (200, False, 'passcode', 0))
+    check('clock too far off', remember(dev, timestamp=time.time() - 90), (200, False, 'clock', 0))
+    check('no clock', remember(dev, timestamp=None), (200, False, 'clock', 0))
+    check('no guessing outside direct access', remember(dev, base, local), (200, False, 'unavailable', 0))
+    check('passcode must be text', remember(dev, passcode=123456)[0], 400)
+    check('still a stranger', call(direct, 'GET', '/api/status', headers=dev.proof('GET', '/api/status'))[1]['code'], 'pairing_revoked')
+    check('remembered', remember(dev, passcode=f'{token[:3]}-{token[3:]}'.lower()), (200, True, None, 0))
+    check('no passcode needed', call(direct, 'GET', '/api/status', headers=dev.proof('GET', '/api/status'))[0], 200)
+    check('again is fine', remember(dev), (200, True, None, 0))
+    thief = Device()
+    thief.id = dev.id
+    check('another key cannot take over', remember(thief), (200, False, 'device', 0))
+    check('the device is unharmed', call(direct, 'GET', '/api/status', headers=dev.proof('GET', '/api/status'))[0], 200)
+    check('forget it', call(base, 'DELETE', f'/api/pairing/{dev.id}/revoke', headers=local)[0], 200)
+
+
+def forget(base, local, direct):
+    """Resets the passcode and removes every device: only for the private hosts started here."""
+    token = call(base, 'GET', '/api/status', headers=local)[1]['direct']['token']
+    cookie, devices = login(direct, token), [Device(str(i)) for i in range(3)]
+    for dev in devices:
+        rid = dev.request(direct, cookie)[1]['requestID']
+        body = {'nonce': b64(dev.nonce), 'passcode': token, 'timestamp': time.time()}
+        check('remember ' + dev.name, call(direct, 'POST', f'/api/pairing/{rid}/reveal', body, cookie)[1]['trusted'], True)
+    r = call(base, 'POST', '/api/direct', {'rotateToken': True}, local)[1]
+    check('a new passcode keeps devices', ('devicesForgotten' in r, len(call(base, 'GET', '/api/pairing', headers=local)[1]['devices'])), (False, 3))
+    r = call(base, 'POST', '/api/direct', {'rotateToken': True, 'forgetDevices': True}, local)[1]
+    check('unless asked to forget them', (r['devicesForgotten'], call(base, 'GET', '/api/pairing', headers=local)[1]['devices']), (True, []))
+    check('the old passcode is dead', call(direct, 'POST', '/api/auth', {'token': token})[0], 401)
+    check('and so is the device', call(direct, 'GET', '/api/status', headers=devices[0].proof('GET', '/api/status'))[1]['code'], 'pairing_revoked')
 
 
 class Host:
@@ -198,6 +243,7 @@ def launch(binary, offer):
         host = Host(binary, home, 27442)
         direct = call(host.base, 'POST', '/api/direct', {'enabled': True, 'port': 27444}, host.local)[1]
         run(host.base, host.local, 'http://127.0.0.1:27444', direct['token'], offer)
+        forget(host.base, host.local, 'http://127.0.0.1:27444')
 
         dev = Device('命令行')
         check('other processes on this machine are not local', dev.request(host.base)[0], 403)
@@ -248,6 +294,7 @@ def fixture(binary, offer):
         proc, base, local = start()
         direct = call(base, 'POST', '/api/direct', {'enabled': True, 'port': 27444}, local)[1]
         run(base, local, 'http://127.0.0.1:27444', direct['token'], offer)
+        forget(base, local, 'http://127.0.0.1:27444')
         dev = Device()
         answer = dev.request(base, local)[1]
         call(base, 'POST', f"/api/pairing/{answer['requestID']}/reveal", {'nonce': b64(dev.nonce)}, local)

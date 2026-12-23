@@ -35,6 +35,9 @@ struct Pairing {
     cc_pairing_t core{};
     bool persist = false, prompts = false, asking = false;
     std::wstring path; // empty for the default location
+    struct News { std::string id, name; };
+    std::vector<News> news; // remembered, not yet announced
+    bool telling = false;
 };
 struct HostState {
     bool test = false;
@@ -99,6 +102,10 @@ Proof checkDeviceProof(HostState& state, const Req& r, Res& res);
 bool isPaired(HostState& state, const std::string& device);
 void signAnswer(HostState& state, const Req& r, Res& res, const std::string& session, const std::string& offer,
                 const std::string& answer);
-void writePairingStatus(HostState& state, MutJsonVal out);
+void writePairingStatus(HostState& state, MutJsonVal out, bool direct);
+// Ends the sessions of devices that are no longer trusted.
+void closeUnpairedSessions(HostState& state);
+// Call after the passcode was replaced. False if a device could not be removed.
+bool forgetDevices(HostState& state);
 void registerPairingRoutes(http::Server& srv, bool isDirect, HostState& state);
 } // namespace tv::host_detail

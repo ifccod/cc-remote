@@ -64,7 +64,7 @@ uint16_t trayApiPort() {
     return cached;
 }
 
-tv::http::ClientResponse localRequest(const wchar_t* method, const std::wstring& path) {
+tv::http::ClientResponse localRequest(const wchar_t* method, const std::wstring& path, std::string_view body = {}) {
     const uint16_t port = trayApiPort();
     std::wstring headers = L"Origin: http://127.0.0.1:" + std::to_wstring(port) + L"\r\n";
     if (const std::string localKey = tv::settings::readLocalKey(); !localKey.empty()) {
@@ -77,6 +77,7 @@ tv::http::ClientResponse localRequest(const wchar_t* method, const std::wstring&
     opts.method = method;
     opts.path = path.c_str();
     opts.headers = headers.c_str();
+    opts.body = body;
     opts.maxBytes = 256 * 1024;
     opts.shouldCancel = [] { return quitting.load(); };
     return tv::http::requestDirect(L"127.0.0.1", port, opts, 500, 500, 500, 1000);
@@ -287,9 +288,18 @@ LRESULT CALLBACK messages(HWND window, UINT msg, WPARAM w, LPARAM l) {
         if (choice >= int(trustedBase) && size_t(choice) - trustedBase < trusted.size()) {
             const auto& device = trusted[size_t(choice) - trustedBase];
             const auto text = tv::i18n::format(tv::i18n::tr(lang, tv::i18n::Key::TrustedRemoveFmt), L"{name}", device.name);
-            if (MessageBoxW(window, text.c_str(), tv::i18n::tr(lang, tv::i18n::Key::TrustedDevices).c_str(),
-                            MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_SETFOREGROUND) == IDYES)
-                localRequest(L"DELETE", L"/api/pairing/" + tv::i18n::toWide(device.id) + L"/revoke");
+            const int answer = MessageBoxW(window, text.c_str(), tv::i18n::tr(lang, tv::i18n::Key::TrustedDevices).c_str(),
+                                           MB_YESNOCANCEL | MB_ICONQUESTION | MB_DEFBUTTON3 | MB_SETFOREGROUND);
+            // The new passcode first, or the device could be remembered again with the old one.
+            bool ok = answer == IDYES || answer == IDNO;
+            if (answer == IDYES) ok = localRequest(L"POST", L"/api/direct", R"({"rotateToken":true})").status == 200;
+            if (ok) {
+                const auto status = localRequest(L"DELETE", L"/api/pairing/" + tv::i18n::toWide(device.id) + L"/revoke").status;
+                ok = status == 200 || status == 404;
+            }
+            if (!ok && (answer == IDYES || answer == IDNO))
+                MessageBoxW(window, tv::i18n::tr(lang, tv::i18n::Key::ErrRemoveDevice).c_str(),
+                            tv::i18n::tr(lang, tv::i18n::Key::TrustedDevices).c_str(), MB_ICONWARNING | MB_SETFOREGROUND);
         }
         if (choice == 3) {
             const bool inFlight = cachedUpdate.state == "downloading" ||
