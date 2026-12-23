@@ -59,7 +59,8 @@ import VideoToolbox
     func closed(_ session: SessionWindow) { sessions.removeAll { $0 === session } }
     public func releaseFocus() { sessions.forEach { $0.releaseFocus() } }
     public func disconnectAll() { sessions.forEach { $0.disconnect() } }
-    public var isConnected: Bool { sessions.contains { $0.connectedToHost } }
+    /// 正在自动重连也算，免得这时自动更新重启应用。
+    public var isConnected: Bool { sessions.contains { $0.connectedToHost || $0.reconnecting } }
     /// 关掉一个远程窗口后，没有别的远程窗口时才回主面板。
     func goHome() { if sessions.isEmpty { showHome?() } }
 
@@ -208,6 +209,7 @@ import VideoToolbox
     var hostID: String? { host?.pairingHostFingerprint }
     /// 这个窗口对应的主机。断开或没连上后仍保留，从主面板再连时沿用同一个窗口。
     private(set) var target: URL?
+    var reconnecting: Bool { lostAt != nil }
     var idle: Bool { receiver == nil && lostAt == nil && connect.isEnabled }
     private var targetName = "主机"
     private var fromHome = false // 从主面板打开，取消或断开后回主面板
@@ -512,6 +514,7 @@ import VideoToolbox
             }
             precondition(!stage.isHidden && stage.frame == root.bounds, "\(what)没有盖住窗口")
             walk(stage)
+            precondition(stage.buttonOffset < 1.5, "\(what)的按钮没有居中")
         }
         let long = String(repeating: "工作室 Desktop · ", count: 4)
         for step in StageView.Step.allCases {
@@ -526,6 +529,8 @@ import VideoToolbox
         askCode("主机未接受访问口令。请核对主机当前的六位口令，或重新复制局域网链接。")
         precondition(stage.buttonTitles.first == "连接" && !stage.code.isHidden)
         fits("输入口令")
+        stage.progress(.verifying, name: long) {} // 多个按钮换成一个
+        fits("连接进度")
         stage.lost(attempt: 3, retry: {}, leave: {})
         precondition(stage.buttonTitles == ["立即重试", "断开"] && stage.detailText.contains("3"))
         fits("断线重连")

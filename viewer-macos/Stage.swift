@@ -25,6 +25,11 @@ import AppKit
     var titleText: String { title.stringValue }
     var detailText: String { detail.stringValue }
     var buttonTitles: [String] { actions.map(\.title) }
+    /// 按钮整体离窗口中线多远。
+    var buttonOffset: CGFloat {
+        let boxes = actions.map { $0.convert($0.bounds, to: self) }
+        return abs(((boxes.map(\.minX).min() ?? 0) + (boxes.map(\.maxX).max() ?? 0)) / 2 - bounds.midX)
+    }
     #if LOOPBACK_TEST
     func pressForTesting(_ title: String) { actions.first { $0.title == title }?.performClick(nil) }
     #endif
@@ -63,6 +68,7 @@ import AppKit
         code.bezelStyle = .roundedBezel
         code.font = .systemFont(ofSize: 15)
         buttons.spacing = 8
+        for row in [buttons, steps] { row.setHuggingPriority(.required, for: .horizontal) } // 换页后按新内容收紧，才能居中
 
         let stack = NSStackView(views: [ring, title, detail, steps, tips, code, buttons])
         stack.orientation = .vertical
