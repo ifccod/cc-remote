@@ -612,8 +612,11 @@ void activate(int id) {
         return;
     }
     case DirResetBtn: {
+        const int choice = MessageBoxW(window, T(tv::i18n::Key::PasscodeResetBody).c_str(), T(tv::i18n::Key::DirectRotateTooltip).c_str(),
+                                       MB_YESNOCANCEL | MB_ICONQUESTION);
+        if ((choice != IDYES && choice != IDNO) || !window || !IsWindow(window)) return;
         auto doc = tv::MutJsonDoc::object();
-        doc.root().set("rotateToken", true);
+        doc.root().set("rotateToken", true).set("forgetDevices", choice == IDYES);
         sendDirectAction(doc.dump());
         return;
     }

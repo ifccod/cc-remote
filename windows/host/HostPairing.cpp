@@ -21,9 +21,13 @@ bool pairSave(void* ctx, const char* text, size_t len) {
 }
 
 // WTSSendMessage shows the dialog in the user's session, also when this host runs as the SYSTEM service.
-int ask(const cc_pair_pending_t& item) {
+DWORD dialogSession() {
     DWORD session = 0;
     if (!ProcessIdToSessionId(GetCurrentProcessId(), &session) || session == 0) session = WTSGetActiveConsoleSessionId();
+    return session;
+}
+int ask(const cc_pair_pending_t& item) {
+    const DWORD session = dialogSession();
     const auto lang = resolvedLanguage();
     auto title = i18n::tr(lang, i18n::Key::PairTitle);
     // The code goes in first: a device name must not be able to supply a "{code}" of its own.
@@ -67,6 +71,44 @@ void askNext(const std::shared_ptr<Pairing>& pairing) {
             const cc_pair_device_t* device = nullptr;
             if (answer == IDYES) cc_pair_confirm(&pairing->core, pairNow(), item.id, nullptr, &device);
             else if (answer == IDNO) cc_pair_reject(&pairing->core, item.id);
+        }
+    }).detach();
+}
+
+// Says that a device now connects without the passcode, and offers to remove it. Waits for an answer
+// however long that takes, so it is still there when someone returns to this PC.
+void tellNext(const std::shared_ptr<Pairing>& pairing) {
+    {
+        std::lock_guard lock(pairing->mutex);
+        if (!pairing->prompts) {
+            pairing->news.clear();
+            return;
+        }
+        if (pairing->telling || pairing->news.empty()) return;
+        pairing->telling = true;
+    }
+    std::thread([pairing] {
+        for (;;) {
+            Pairing::News item;
+            {
+                std::lock_guard lock(pairing->mutex);
+                if (pairing->news.empty() || !pairing->prompts) {
+                    pairing->telling = false;
+                    return;
+                }
+                item = std::move(pairing->news.front());
+                pairing->news.erase(pairing->news.begin());
+            }
+            const auto lang = resolvedLanguage();
+            auto title = i18n::tr(lang, i18n::Key::TrustedDevices);
+            auto text = i18n::format(i18n::tr(lang, i18n::Key::PairNewsFmt), L"{name}", i18n::toWide(item.name));
+            DWORD answer = IDYES;
+            if (!WTSSendMessageW(WTS_CURRENT_SERVER_HANDLE, dialogSession(), title.data(), DWORD(title.size() * sizeof(wchar_t)),
+                                 text.data(), DWORD(text.size() * sizeof(wchar_t)),
+                                 MB_YESNO | MB_ICONINFORMATION | MB_TOPMOST, 0, &answer, TRUE)) continue;
+            if (answer != IDNO) continue;
+            std::lock_guard lock(pairing->mutex);
+            cc_pair_revoke(&pairing->core, item.id.c_str()); // the host's maintenance loop then ends its sessions
         }
     }).detach();
 }
@@ -185,11 +227,39 @@ void signAnswer(HostState& state, const Req& r, Res& res, const std::string& ses
         res.set_header("X-TailRemote-Host-Signature", signature);
 }
 
-void writePairingStatus(HostState& state, MutJsonVal out) {
+void writePairingStatus(HostState& state, MutJsonVal out, bool direct) {
     std::lock_guard lock(state.pairing->mutex);
     const bool ready = state.pairing->core.ready;
     out.set("pairingSupported", ready).set("pairingState", ready ? "ready" : "unavailable");
     if (ready) out.set("pairingHostFingerprint", fingerprint(state.pairing->core.key));
+    if (ready && direct) out.set("pairingByPasscode", true);
+}
+
+void closeUnpairedSessions(HostState& state) {
+    std::vector<std::shared_ptr<Session>> closed; // released outside the lock
+    std::lock_guard lock(state.mutex);
+    for (auto it = state.sessions.begin(); it != state.sessions.end();) {
+        if (!it->second.pairedDevice.empty() && !isPaired(state, it->second.pairedDevice)) {
+            closed.push_back(std::move(it->second.session));
+            it = state.sessions.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+bool forgetDevices(HostState& state) {
+    bool ok = true;
+    {
+        std::lock_guard lock(state.pairing->mutex);
+        auto& core = state.pairing->core;
+        while (ok && core.ready && core.ndevices > 0) {
+            const std::string id = core.devices[core.ndevices - 1].id;
+            ok = cc_pair_revoke(&core, id.c_str()) == 200;
+        }
+    }
+    closeUnpairedSessions(state);
+    return ok;
 }
 
 void registerPairingRoutes(http::Server& srv, bool isDirect, HostState& state) {
@@ -223,7 +293,7 @@ void registerPairingRoutes(http::Server& srv, bool isDirect, HostState& state) {
         reply(res, doc);
     });
 
-    auto change = [&state, isLocal](std::string_view action, const Req& r, Res& res) {
+    auto change = [&state, isLocal, isDirect](std::string_view action, const Req& r, Res& res) {
         if ((action == "confirm" || action == "revoke") && !isLocal(r))
             return replyError(res, "This must be done on the host.", 403);
         JsonDoc bodyDoc;
@@ -232,10 +302,15 @@ void registerPairingRoutes(http::Server& srv, bool isDirect, HostState& state) {
             if (!bodyDoc.isObject()) return replyError(res, "Invalid JSON body", 400);
         }
         auto body = bodyDoc.root();
+        const bool withPasscode = action == "reveal" && body.contains("passcode");
+        if (withPasscode && !body["passcode"].isString()) return replyError(res, "Invalid passcode.", 400);
         auto doc = MutJsonDoc::object();
         auto out = doc.root();
         int status = 200;
         {
+            // Held together, so the passcode cannot be replaced between checking it and remembering the device.
+            std::unique_lock stateLock(state.mutex, std::defer_lock);
+            if (withPasscode) stateLock.lock();
             std::lock_guard lock(state.pairing->mutex);
             auto& core = state.pairing->core;
             if (!core.ready) return replyPairingUnavailable(res);
@@ -251,6 +326,20 @@ void registerPairingRoutes(http::Server& srv, bool isDirect, HostState& state) {
             } else if (action == "reveal") {
                 status = cc_pair_reveal(&core, pairNow(), r.segment.c_str(), body.str("nonce").c_str(), &p);
                 out.set("requestID", r.segment).set("revealed", true);
+                if (status == 200 && withPasscode) {
+                    // Tailnet and signed requests never proved the passcode; they must not get to guess it here.
+                    const char* why = !isDirect || !r.pairedDevice.empty() ? "unavailable"
+                                      : !directTokenMatches(body.str("passcode"), state.directCfg.token) ? "passcode" : nullptr;
+                    if (why) {
+                        cc_pair_reject(&core, r.segment.c_str());
+                    } else {
+                        const cc_pair_device_t* fresh = nullptr;
+                        why = cc_pair_remember(&core, pairNow(), r.segment.c_str(), body.num("timestamp", -1), &fresh);
+                        if (fresh) state.pairing->news.push_back({fresh->id, fresh->name});
+                    }
+                    out.set("trusted", why == nullptr);
+                    if (why) out.set("reason", why);
+                }
             } else if (action == "confirm") {
                 const cc_pair_device_t* d = nullptr;
                 const auto code = body.str("code");
@@ -265,19 +354,9 @@ void registerPairingRoutes(http::Server& srv, bool isDirect, HostState& state) {
             }
         }
         if (status != 200) return replyError(res, statusMessage(status, action), status);
-        if (action == "reveal") askNext(state.pairing);
-        if (action == "revoke") {
-            std::vector<std::shared_ptr<Session>> closed; // released outside the lock
-            std::lock_guard lock(state.mutex);
-            for (auto it = state.sessions.begin(); it != state.sessions.end();) {
-                if (it->second.pairedDevice == r.segment) {
-                    closed.push_back(std::move(it->second.session));
-                    it = state.sessions.erase(it);
-                } else {
-                    ++it;
-                }
-            }
-        }
+        if (withPasscode) tellNext(state.pairing);
+        else if (action == "reveal") askNext(state.pairing);
+        if (action == "revoke") closeUnpairedSessions(state);
         reply(res, doc);
     };
     srv.Post("/api/pairing/request", [change](const Req& r, Res& res) { change("request", r, res); });

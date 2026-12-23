@@ -130,6 +130,8 @@ enum class Key {
     TrustedDevices,
     TrustedNone,
     TrustedRemoveFmt, // {name}
+    PairNewsFmt, // {name}
+    PasscodeResetBody,
     HintInstallTailscale,
 
     // English-only technical errors (non-English tables omit these and fall back to kEn)
@@ -138,6 +140,7 @@ enum class Key {
     ErrClipboardBusy,
     ErrOpenBrowser,
     ErrUpdateLogin,
+    ErrRemoveDevice,
     ErrEnableRemoteUnlock,
     ErrDisableRemoteUnlock,
     UpdateCheckFailedTitle,

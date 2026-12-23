@@ -141,15 +141,18 @@ constexpr char kEnBlob[] =
     "{n}d ago\0"
     "CC Remote pairing\0"
     "“{name}” wants to control this computer.\r\n\r\nPairing code: {code}\r\n\r\nChoose Yes only if the other device shows the same code.\0"
-    "Trusted devices\0"
+    "Remembered devices\0"
     "None yet\0"
-    "Remove “{name}”? It will have to pair again, and its open sessions will end.\0"
+    "Remove “{name}”? Its open sessions will end, and it will need the passcode next time.\r\n\r\nAnyone who knows the passcode can connect again. Choose Yes to also set a new passcode, or No to only remove the device.\0"
+    "“{name}” is now remembered and can connect without the passcode.\r\n\r\nKeep it? Choose No to remove it. If you don’t recognize it, reset the passcode as well.\0"
+    "Set a new passcode?\r\n\r\nRemembered devices can still connect without it. Choose Yes to remove all of them too (recommended), or No to keep them.\0"
     "Install Tailscale to connect from anywhere\0"
     "Enabled, but no active network connection was found.\0"
     "Could not load devices. Press F5 to try again.\0"
     "The clipboard is busy. Please try again.\0"
     "Could not open the default browser.\0"
     "Could not update launch at login. Check the host and try again.\0"
+    "The device was not removed. Check that CC Remote is running and try again.\0"
     "Could not enable Remote unlock. Approve the administrator prompt and try again.\0"
     "Could not disable Remote unlock. Approve the administrator prompt and try again.\0"
     "Update Check Failed\0"
@@ -248,9 +251,11 @@ constexpr char kZhHansBlob[] =
     "{n} 天前\0"
     "CC 远程配对\0"
     "“{name}”请求控制这台电脑。\r\n\r\n配对码：{code}\r\n\r\n对方屏幕上显示的配对码相同，才点“是”。\0"
-    "可信设备\0"
+    "已记住的设备\0"
     "暂无\0"
-    "移除“{name}”？移除后它要重新配对，正在进行的连接会断开。\0"
+    "移除“{name}”？正在进行的连接会断开，下次连接要重新输口令。\r\n\r\n知道口令的人仍可以再连上来。点“是”会同时重置口令，点“否”只移除这台设备。\0"
+    "已记住“{name}”，以后连接不用口令。\r\n\r\n要保留它吗？点“否”会移除它。不认识这台设备的话，请同时重置口令。\0"
+    "重置口令？\r\n\r\n已记住的设备以后仍不用口令就能连接。点“是”会同时移除所有已记住的设备（推荐），点“否”会保留它们。\0"
     "安装 Tailscale 后可从外网连接\0";
 
 constexpr char kZhHantBlob[] =
@@ -342,9 +347,11 @@ constexpr char kZhHantBlob[] =
     "{n} 天前\0"
     "CC 遠端配對\0"
     "「{name}」要求控制這台電腦。\r\n\r\n配對碼：{code}\r\n\r\n對方螢幕上顯示的配對碼相同，才按「是」。\0"
-    "信任的裝置\0"
+    "已記住的裝置\0"
     "尚無\0"
-    "移除「{name}」？移除後它必須重新配對，進行中的連線會中斷。\0"
+    "移除「{name}」？進行中的連線會中斷，下次連線要重新輸入通行碼。\r\n\r\n知道通行碼的人仍可再次連線。按「是」會同時重設通行碼，按「否」只移除這部裝置。\0"
+    "已記住「{name}」，以後連線不需通行碼。\r\n\r\n要保留它嗎？按「否」會移除它。不認得這部裝置的話，請同時重設通行碼。\0"
+    "重設通行碼？\r\n\r\n已記住的裝置以後仍不需通行碼就能連線。按「是」會同時移除所有已記住的裝置（建議），按「否」會保留它們。\0"
     "安裝 Tailscale 後可從外網連線\0";
 
 constexpr char kJaBlob[] =
@@ -436,9 +443,11 @@ constexpr char kJaBlob[] =
     "{n}日前\0"
     "CC Remote のペアリング\0"
     "「{name}」がこの PC の操作を求めています。\r\n\r\nペアリングコード：{code}\r\n\r\n相手の画面に同じコードが表示されている場合のみ「はい」を選んでください。\0"
-    "信頼済みデバイス\0"
+    "記憶済みのデバイス\0"
     "まだありません\0"
-    "「{name}」を削除しますか？再度ペアリングが必要になり、接続中のセッションは終了します。\0"
+    "「{name}」を削除しますか？接続中のセッションは終了し、次回はパスコードが必要になります。\r\n\r\nパスコードを知っている人は再び接続できます。「はい」でパスコードも再設定し、「いいえ」でデバイスの削除だけを行います。\0"
+    "「{name}」を記憶しました。今後はパスコードなしで接続できます。\r\n\r\nこのまま残しますか？「いいえ」で削除します。心当たりがない場合は、パスコードも再設定してください。\0"
+    "パスコードを再設定しますか？\r\n\r\n記憶済みのデバイスは引き続きパスコードなしで接続できます。「はい」ですべて削除（推奨）、「いいえ」で残します。\0"
     "外出先から接続するには Tailscale をインストールしてください\0";
 
 constexpr char kKoBlob[] =
@@ -530,9 +539,11 @@ constexpr char kKoBlob[] =
     "{n}일 전\0"
     "CC Remote 페어링\0"
     "“{name}”이(가) 이 컴퓨터를 제어하려고 합니다.\r\n\r\n페어링 코드: {code}\r\n\r\n상대 기기에 같은 코드가 표시될 때만 ‘예’를 선택하세요.\0"
-    "신뢰하는 기기\0"
+    "기억된 기기\0"
     "아직 없음\0"
-    "“{name}”을(를) 제거할까요? 다시 페어링해야 하며 진행 중인 연결이 끊어집니다.\0"
+    "“{name}”을(를) 제거할까요? 진행 중인 연결이 끊어지며 다음에는 암호를 입력해야 합니다.\r\n\r\n암호를 아는 사람은 다시 연결할 수 있습니다. ‘예’는 암호도 재설정하고, ‘아니요’는 기기만 제거합니다.\0"
+    "“{name}”을(를) 기억했습니다. 이제 암호 없이 연결할 수 있습니다.\r\n\r\n계속 유지할까요? ‘아니요’를 선택하면 제거됩니다. 모르는 기기라면 암호도 재설정하세요.\0"
+    "암호를 재설정할까요?\r\n\r\n기억된 기기는 계속 암호 없이 연결할 수 있습니다. ‘예’는 모든 기기를 함께 제거하고(권장), ‘아니요’는 유지합니다.\0"
     "외부에서 연결하려면 Tailscale을 설치하세요\0";
 
 constexpr char kDeBlob[] =
@@ -624,9 +635,11 @@ constexpr char kDeBlob[] =
     "vor {n} T.\0"
     "CC Remote-Kopplung\0"
     "„{name}“ möchte diesen Computer steuern.\r\n\r\nKopplungscode: {code}\r\n\r\nWähle nur dann „Ja“, wenn das andere Gerät denselben Code anzeigt.\0"
-    "Vertrauenswürdige Geräte\0"
+    "Gespeicherte Geräte\0"
     "Noch keine\0"
-    "„{name}“ entfernen? Das Gerät muss neu gekoppelt werden, und laufende Sitzungen enden.\0"
+    "„{name}“ entfernen? Laufende Sitzungen enden, und beim nächsten Mal wird der Zugangscode benötigt.\r\n\r\nWer den Zugangscode kennt, kann sich erneut verbinden. „Ja“ setzt auch den Code zurück, „Nein“ entfernt nur das Gerät.\0"
+    "„{name}“ wurde gespeichert und kann sich künftig ohne Zugangscode verbinden.\r\n\r\nBehalten? „Nein“ entfernt das Gerät. Wenn du es nicht kennst, setze auch den Zugangscode zurück.\0"
+    "Zugangscode zurücksetzen?\r\n\r\nGespeicherte Geräte können sich weiterhin ohne Code verbinden. „Ja“ entfernt sie alle (empfohlen), „Nein“ behält sie.\0"
     "Tailscale installieren, um von überall zu verbinden\0";
 
 constexpr char kFrBlob[] =
@@ -718,9 +731,11 @@ constexpr char kFrBlob[] =
     "il y a {n} j\0"
     "Jumelage CC Remote\0"
     "« {name} » souhaite contrôler cet ordinateur.\r\n\r\nCode de jumelage : {code}\r\n\r\nChoisissez Oui uniquement si l’autre appareil affiche le même code.\0"
-    "Appareils approuvés\0"
+    "Appareils mémorisés\0"
     "Aucun pour l’instant\0"
-    "Supprimer « {name} » ? Il devra être jumelé à nouveau et ses sessions seront fermées.\0"
+    "Supprimer « {name} » ? Ses sessions seront fermées et le code d’accès sera demandé la prochaine fois.\r\n\r\nToute personne connaissant le code peut se reconnecter. Oui réinitialise aussi le code, Non supprime seulement l’appareil.\0"
+    "« {name} » est mémorisé et peut désormais se connecter sans code d’accès.\r\n\r\nLe conserver ? Non le supprime. Si vous ne le reconnaissez pas, réinitialisez aussi le code.\0"
+    "Réinitialiser le code d’accès ?\r\n\r\nLes appareils mémorisés peuvent toujours se connecter sans code. Oui les supprime tous (recommandé), Non les conserve.\0"
     "Installez Tailscale pour vous connecter de partout\0";
 
 constexpr char kEsBlob[] =
@@ -812,9 +827,11 @@ constexpr char kEsBlob[] =
     "hace {n} d\0"
     "Emparejamiento de CC Remote\0"
     "«{name}» quiere controlar este equipo.\r\n\r\nCódigo de emparejamiento: {code}\r\n\r\nElige Sí solo si el otro dispositivo muestra el mismo código.\0"
-    "Dispositivos de confianza\0"
+    "Dispositivos recordados\0"
     "Ninguno todavía\0"
-    "¿Quitar «{name}»? Tendrá que emparejarse de nuevo y se cerrarán sus sesiones.\0"
+    "¿Quitar «{name}»? Se cerrarán sus sesiones y la próxima vez necesitará el código de acceso.\r\n\r\nQuien conozca el código puede volver a conectarse. Sí también restablece el código; No solo quita el dispositivo.\0"
+    "«{name}» queda recordado y puede conectarse sin el código de acceso.\r\n\r\n¿Conservarlo? No lo quita. Si no lo reconoces, restablece también el código.\0"
+    "¿Restablecer el código de acceso?\r\n\r\nLos dispositivos recordados podrán seguir conectándose sin él. Sí los quita todos (recomendado); No los conserva.\0"
     "Instala Tailscale para conectarte desde cualquier lugar\0";
 
 constexpr char kPtBlob[] =
@@ -906,9 +923,11 @@ constexpr char kPtBlob[] =
     "há {n} d\0"
     "Emparelhamento do CC Remote\0"
     "“{name}” quer controlar este computador.\r\n\r\nCódigo de emparelhamento: {code}\r\n\r\nEscolha Sim somente se o outro dispositivo mostrar o mesmo código.\0"
-    "Dispositivos confiáveis\0"
+    "Dispositivos lembrados\0"
     "Nenhum ainda\0"
-    "Remover “{name}”? Será preciso emparelhar de novo, e as sessões abertas serão encerradas.\0"
+    "Remover “{name}”? As sessões abertas serão encerradas e o código de acesso será pedido da próxima vez.\r\n\r\nQuem souber o código pode se conectar de novo. Sim também redefine o código; Não só remove o dispositivo.\0"
+    "“{name}” foi lembrado e agora pode se conectar sem o código de acesso.\r\n\r\nManter? Não remove o dispositivo. Se você não o reconhece, redefina também o código.\0"
+    "Redefinir o código de acesso?\r\n\r\nOs dispositivos lembrados ainda podem se conectar sem ele. Sim remove todos (recomendado); Não os mantém.\0"
     "Instale o Tailscale para conectar de qualquer lugar\0";
 
 struct LocaleBlob {
