@@ -178,6 +178,7 @@ static void handle_direct_control(tr_host_t *host, tailhttp_conn_t *conn, const 
     const tr_jv_t *port_val = tr_jv_get(body, "port");
     bool want_rotate = tr_jv_bool(tr_jv_get(body, "rotate"), false) ||
                        tr_jv_bool(tr_jv_get(body, "rotateToken"), false);
+    bool want_forget = want_rotate && tr_jv_bool(tr_jv_get(body, "forgetDevices"), false);
     bool has_enabled = (en_val != NULL);
     bool want_enabled = has_enabled ? tr_jv_bool(en_val, false) : false;
     bool has_port = (port_val != NULL);
@@ -304,9 +305,13 @@ static void handle_direct_control(tr_host_t *host, tailhttp_conn_t *conn, const 
         tailhttp_destroy(to_stop);
     }
 
+    /* Only now: with the old passcode still valid a removed device could be remembered again. */
+    bool forgotten = want_forget && tr_host_forget_devices(host);
+
     tr_jb_t jb;
     tr_jb_init(&jb, 192);
     tr_jb_obj_begin(&jb);
+    if (want_forget) tr_jb_kv_bool(&jb, "devicesForgotten", forgotten);
     tr_jb_kv_bool(&jb, "enabled", enabled);
     tr_jb_kv_uint(&jb, "port", port);
     tr_jb_kv_str(&jb, "token", cand_tok);
@@ -565,7 +570,7 @@ static void host_handle_request(tr_host_t *host, tailhttp_conn_t *conn,
 
     /* API Routes */
     if (strcmp(req->path, "/api/pairing") == 0 || strncmp(req->path, "/api/pairing/", 13) == 0) {
-        tr_host_handle_pairing(host, conn, req, local, paired_device);
+        tr_host_handle_pairing(host, conn, req, local, is_direct_req, paired_device);
         return;
     }
 

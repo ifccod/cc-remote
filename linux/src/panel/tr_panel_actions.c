@@ -264,7 +264,7 @@ static void action_toggle_direct(tr_wl_panel_t *p) {
     bool next = !p->state.direct_enabled;
     const char *payload = next ? "{\"enabled\":true}" : "{\"enabled\":false}";
     char err[128] = {0};
-    if (!tr_panel_post_local_direct(p->state.host_port, payload, &p->state, err, sizeof(err))) {
+    if (!tr_panel_post_local_direct(p->state.host_port, payload, &p->state, NULL, err, sizeof(err))) {
         tr_panel_show_toast(p, err[0] ? err : "Failed to update Direct Network listener", 2200);
         return;
     }
@@ -316,7 +316,7 @@ void tr_panel_action_commit_port_edit(tr_wl_panel_t *p) {
     char payload[48];
     snprintf(payload, sizeof(payload), "{\"port\":%ld}", val);
     char err[128] = {0};
-    if (!tr_panel_post_local_direct(p->state.host_port, payload, &p->state, err, sizeof(err))) {
+    if (!tr_panel_post_local_direct(p->state.host_port, payload, &p->state, NULL, err, sizeof(err))) {
         p->state.port_err = true;
         tr_panel_show_toast(p, err[0] ? err : "Failed to update Direct Network port", 2400);
         return;
@@ -340,14 +340,24 @@ static void action_rotate_direct_token(tr_wl_panel_t *p) {
         tr_panel_show_toast(p, "CC Remote host is not running", 2000);
         return;
     }
+    /* Remembered devices connect without the passcode, so a new passcode alone would not lock anyone out.
+     * To keep them, use 'tailremote direct rotate-token'. */
+    static const char confirm[] = "Click again: new passcode, forget all devices";
+    if (strcmp(p->state.toast_text, confirm) != 0 || tr_panel_monotonic_ms() >= p->state.toast_until_ms) {
+        tr_panel_show_toast(p, confirm, 4000);
+        return;
+    }
     char err[128] = {0};
-    if (!tr_panel_post_local_direct(p->state.host_port, "{\"rotate\":true}", &p->state, err, sizeof(err))) {
-        tr_panel_show_toast(p, err[0] ? err : "Failed to rotate Direct Network token", 2000);
+    bool forgotten = false;
+    if (!tr_panel_post_local_direct(p->state.host_port, "{\"rotate\":true,\"forgetDevices\":true}", &p->state,
+                                    &forgotten, err, sizeof(err))) {
+        tr_panel_show_toast(p, err[0] ? err : "Failed to reset the passcode", 2000);
         return;
     }
     tr_panel_invalidate_refresh(p);
     tr_panel_update_direct_url_and_qr(&p->state);
-    tr_panel_show_toast(p, "Direct Network token rotated", 1600);
+    tr_panel_show_toast(p, forgotten ? "New passcode set, devices forgotten" : "New passcode set, but some devices remain",
+                        forgotten ? 1600 : 4000);
 }
 
 static void action_toggle_launch_at_login(tr_wl_panel_t *p) {

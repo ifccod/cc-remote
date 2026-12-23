@@ -153,6 +153,27 @@ static void test_host(void)
     save_ok = false; CHECK(cc_pair_revoke(&p, "device-one") == 503 && p.ndevices == 1); save_ok = true;
     CHECK(cc_pair_revoke(&p, "device-one") == 200 && p.ndevices == 0);
     CHECK(proof(0, "nonce-0000000009", "/api/offer", "{}", true) == CC_PROOF_REVOKED);
+
+    /* Remembering after a passcode login: clock, identity and storage all have to hold. */
+    char other[CC_B64_32], other_commit[CC_HEX_32]; uint8_t seed2[32], key2[32];
+    memset(seed2, 7, 32); cc_pair_public_key(seed2, key2); cc_b64_encode(key2, 32, other); cc_pair_commitment(other, cn, other_commit);
+    p.npending = 0;
+#define ASK(key, com) do { CHECK(cc_pair_request(&p, at(0), "device-one", "n", key, com, &pending) == 200); \
+        snprintf(id, sizeof(id), "%s", pending->id); } while (0)
+#define SHOW(key, com) do { ASK(key, com); CHECK(cc_pair_reveal(&p, at(0), id, nonce, &pending) == 200); } while (0)
+    ASK(CLIENT_KEY, commit);
+    CHECK(!strcmp(cc_pair_remember(&p, at(0), id, 1766400000, &device), "unavailable") && p.ndevices == 0); /* not revealed */
+    SHOW(CLIENT_KEY, commit); CHECK(!strcmp(cc_pair_remember(&p, at(0), id, 1766400061, &device), "clock") && p.npending == 0);
+    SHOW(CLIENT_KEY, commit); CHECK(!strcmp(cc_pair_remember(&p, at(0), id, -1, &device), "clock"));
+    SHOW(CLIENT_KEY, commit); save_ok = false;
+    CHECK(!strcmp(cc_pair_remember(&p, at(0), id, 1766400000, &device), "storage") && p.ndevices == 0 && p.npending == 0);
+    save_ok = true;
+    SHOW(CLIENT_KEY, commit); CHECK(!cc_pair_remember(&p, at(0), id, 1766399940.5, &device) && device && p.ndevices == 1 && p.npending == 0);
+    SHOW(CLIENT_KEY, commit); CHECK(!cc_pair_remember(&p, at(0), id, 1766400000, &device) && !device && p.ndevices == 1);
+    SHOW(other, other_commit);
+    CHECK(!strcmp(cc_pair_remember(&p, at(0), id, 1766400000, &device), "device") && p.ndevices == 1);
+    CHECK(memcmp(p.devices[0].key, key2, 32) != 0);
+    CHECK(!strcmp(cc_pair_remember(&p, at(0), "no-such-request", 1766400000, &device), "unavailable"));
     cc_pair_wipe(&p); CHECK(!p.ready);
 }
 

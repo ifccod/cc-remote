@@ -98,6 +98,11 @@ int cc_pair_reveal(cc_pairing_t *p, cc_pair_time_t now, const char *request_id, 
 /* code may be NULL when the user confirmed the exact request on this machine. */
 int cc_pair_confirm(cc_pairing_t *p, cc_pair_time_t now, const char *request_id, const char *code,
                     const cc_pair_device_t **out);
+/* The device logged in with the passcode, already checked by the caller, and sent it again with the
+ * reveal: trust it without comparing codes. Returns NULL when it is remembered, otherwise the "reason"
+ * to answer with. The request is gone either way. *fresh is the device if it was not known before. */
+const char *cc_pair_remember(cc_pairing_t *p, cc_pair_time_t now, const char *request_id, double timestamp,
+                             const cc_pair_device_t **fresh);
 bool cc_pair_reject(cc_pairing_t *p, const char *request_id);
 int cc_pair_revoke(cc_pairing_t *p, const char *device_id);
 const cc_pair_device_t *cc_pair_find(const cc_pairing_t *p, const char *device_id);

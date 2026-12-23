@@ -90,6 +90,36 @@ static int pair_ask(tr_host_t *host, const cc_pair_pending_t *item) {
     return answer;
 }
 
+static void close_device_sessions(tr_host_t *host, const char *device_id);
+
+/* Tell whoever sits here that a device now connects without the passcode. True: remove it.
+ * The notification stays until someone reacts, so it is still there when they come back. */
+static bool pair_announce(tr_host_t *host, const char *name) {
+    bool zh = prefer_chinese();
+    const char *title = zh ? "已记住一台设备" : "Device remembered";
+    char text[CC_PAIR_NAME_CAP + 256];
+    snprintf(text, sizeof(text),
+             zh ? "“%s”以后连接不用口令。不认识的话，请移除并重置口令。"
+                : "“%s” can now connect without the passcode. If you don't recognize it, remove it and reset the passcode.",
+             name);
+    for (char *p = text; *p; ++p) {
+        if (*p == '<' || *p == '>' || *p == '&') *p = ' ';
+    }
+    fprintf(stderr, "[pairing] remembered \"%s\"; 'tailremote pair' lists and removes devices\n", name);
+    const char *argv[] = { "notify-send", "-a", "CC Remote", "-u", "critical",
+                           zh ? "--action=remove=移除" : "--action=remove=Remove",
+                           zh ? "--action=ok=知道了" : "--action=ok=OK", "--", title, text, NULL };
+    int exit_code = -1;
+    char *out = NULL;
+    bool remove = false;
+    if (tr_proc_capture_cancellable(argv, 12 * 3600 * 1000, 4096, false, &host->pair_dismiss, &out, NULL, &exit_code) == 0) {
+        if (exit_code == 0) remove = out && strncmp(out, "remove", 6) == 0;
+        else if (!atomic_load(&host->pair_dismiss)) tr_omarchy_notify(title, text); /* no action support */
+    }
+    free(out);
+    return remove;
+}
+
 static void *pair_thread_main(void *arg) {
     tr_host_t *host = (tr_host_t *)arg;
     pthread_mutex_lock(&host->pair_mu);
@@ -103,6 +133,26 @@ static void *pair_thread_main(void *arg) {
                 item = host->pair.pending[i];
                 found = true;
             }
+        }
+        if (!found && host->pair_news_count > 0) {
+            char id[CC_PAIR_ID_CAP], name[CC_PAIR_NAME_CAP];
+            memcpy(id, host->pair_news[0].id, sizeof(id));
+            memcpy(name, host->pair_news[0].name, sizeof(name));
+            memmove(host->pair_news, host->pair_news + 1, --host->pair_news_count * sizeof(host->pair_news[0]));
+            host->pair_announcing = true;
+            atomic_store(&host->pair_dismiss, false);
+            pthread_mutex_unlock(&host->pair_mu);
+            bool remove = pair_announce(host, name);
+            pthread_mutex_lock(&host->pair_mu);
+            host->pair_announcing = false;
+            if (remove && !host->pair_stop) {
+                int status = cc_pair_revoke(&host->pair, id);
+                pthread_mutex_unlock(&host->pair_mu);
+                if (status == 200) close_device_sessions(host, id);
+                else if (status != 404) tr_omarchy_notify("CC Remote", prefer_chinese() ? "没能移除这台设备。" : "The device could not be removed.");
+                pthread_mutex_lock(&host->pair_mu);
+            }
+            continue;
         }
         if (!found) {
             pthread_cond_wait(&host->pair_cv, &host->pair_mu);
@@ -140,6 +190,12 @@ static void pair_changed_locked(tr_host_t *host) {
         if (strcmp(host->pair.pending[i].id, host->pair_asking) == 0) asking = true;
     }
     if (host->pair_asking[0] && !asking) atomic_store(&host->pair_dismiss, true);
+    /* A request that needs an answer, or another new device, must not wait behind an open notice. */
+    bool waiting = host->pair_news_count > 0;
+    for (size_t i = 0; i < host->pair.npending; ++i) {
+        if (host->pair.pending[i].revealed && !host->pair.pending[i].prompted) waiting = true;
+    }
+    if (host->pair_announcing && waiting) atomic_store(&host->pair_dismiss, true);
     pthread_cond_signal(&host->pair_cv);
 }
 
@@ -214,7 +270,7 @@ bool tr_host_sign_answer(tr_host_t *host, const char *session_id, const char *of
     return ok;
 }
 
-void tr_host_write_pairing_status(tr_host_t *host, tr_jb_t *jb) {
+void tr_host_write_pairing_status(tr_host_t *host, tr_jb_t *jb, bool direct) {
     uint8_t digest[32];
     char hex[CC_HEX_32];
     pthread_mutex_lock(&host->pair_mu);
@@ -226,6 +282,7 @@ void tr_host_write_pairing_status(tr_host_t *host, tr_jb_t *jb) {
     if (ready) {
         cc_hex32(digest, hex);
         tr_jb_kv_str(jb, "pairingHostFingerprint", hex);
+        if (direct) tr_jb_kv_bool(jb, "pairingByPasscode", true);
     }
 }
 
@@ -307,6 +364,41 @@ static void close_device_sessions(tr_host_t *host, const char *device_id) {
     if (need_wake) tr_host_wake_reaper(host);
 }
 
+bool tr_host_forget_devices(tr_host_t *host) {
+    for (;;) {
+        char id[CC_PAIR_ID_CAP] = {0};
+        int status = 200;
+        pthread_mutex_lock(&host->pair_mu);
+        size_t n = host->pair.ready ? host->pair.ndevices : 0;
+        if (n > 0) {
+            snprintf(id, sizeof(id), "%s", host->pair.devices[n - 1].id);
+            status = cc_pair_revoke(&host->pair, id);
+        }
+        pthread_mutex_unlock(&host->pair_mu);
+        if (n == 0) return true;
+        if (status != 200) return false;
+        close_device_sessions(host, id);
+    }
+}
+
+/* Called with host->mu and pair_mu held, so the passcode cannot change halfway. */
+static const char *remember_locked(tr_host_t *host, const tr_jv_t *body, const char *id, const char *passcode, bool allowed) {
+    const char *why = !allowed ? "unavailable" : !tr_host_direct_token_matches(passcode, host->direct_token) ? "passcode" : NULL;
+    if (why) {
+        (void)cc_pair_reject(&host->pair, id);
+        return why;
+    }
+    const cc_pair_device_t *fresh = NULL;
+    why = cc_pair_remember(&host->pair, pair_now(), id, tr_jv_num(tr_jv_get(body, "timestamp"), -1), &fresh);
+    if (fresh) {
+        const size_t cap = sizeof(host->pair_news) / sizeof(host->pair_news[0]);
+        if (host->pair_news_count == cap) memmove(host->pair_news, host->pair_news + 1, --host->pair_news_count * sizeof(host->pair_news[0]));
+        memcpy(host->pair_news[host->pair_news_count].id, fresh->id, sizeof(fresh->id));
+        memcpy(host->pair_news[host->pair_news_count++].name, fresh->name, sizeof(fresh->name));
+    }
+    return why;
+}
+
 static const char *status_message(int status, const char *action) {
     if (status == 400) return "Invalid pairing device identity.";
     if (status == 403) return strcmp(action, "reveal") == 0 ? "Pairing commitment does not match."
@@ -318,7 +410,7 @@ static const char *status_message(int status, const char *action) {
 }
 
 void tr_host_handle_pairing(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req,
-                            bool local, const char *paired_device) {
+                            bool local, bool direct, const char *paired_device) {
     char id[CC_PAIR_ID_CAP] = {0};
     char action[16] = {0};
     bool get = strcmp(req->method, "GET") == 0, post = strcmp(req->method, "POST") == 0;
@@ -352,11 +444,18 @@ void tr_host_handle_pairing(tr_host_t *host, tailhttp_conn_t *conn, const tailht
         tailhttp_send_error(conn, 400, "Invalid JSON body", NULL, false);
         return;
     }
+    const tr_jv_t *passcode = strcmp(action, "reveal") == 0 ? tr_jv_get(body, "passcode") : NULL;
+    if (passcode && !tr_jv_is_str(passcode)) {
+        tr_json_free(body);
+        tailhttp_send_error(conn, 400, "Invalid passcode.", NULL, false);
+        return;
+    }
 
     tr_jb_t jb;
     tr_jb_init(&jb, 1024);
     tr_jb_obj_begin(&jb);
     int status = 200;
+    if (passcode) pthread_mutex_lock(&host->mu);
     pthread_mutex_lock(&host->pair_mu);
     bool ready = host->pair.ready;
     if (!ready) {
@@ -387,6 +486,12 @@ void tr_host_handle_pairing(tr_host_t *host, tailhttp_conn_t *conn, const tailht
         status = cc_pair_reveal(&host->pair, pair_now(), id, tr_jv_str(tr_jv_get(body, "nonce"), NULL), &p);
         tr_jb_kv_str(&jb, "requestID", id);
         tr_jb_kv_bool(&jb, "revealed", true);
+        if (status == 200 && passcode) {
+            /* Tailnet and signed requests never proved the passcode; they must not get to guess it here. */
+            const char *why = remember_locked(host, body, id, tr_jv_str(passcode, ""), direct && !local && !paired_device);
+            tr_jb_kv_bool(&jb, "trusted", why == NULL);
+            if (why) tr_jb_kv_str(&jb, "reason", why);
+        }
     } else if (strcmp(action, "confirm") == 0) {
         const cc_pair_device_t *d = NULL;
         status = cc_pair_confirm(&host->pair, pair_now(), id, tr_jv_str(tr_jv_get(body, "code"), NULL), &d);
@@ -402,6 +507,7 @@ void tr_host_handle_pairing(tr_host_t *host, tailhttp_conn_t *conn, const tailht
     }
     pair_changed_locked(host);
     pthread_mutex_unlock(&host->pair_mu);
+    if (passcode) pthread_mutex_unlock(&host->mu);
     tr_json_free(body);
     if (status == 200 && strcmp(action, "revoke") == 0) close_device_sessions(host, id);
 
