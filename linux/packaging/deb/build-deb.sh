@@ -4,6 +4,7 @@
 # Needs dpkg-dev, python3, and ESBUILD_PATH/ESBUILD_VERSION like the Arch package.
 set -euo pipefail
 build=$(realpath "$1"); version=$2; mkdir -p "$3"; out=$(realpath "$3")
+debver=${version/-/"~"} # a pre-release sorts before its release
 root=$(realpath "$(dirname "$0")/../../..")
 . /etc/os-release
 arch=$(dpkg --print-architecture)
@@ -31,7 +32,7 @@ libs=$(cd "$work" && dpkg-shlibdeps -O "$pkg/usr/bin/tailremote" | sed -n 's/^sh
 mkdir "$pkg/DEBIAN"
 cat >"$pkg/DEBIAN/control" <<CONTROL
 Package: tailremote
-Version: $version~ubuntu$VERSION_ID
+Version: $debver~ubuntu$VERSION_ID
 Architecture: $arch
 Maintainer: ifccod <ifccod@users.noreply.github.com>
 Section: net

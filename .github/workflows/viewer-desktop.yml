@@ -12,6 +12,7 @@ on:
       - 'shared/TailOpus*'
       - 'windows/Packaging/*'
       - 'tests/windows/mingw-x64.cmake'
+      - 'web/icon.svg'
       - '.github/workflows/viewer-desktop.yml'
   pull_request:
     branches:
@@ -28,16 +29,21 @@ concurrency:
 
 jobs:
   linux:
-    name: Linux build & tests
-    runs-on: ubuntu-24.04
+    name: Linux build & tests (${{ matrix.ubuntu }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        ubuntu: ['24.04', '26.04']
+    container: ubuntu:${{ matrix.ubuntu }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Install dependencies
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq ninja-build pkg-config libssl-dev libcurl4-openssl-dev libavcodec-dev \
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq build-essential cmake git ca-certificates python3 dpkg-dev file xvfb ninja-build pkg-config libssl-dev libcurl4-openssl-dev libavcodec-dev \
             libwayland-dev libxkbcommon-dev wayland-protocols libegl-dev libgles-dev libdrm-dev libgbm-dev libdecor-0-dev libdbus-1-dev \
             libx11-dev libxext-dev libxcursor-dev libxi-dev libxrandr-dev libxfixes-dev libxss-dev libxtst-dev libpulse-dev libasound2-dev
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Build and test
         run: |
           cmake -S viewer-desktop -B build -G Ninja
@@ -50,10 +56,18 @@ jobs:
           cmake -S viewer-desktop -B build-asan -G Ninja -DCC_BUILD_APP=OFF -DCC_SANITIZE=ON -DCMAKE_BUILD_TYPE=RelWithDebInfo
           cmake --build build-asan
           ctest --test-dir build-asan --output-on-failure
+      - name: Package, install, start and remove
+        run: |
+          viewer-desktop/build-deb.sh build dist
+          apt-get install -y -qq ./dist/*.deb
+          code=0; timeout 5 xvfb-run -a env SDL_VIDEO_DRIVER=x11 cc-remote-viewer || code=$?
+          test "$code" = 124 # 到时间才被结束，说明能一直开着
+          apt-get purge -y -qq cc-remote-viewer
+          test ! -e /usr/bin/cc-remote-viewer
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: viewer-linux-x64-unsigned
-          path: build/cc-remote-viewer
+          name: viewer-linux-ubuntu${{ matrix.ubuntu }}-x86_64-unsigned
+          path: dist/*.deb
           if-no-files-found: error
 
   windows-build:

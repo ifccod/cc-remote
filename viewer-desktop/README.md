@@ -24,6 +24,7 @@ sudo apt install build-essential cmake ninja-build pkg-config libssl-dev libcurl
 cmake -S viewer-desktop -B build-viewer -G Ninja
 cmake --build build-viewer
 ctest --test-dir build-viewer --output-on-failure
+viewer-desktop/build-deb.sh build-viewer dist   # 可选，打成当前 Ubuntu 版本的 .deb
 ```
 
 Windows x64 在 Linux 上交叉编译，工具链见 `build-win.sh` 开头：
