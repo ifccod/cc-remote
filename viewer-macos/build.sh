@@ -27,7 +27,7 @@ if [[ $mode == --test-native ]]; then
     exit 0
 fi
 common=(-target arm64-apple-macosx13.0 macos/Sources/TailRemote/Media/NativeVideoDecoder.swift
-    macos/Sources/TailRemote/Platform/MacKeyCodes.swift viewer-macos/{Input,Tailnet,Connection,Desktop,Clipboard}.swift)
+    macos/Sources/TailRemote/Platform/MacKeyCodes.swift viewer-macos/{Input,Tailnet,Connection,Hosts,Stage,Desktop,Clipboard}.swift)
 if [[ $native == 1 ]]; then
     # Explicit opt-in. Do not resolve, download, link or embed the Google SDK.
     export TAILRTC_DTLS_SERVER_ONLY=0 TAILREMOTE_SKIP_WEBRTC=1

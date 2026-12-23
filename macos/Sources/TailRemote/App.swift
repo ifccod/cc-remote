@@ -13,6 +13,7 @@ enum TailRemoteApp {
         if CommandLine.arguments.dropFirst() == [KeychainHandoff.argument] { KeychainHandoff.adopt() }
         #if CC_UNIFIED
         if CommandLine.arguments.contains("--check") {
+            HostBook.useScratch()
             Viewer.checkLayout()
             let model = HubViewModel(host: HostController(), onSyncTailnet: { _ in }, onOpenPeer: { _ in }, onPeersUpdated: { _ in }, readRecent: { [:] })
             let hub = HubViewController(model: model)
@@ -27,32 +28,40 @@ enum TailRemoteApp {
             window.contentView = hub.view
             window.setContentSize(NSSize(width: HubTheme.windowWidth, height: HubTheme.initialHeight))
             hub.view.layoutSubtreeIfNeeded()
-            var buttons = 0
-            func checkVisible(_ view: NSView) {
-                guard !view.isHidden else { return }
-                if view is HubActionTile {
-                    precondition(hub.view.bounds.contains(view.convert(view.bounds, to: hub.view)))
-                    buttons += 1
+            // 连接按钮必须在首屏内；设置卡片可以滚动，但宽度不能超出。
+            func checkVisible() {
+                let connect = hub.overview.preview.connect, card = hub.overview.settings.view
+                precondition(!connect.isHiddenOrHasHiddenAncestor && connect.isEnabled && hub.view.bounds.contains(connect.convert(connect.bounds, to: hub.view)), "连接按钮不在首屏")
+                func walk(_ v: NSView) {
+                    guard !v.isHidden else { return }
+                    if v is NSControl {
+                        let r = v.convert(v.bounds, to: hub.view)
+                        precondition(r.minX >= HubTheme.sidebarWidth && r.maxX <= hub.view.bounds.maxX, "设置项超出右侧区域")
+                    }
+                    v.subviews.forEach(walk)
                 }
-                for child in view.subviews { checkVisible(child) }
+                if !card.isHidden { walk(card) }
             }
-            checkVisible(hub.view)
-            precondition(buttons == 4)
+            checkVisible()
             // 仅在离屏自检中验证长名称和最小窗口，不改系统外观或真实设备。
             let longName = String(repeating: "工作室 Desktop · ", count: 6) + "Pro"
-            model.peers = [DesktopPeer(id: "demo", name: longName, available: true, latencyMs: 8,
-                                       networkPath: nil, viewing: false, deviceType: "desktop")]
+            model.peers = [DesktopPeer(id: "demo", name: longName, available: true, latencyMs: 8, networkPath: nil, viewing: false,
+                                       deviceType: "desktop", url: URL(string: "https://check.invalid.ts.net:7443"))]
             window.setContentSize(NSSize(width: HubTheme.windowWidth, height: HubTheme.minHeight))
             for appearance in [NSAppearance.Name.aqua, .darkAqua] {
                 window.appearance = NSAppearance(named: appearance)
                 hub.render(model.makeState(), force: true)
                 hub.view.refreshThemeTree()
                 hub.view.layoutSubtreeIfNeeded()
-                buttons = 0
-                checkVisible(hub.view)
-                precondition(buttons == 4 && hub.statusLabel.frame.width >= hub.statusLabel.intrinsicContentSize.width - 1)
+                for open in [false, true] {
+                    hub.overview.settings.setAdvanced(open)
+                    hub.view.layoutSubtreeIfNeeded()
+                    checkVisible()
+                }
+                hub.overview.settings.setAdvanced(false)
+                precondition(!hub.overview.settings.view.isHidden && hub.statusLabel.frame.width >= hub.statusLabel.intrinsicContentSize.width - 1)
             }
-            print("CC 远程双栏、四个快捷操作与多窗口检查通过")
+            print("CC 远程双栏、设备设置与多窗口检查通过")
             return
         }
         #endif
@@ -146,6 +155,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         viewer.chooseNearby = { window in
             try await BonjourDiscovery().chooseAddress { await BonjourDiscovery.confirm($0, in: window) }
         }
+        viewer.showHome = { [weak self] in self?.showMainWindow(refreshPeers: false) }
         viewer.localHostID = { [weak self] in
             guard let pairing = self?.host.pairing, pairing.ready else { return nil }
             return pairing.fingerprint

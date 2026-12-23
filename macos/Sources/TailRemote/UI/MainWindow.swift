@@ -1,4 +1,7 @@
 import AppKit
+#if CC_UNIFIED
+import CCViewer
+#endif
 
 // MARK: - HubViewController
 
@@ -36,14 +39,21 @@ final class HubViewController: NSViewController {
     private let nearbyHint = HubTheme.makeLabel(size: 11.5, color: .secondaryLabelColor, singleLine: false)
 
     // Two-column workbench
-    enum WorkbenchSelection: Equatable { case peer(String), nearby(String), share }
+    enum WorkbenchSelection: Equatable { case peer(String), recent(String), nearby(String), share }
     private var selection: WorkbenchSelection?
     private let sidebar = ThemedView(style: .fill(HubTheme.sidebarPaper))
     private lazy var shareItem = HubSidebarItem { [weak self] in self?.select(.share) }
     private var peerItems: [String: HubSidebarItem] = [:]
     private var nearbyItems: [String: HubSidebarItem] = [:]
     private var renderedNearbyAddresses: [String] = []
-    private let overview = HubDeviceOverview()
+    // 用口令、链接或 IP 连过的电脑
+    private let recentRows = HubTheme.makeStack(orientation: .vertical, alignment: .width, spacing: 2)
+    private var recentSection: NSView?
+    private var recentItems: [String: HubSidebarItem] = [:]
+    private var renderedRecents: [String] = []
+    private var reach: [String: HostBook.Reach] = [:]
+    private var reachTask: Task<Void, Never>?
+    let overview = HubDeviceOverview()
     private let headerTitle = HubTheme.makeLabel("", size: 17, weight: .semibold)
     private let headerDetail = HubTheme.makeLabel("", size: 12, color: .secondaryLabelColor)
     private var shareSectionView: NSView?
@@ -320,11 +330,29 @@ final class HubViewController: NSViewController {
         #endif
         nearby.onChange = { [weak self] in self?.renderNearby() }
         nearby.startBrowsing()
+        reachTask?.cancel()
+        reachTask = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.refreshReach()
+                try? await Task.sleep(nanoseconds: 15_000_000_000)
+            }
+        }
     }
 
     override func viewDidDisappear() {
         super.viewDidDisappear()
         nearby.stopBrowsing()
+        reachTask?.cancel()
+        reachTask = nil
+    }
+
+    /// 主面板开着时看看最近连过的电脑在不在线。
+    private func refreshReach() async {
+        await withTaskGroup(of: (String, HostBook.Reach?).self) { group in
+            for origin in recentHosts.map(\.origin) { group.addTask { (origin, await HostBook.probe(origin)) } }
+            for await (origin, result) in group where !Task.isCancelled { reach[origin] = result }
+        }
+        if !Task.isCancelled { renderRecents() }
     }
 
     // MARK: Workbench — sidebar
@@ -447,9 +475,15 @@ final class HubViewController: NSViewController {
         hintBox.addSubview(nearbyHint)
         nearbyHint.pinEdges(to: hintBox, top: 2, leading: 10, bottom: 4, trailing: 8)
 
-        let list = HubTheme.makeStack([devicesHeader, emptyCard, peersCard, nearbyHeader, nearbyRows, hintBox], orientation: .vertical, alignment: .width, spacing: 4)
+        let recentHeader = makeSidebarHeader(HubTheme.makeLabel("最近连接", size: 11.5), trailing: [])
+        let recentBox = HubTheme.makeStack([recentHeader, recentRows], orientation: .vertical, alignment: .width, spacing: 4)
+        recentBox.isHidden = true
+        recentSection = recentBox
+
+        let list = HubTheme.makeStack([devicesHeader, emptyCard, peersCard, recentBox, nearbyHeader, nearbyRows, hintBox], orientation: .vertical, alignment: .width, spacing: 4)
         list.setCustomSpacing(18, after: peersCard)
         list.setCustomSpacing(18, after: emptyCard)
+        list.setCustomSpacing(18, after: recentBox)
 
         let listDoc = ThemedView(flipped: true)
         listDoc.addSubview(list)
@@ -499,7 +533,57 @@ final class HubViewController: NSViewController {
     // 同一台 Mac 同时在 Tailscale 列表和 Bonjour 中出现时只保留前者：免口令，同一局域网时 Tailscale 也走直连。
     private var nearbyDevices: [NearbyMac] {
         let lanIPs = Set((renderedState?.peers ?? []).filter(\.available).flatMap { $0.lan.map(\.ip) })
-        return nearby.devices.filter { !lanIPs.contains($0.host) }
+        let known = Set(recentHosts.map(\.origin))
+        return nearby.devices.filter { !lanIPs.contains($0.host) && !known.contains("http://" + $0.address) }
+    }
+
+    /// Tailscale 列表里已有的设备不重复列出。
+    private var recentHosts: [KnownHost] {
+        let peers = Set((renderedState?.peers ?? []).compactMap { $0.url?.host?.lowercased() })
+        return Array(HostBook.recents.filter { !peers.contains(URL(string: $0.origin)?.host ?? "") }.prefix(8))
+    }
+
+    private func recentStatus(_ host: KnownHost) -> (text: String, color: NSColor?, online: Bool) {
+        let paired = host.paired == true ? "已配对" : nil
+        switch reach[host.origin] {
+        case .online(let ms): return (["在线", ms.map { "\($0) ms" }, paired].compactMap { $0 }.joined(separator: " · "), .systemGreen, true)
+        case .offline: return (["没有响应", paired].compactMap { $0 }.joined(separator: " · "), NSColor.secondaryLabelColor.withAlphaComponent(0.5), false)
+        case nil:
+            let last = host.lastConnected.map { AppLanguage.shared.relativeTime(from: $0) }
+            return ([last, paired].compactMap { $0 }.joined(separator: " · "), nil, true)
+        }
+    }
+
+    private static func symbol(platform: String?) -> String {
+        switch platform {
+        case "macos", "darwin": return "laptopcomputer"
+        case "windows": return "pc"
+        default: return "desktopcomputer"
+        }
+    }
+
+    private func renderRecents() {
+        let hosts = recentHosts, origins = hosts.map(\.origin)
+        if origins != renderedRecents {
+            for row in recentRows.arrangedSubviews {
+                recentRows.removeArrangedSubview(row)
+                row.removeFromSuperview()
+            }
+            var next: [String: HubSidebarItem] = [:]
+            for origin in origins {
+                let item = recentItems[origin] ?? HubSidebarItem { [weak self] in self?.select(.recent(origin)) }
+                next[origin] = item
+                recentRows.addArrangedSubview(item)
+            }
+            recentItems = next
+            renderedRecents = origins
+        }
+        for host in hosts {
+            let status = recentStatus(host)
+            recentItems[host.origin]?.configure(symbol: Self.symbol(platform: host.platform), title: host.name, subtitle: status.text, dot: status.color, dimmed: !status.online)
+        }
+        recentSection?.isHidden = hosts.isEmpty
+        renderNearby()
     }
 
     private func renderNearby() {
@@ -581,10 +665,13 @@ final class HubViewController: NSViewController {
         let devices = nearbyDevices
         switch selection {
         case .peer(let id) where state.peers.contains(where: { $0.id == id }): return
+        case .recent(let origin) where renderedRecents.contains(origin): return
         case .nearby(let address) where devices.contains(where: { $0.address == address }): return
         case .share: return
         default:
-            selection = state.peers.first.map { .peer($0.id) } ?? devices.first.map { .nearby($0.address) }
+            // 附近设备连过之后会移到最近连接里，跟着选过去。
+            if case .nearby(let address) = selection, renderedRecents.contains("http://" + address) { selection = .recent("http://" + address); return }
+            selection = state.peers.first.map { .peer($0.id) } ?? renderedRecents.first.map { .recent($0) } ?? devices.first.map { .nearby($0.address) }
         }
     }
 
@@ -603,12 +690,12 @@ final class HubViewController: NSViewController {
         )
         shareItem.isSelected = selection == .share
         for (id, item) in peerItems { item.isSelected = selection == .peer(id) }
+        for (origin, item) in recentItems { item.isSelected = selection == .recent(origin) }
         for (address, item) in nearbyItems { item.isSelected = selection == .nearby(address) }
 
         let showShare = selection == .share
         shareSectionView?.isHidden = !showShare
         overview.view.isHidden = showShare
-        let shareAction = HubDeviceOverview.Action(symbol: "square.and.arrow.up", title: "本机共享") { [weak self] in self?.select(.share) }
 
         switch selection {
         case .share:
@@ -621,23 +708,22 @@ final class HubViewController: NSViewController {
             let connecting = state.connectingPeerIDs.contains(id)
             let waking = state.wakingPeerIDs.contains(id)
             let viewing = peer.available && peer.viewing && !state.incomingPeerIDs.contains(id)
-            headerTitle.stringValue = peer.name
-            headerDetail.stringValue = "我的设备 · \(status.text)"
+            headerTitle.stringValue = "我的设备"
+            headerDetail.stringValue = "通过 Tailscale 连接，不用口令"
 
             let primary: HubDeviceOverview.Action
             if peer.available {
                 primary = .init(
-                    symbol: viewing ? "macwindow" : "play.fill",
+                    symbol: "play.fill",
                     title: connecting ? "正在连接…" : lang.t(viewing ? "devices.show" : "devices.connect"),
-                    primary: true,
                     enabled: !connecting
                 ) { [weak self] in self?.model.connect(to: peer) }
             } else if peer.canWake {
-                primary = .init(symbol: "power", title: waking ? "正在唤醒…" : lang.t("devices.wake"), primary: true, enabled: !waking) { [weak self] in
+                primary = .init(symbol: "power", title: waking ? "正在唤醒…" : lang.t("devices.wake"), enabled: !waking) { [weak self] in
                     self?.model.wake(peer: peer)
                 }
             } else {
-                primary = .init(symbol: "play.fill", title: lang.t("devices.connect"), primary: true, enabled: false) {}
+                primary = .init(symbol: "play.fill", title: lang.t("devices.connect"), enabled: false) {}
             }
             let copied = state.copiedPeerID == id
             let copy = HubDeviceOverview.Action(
@@ -645,36 +731,65 @@ final class HubViewController: NSViewController {
                 title: copied ? lang.t("share.copied") : "复制链接",
                 enabled: peer.url != nil
             ) { [weak self] in self?.model.copyPeerURL(peer) }
-            let refresh = HubDeviceOverview.Action(symbol: "arrow.clockwise", title: "刷新") { [weak self] in self?.model.refreshPeers() }
             let note = peer.available ? nil : state.peerWakeFeedback[id].map(\.message)
             overview.configure(
                 symbol: Self.deviceSymbol(peer),
                 name: peer.name,
                 detail: [status.text, peer.url?.host].compactMap { $0 }.joined(separator: " · "),
                 tone: peer.available ? .online : .offline,
-                actions: [primary, copy, refresh, shareAction],
-                note: note
+                primary: primary,
+                actions: [copy],
+                note: note,
+                origin: peer.url.flatMap { HostBook.origin($0.absoluteString) }
+            )
+
+        case .recent(let origin):
+            guard let host = recentHosts.first(where: { $0.origin == origin }) else { return }
+            let status = recentStatus(host)
+            headerTitle.stringValue = "最近连接"
+            headerDetail.stringValue = host.paired == true ? "已配对，不用口令" : "连接时需要对方的访问口令"
+            let address = origin.replacingOccurrences(of: "http://", with: "").replacingOccurrences(of: "https://", with: "")
+            let copied = copiedNearbyAddress == address
+            var actions = [HubDeviceOverview.Action(symbol: copied ? "checkmark" : "doc.on.doc", title: copied ? "已复制" : "复制地址") { [weak self] in
+                self?.copyNearbyAddress(address)
+            }]
+            if host.paired == true {
+                actions.append(.init(symbol: "lock.open", title: "忘记配对") { [weak self] in
+                    self?.confirm("忘记这台主机？", "本机将删除配对密钥，下次连接需要口令。主机上的记录需在主机菜单栏「可信设备」中撤销。", action: "忘记") { HostBook.forgetPairing(origin) }
+                })
+            }
+            actions.append(.init(symbol: "trash", title: "删除记录") { [weak self] in
+                self?.confirm("删除「\(host.name)」的记录？", "名称和这台电脑的设置会从列表里移除。\(host.paired == true ? "配对仍保留，下次连接不用口令。" : "")", action: "删除") { HostBook.remove(origin) }
+            })
+            overview.configure(
+                symbol: Self.symbol(platform: host.platform),
+                name: host.name,
+                detail: [status.text, address].joined(separator: " · "),
+                tone: status.online ? .online : .offline,
+                primary: .init(symbol: "play.fill", title: lang.t("devices.connect")) {
+                    NotificationCenter.default.post(name: Notification.Name("CCRemoteConnect"), object: origin)
+                },
+                actions: actions,
+                note: nil,
+                origin: origin
             )
 
         case .nearby(let address):
             guard let device = nearbyDevices.first(where: { $0.address == address }) else { return }
-            headerTitle.stringValue = device.name
-            headerDetail.stringValue = "附近设备 · \(address)"
+            headerTitle.stringValue = "附近设备"
+            headerDetail.stringValue = "同一局域网，连接时需要对方的访问口令"
             let copied = copiedNearbyAddress == address
             overview.configure(
                 symbol: "laptopcomputer",
                 name: device.name,
                 detail: "局域网 · \(address)",
                 tone: .online,
-                actions: [
-                    .init(symbol: "play.fill", title: "连接", primary: true) { [weak self] in self?.nearby.connect(device) },
-                    .init(symbol: copied ? "checkmark" : "doc.on.doc", title: copied ? "已复制" : "复制地址") { [weak self] in
-                        self?.copyNearbyAddress(address)
-                    },
-                    .init(symbol: "arrow.clockwise", title: "重新查找") { [weak self] in self?.refreshNearby() },
-                    shareAction
-                ],
-                note: nearby.message
+                primary: .init(symbol: "play.fill", title: "连接") { [weak self] in self?.nearby.connect(device) },
+                actions: [.init(symbol: copied ? "checkmark" : "doc.on.doc", title: copied ? "已复制" : "复制地址") { [weak self] in
+                    self?.copyNearbyAddress(address)
+                }],
+                note: nearby.message,
+                origin: HostBook.origin(address)
             )
 
         case nil:
@@ -683,22 +798,30 @@ final class HubViewController: NSViewController {
             overview.configure(
                 symbol: "display",
                 name: "还没有可连接的设备",
-                detail: "在左侧输入分享链接或 IP:端口，或等待设备出现在列表中",
+                detail: "在左侧输入口令、分享链接或 IP",
                 tone: .neutral,
-                actions: [
-                    .init(symbol: "link", title: "快速连接", primary: true) { [weak self] in
-                        guard let self else { return }
-                        self.view.window?.makeFirstResponder(self.remoteAddress)
-                    },
-                    .init(symbol: "arrow.clockwise", title: "刷新") { [weak self] in
-                        self?.model.refreshPeers()
-                        self?.refreshNearby()
-                    },
-                    shareAction
-                ],
-                note: nil
+                primary: .init(symbol: "link", title: "快速连接") { [weak self] in
+                    guard let self else { return }
+                    self.view.window?.makeFirstResponder(self.remoteAddress)
+                },
+                actions: [.init(symbol: "arrow.clockwise", title: "刷新") { [weak self] in
+                    self?.model.refreshPeers()
+                    self?.refreshNearby()
+                }],
+                note: nil,
+                origin: nil
             )
         }
+    }
+
+    private func confirm(_ title: String, _ detail: String, action: String, _ run: @escaping () -> Void) {
+        guard let window = view.window, window.attachedSheet == nil else { return }
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = detail
+        alert.addButton(withTitle: "取消").keyEquivalent = "\r"
+        alert.addButton(withTitle: action).hasDestructiveAction = true
+        alert.beginSheetModal(for: window) { if $0 == .alertSecondButtonReturn { run() } }
     }
 
     private func copyNearbyAddress(_ address: String) {
@@ -762,6 +885,11 @@ final class HubViewController: NSViewController {
             MainActor.assumeIsolated { self?.rootView.refreshThemeTree() }
         }
         observers = [langObs, updObs, a11yObs]
+        #if CC_UNIFIED
+        observers.append(NotificationCenter.default.addObserver(forName: HostBook.didChange, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.renderRecents() }
+        })
+        #endif
     }
 
     func render(_ state: HubState, force: Bool = false) {
@@ -878,7 +1006,7 @@ final class HubViewController: NSViewController {
         autoUpdateCheckbox.isHidden = !model.updater.updatesEnabled
 
         #if CC_UNIFIED
-        renderNearby()
+        renderRecents()
         #endif
         notifyDesiredHeight()
     }

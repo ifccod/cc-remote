@@ -10,7 +10,9 @@ import WebRTC
 struct ViewerError: LocalizedError {
     let message: String
     let code: String?
-    init(_ message: String, code: String? = nil) { self.message = message; self.code = code }
+    /// 网络一时不通之类，过一会儿再试可能成功。断线后只对这类错误继续自动重连。
+    let transient: Bool
+    init(_ message: String, code: String? = nil, transient: Bool = false) { self.message = message; self.code = code; self.transient = transient }
     var errorDescription: String? { message }
 }
 
@@ -353,7 +355,7 @@ final class HostAPI {
                     return (key.lowercased(), String(describing: value))
                 })
             } catch is URLError {
-                throw ViewerError(isTailnet ? "无法访问 Tailscale 域名。请检查两端登录、MagicDNS 和代理的 .ts.net 分流。" : "无法连接主机，请检查地址、端口和网络。")
+                throw ViewerError(isTailnet ? "无法访问 Tailscale 域名。请检查两端登录、MagicDNS 和代理的 .ts.net 分流。" : "无法连接主机，请检查地址、端口和网络。", transient: true)
             }
         }
         switch status {
@@ -380,12 +382,12 @@ final class HostAPI {
         case 409:
             let code = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["code"] as? String
             if code == "reverse-control" { throw ViewerError("这台主机正在控制本机，不能再反过来控制它，否则画面会无限嵌套。请先在对方断开。", code: code) }
-            throw ViewerError("主机当前无法建立此会话，请检查已有连接。")
+            throw ViewerError("主机当前无法建立此会话，请检查已有连接。", transient: true)
         case 503:
             if (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["code"] as? String == "pairing_unavailable" {
                 throw ViewerError("主机配对身份暂不可用，请在主机菜单栏「可信设备」中重新读取钥匙串。", code: "pairing_unavailable")
             }
-            throw ViewerError("主机暂时不可用，请稍后重试。")
+            throw ViewerError("主机暂时不可用，请稍后重试。", transient: true)
         case 429: throw ViewerError("尝试次数过多，请稍后再试。")
         default: throw ViewerError("主机请求失败（HTTP \(status)）。")
         }
@@ -837,6 +839,8 @@ final class Receiver: NSObject {
         onWindowDisplay = nil
     }
 
+    /// 主机主动换了会话，不能自动重连去抢回来。
+    static let replaced = "主机已切换会话。"
     func fail(_ message: String) { if !closed { onFailure?(message) } }
     func takeFrameCount() -> Int { frames.withLock { count in defer { count = 0 }; return count } }
     func render(_ buffer: CVPixelBuffer) {
@@ -875,7 +879,7 @@ final class Receiver: NSObject {
         if text == "input-source-unavailable" {
             DispatchQueue.main.async { [weak self] in if self?.closed == false { self?.onInputSourceUnavailable?() } }
         } else if ["session-replaced", "direction-switched"].contains(text) {
-            DispatchQueue.main.async { [weak self] in self?.fail("主机已切换会话。") }
+            DispatchQueue.main.async { [weak self] in self?.fail(Self.replaced) }
         } else if let cursor = Self.event(text, "cursor-shape", "cursor") {
             DispatchQueue.main.async { [weak self] in if self?.closed == false { self?.onCursor?(cursor) } }
         } else if let id = Self.event(text, "window-display", "id") {

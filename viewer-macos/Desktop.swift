@@ -6,6 +6,8 @@ final class Desktop: NSView {
     var captureChanged: ((String) -> Void)?
     var controlChanged: ((Bool) -> Void)?
     var toolbar: NSView?
+    /// 画面上的提示卡片，鼠标在上面时不控制远端。
+    weak var tip: NSView?
     /// 浮条停在默认的顶部居中位置。拖走后改为在浮条附近唤出。
     var toolbarDocked = true
     var draggingToolbar = false
@@ -158,19 +160,21 @@ final class Desktop: NSView {
         if requiresClick { releaseControl() } else { enter() }
     }
 
-    func stop(keepPause: Bool = false) {
+    /// keepPicture：重连或换设置时留着最后一帧，新画面来了直接接上。
+    func stop(keepPause: Bool = false, keepPicture: Bool = false) {
         active = false
         if !keepPause { paused = false }
         releaseControl()
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
+        remoteCursor = "default"
+        format = nil
+        if keepPicture { return }
         if #available(macOS 14, *) {
             video.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
         } else {
             video.flushAndRemoveImage()
         }
-        remoteCursor = "default"
-        format = nil
         size = .zero
         needsLayout = true
     }
@@ -190,6 +194,7 @@ final class Desktop: NSView {
         guard !draggingToolbar, focused, let window else { return false }
         let p = convert(window.mouseLocationOutsideOfEventStream, from: nil)
         if let toolbar, !toolbar.isHidden, toolbar.frame.contains(p) { return false }
+        if let tip, tip.frame.contains(p) { return false }
         return bounds.contains(p) && video.frame.contains(p)
     }
 

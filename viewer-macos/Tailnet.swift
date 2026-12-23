@@ -101,7 +101,7 @@ public enum Tailnet {
         try Task.checkCancellation()
         guard task.terminationStatus == 0 else {
             if task.terminationStatus == 60 { throw ViewerError("Tailscale HTTPS 证书校验失败，请检查主机证书和系统时间。") }
-            throw ViewerError("Tailscale 连接失败，请确认两端在线、访问规则允许连接，并检查代理分流。")
+            throw ViewerError("Tailscale 连接失败，请确认两端在线、访问规则允许连接，并检查代理分流。", transient: true)
         }
         return data
     }

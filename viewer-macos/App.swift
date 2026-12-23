@@ -9,14 +9,17 @@ import VideoToolbox
     // 一体版由主机侧注入，用于防止两台 Mac 互相控制形成画面无限嵌套。
     public var localHostID: () -> String? = { nil }
     public var isControlledBy: (String) -> Bool = { _ in false }
+    /// 一体版由主机侧注入：断开后回到主面板。
+    public var showHome: (() -> Void)?
     public func isViewing(hostID: String) -> Bool { sessions.contains { $0.connectedToHost && $0.hostID == hostID } }
 
     public func open(_ text: String) {
         let raw = text.trimmingCharacters(in: .whitespacesAndNewlines)
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
-        if let link = try? Endpoint(raw, code: ""), let existing = sessions.first(where: { $0.matches(link.origin) }) {
+        if let link = try? Endpoint(raw, code: ""), let existing = sessions.first(where: { $0.target == link.origin }) {
             existing.window.makeKeyAndOrderFront(nil)
+            if existing.idle { existing.prefill(raw) }
             return
         }
         let session = create()
@@ -57,9 +60,12 @@ import VideoToolbox
     public func releaseFocus() { sessions.forEach { $0.releaseFocus() } }
     public func disconnectAll() { sessions.forEach { $0.disconnect() } }
     public var isConnected: Bool { sessions.contains { $0.connectedToHost } }
+    /// 关掉一个远程窗口后，没有别的远程窗口时才回主面板。
+    func goHome() { if sessions.isEmpty { showHome?() } }
 
     public static func checkLayout() {
         NSApplication.shared.setActivationPolicy(.prohibited)
+        HostBook.checkForTesting()
         let app = Viewer()
         let first = app.create(), second = app.create()
         first.checkLayout()
@@ -101,7 +107,9 @@ import VideoToolbox
     private weak var owner: Viewer?
     private var retirement: Task<Void, Never>?
     private let bitrate = NSPopUpButton()
-    private let caps = [0, 3, 5, 10, 15, 25, 35, 50]
+    private let caps = HostSettings.caps
+    private let stage = StageView()
+    private var tip: PairTip?
     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1024, height: 660), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
     private let desktop = Desktop(frame: .zero)
     private let form = NSStackView()
@@ -126,57 +134,52 @@ import VideoToolbox
     private let clipboardBox = NSButton(checkboxWithTitle: "同步剪贴板文本", target: nil, action: nil)
     private var clipboard: ClipboardSync?
 
-    // Non-sensitive input preferences; restoring them never triggers a permission prompt.
-    private enum Pref: String {
-        case systemKeys = "CCRemoteViewer.systemKeys", gestures = "CCRemoteViewer.forwardGestures", autoCapture = "CCRemoteViewer.autoCapture"
-        case clipboard = "CCRemoteViewer.clipboard"
-        var fallback: Bool { self != .systemKeys }
-        var value: Bool { UserDefaults.standard.object(forKey: rawValue) as? Bool ?? fallback }
-    }
     private static let inputHint = "切换远程桌面、打开调度中心或显示桌面，请点浮条「桌面操作」。三指和四指手势留给本机。按 ⌃⌥Esc 可释放键鼠。"
-    private static let gesturesHelp = "双指捏合、轻点两下或旋转作用于远程画面。关闭后仍可双指滚动。"
-    private static let autoCaptureHelp = "关闭后需单击画面才会接管键鼠。按 ⌃⌥Esc 可释放。"
     private let status = NSTextField(wrappingLabelWithString: "点“连接”后，可在浮条调整显示器和画质。拖动左侧把手可移动浮条。")
     private let state = NSTextField(labelWithString: "本机控制")
-    private let stats = NSTextField(labelWithString: "等待首帧…")
+    private lazy var net = Self.toolbarButton("circle.fill", help: "网络详情", target: self, action: #selector(showStats(_:)))
     private lazy var connect = NSButton(title: "连接", target: self, action: #selector(begin))
-    private weak var fitButton: NSButton?, muteButton: NSButton?
+    private weak var muteButton: NSButton?, qualityButton: NSButton?
 
-    // 按用途分组，组间用分隔线：桌面操作入口 | 画面与键鼠 | 会话 | 断开。
-    // 低频的刷新、连接设置、新建标签页收进「更多」，减少浮条对远程画面的遮挡。
+    // 按用途分组，组间用分隔线：桌面、显示器和画质 | 会话 | 断开。网络状态在最前面，单独放。
+    // 释放键鼠、裁剪铺满、刷新、配对、连接设置、新建标签页收进「更多」，减少浮条对远程画面的遮挡。
     private static let toolbarGroups: [[(String, String, Selector)]] = [
-        [("chevron.down", "桌面操作", #selector(desktopActions(_:)))],
-        [("cursorarrow.rays", "释放键鼠（⌃⌥Esc）", #selector(releaseKeys)),
-         ("display.2", "切换显示器", #selector(switchDisplay(_:))),
-         ("crop", "裁剪铺满", #selector(toggleFit(_:))),
-         ("arrow.up.left.and.arrow.down.right", "全屏", #selector(fullScreen))],
+        [("rectangle.3.group", "桌面操作", #selector(desktopActions(_:))),
+         ("display", "显示器", #selector(switchDisplay(_:))),
+         ("slider.horizontal.3", "画质", #selector(switchQuality(_:)))],
         [("speaker.wave.2.fill", "静音主机声音", #selector(toggleMute(_:))),
-         ("gauge.with.dots.needle.33percent", "性能与网络", #selector(showStats(_:))),
-         ("ellipsis.circle", "更多", #selector(moreActions(_:)))],
-        [("xmark.circle.fill", "断开连接", #selector(disconnect))],
+         ("arrow.up.left.and.arrow.down.right", "全屏", #selector(fullScreen)),
+         ("ellipsis", "更多", #selector(moreActions(_:)))],
+        [("xmark", "断开", #selector(leave))],
     ]
-    private static let menuButtons: Set<Selector> = [#selector(desktopActions(_:)), #selector(switchDisplay(_:)), #selector(moreActions(_:))]
+    private static let menuButtons: Set<Selector> = [#selector(desktopActions(_:)), #selector(switchDisplay(_:)), #selector(switchQuality(_:)), #selector(moreActions(_:))]
+    private static let tooltips: [Selector: String] = [
+        #selector(desktopActions(_:)): "切换远程桌面、打开调度中心、应用窗口或显示桌面",
+        #selector(switchDisplay(_:)): "切换显示器", #selector(switchQuality(_:)): "切换画质", #selector(leave): "断开连接",
+    ]
 
     private static func toolbarButton(_ symbol: String, help: String, target: AnyObject, action: Selector) -> NSButton {
+        let status = action == #selector(showStats(_:))
         let image = NSImage(systemSymbolName: symbol, accessibilityDescription: help)?
-            .withSymbolConfiguration(.init(pointSize: 13, weight: .medium))
+            .withSymbolConfiguration(.init(pointSize: status ? 8 : 13, weight: .medium))
         let button = NSButton(image: image ?? NSImage(), target: target, action: action)
         button.bezelStyle = .accessoryBarAction
         button.showsBorderOnlyWhileMouseInside = true
         if menuButtons.contains(action) { button.setAccessibilityRole(.menuButton) }
-        if action == #selector(desktopActions(_:)) {
-            // 唯一带文字的入口，常驻底板，远程画面上一眼可见。
+        // 常用项带文字，其余只有图标。
+        if status || tooltips[action] != nil {
             button.title = help
-            button.font = .systemFont(ofSize: 12, weight: .medium)
-            button.imagePosition = .imageTrailing
-            button.showsBorderOnlyWhileMouseInside = false
+            button.font = .systemFont(ofSize: 12, weight: status ? .semibold : .medium)
+            button.imagePosition = action == #selector(leave) ? .noImage : .imageLeading
+            button.imageHugsTitle = true
         } else {
             button.imagePosition = .imageOnly
             button.widthAnchor.constraint(equalToConstant: 30).isActive = true
         }
         button.contentTintColor = .labelColor
-        button.toolTip = action == #selector(desktopActions(_:)) ? "切换远程桌面、打开调度中心、应用窗口或显示桌面" : help
+        button.toolTip = tooltips[action] ?? help
         button.setAccessibilityLabel(help)
+        button.setContentCompressionResistancePriority(.required, for: .horizontal)
         button.heightAnchor.constraint(equalToConstant: 26).isActive = true
         return button
     }
@@ -203,7 +206,59 @@ import VideoToolbox
     private var signalingOrigin: URL?
     var connectedToHost: Bool { receiver != nil }
     var hostID: String? { host?.pairingHostFingerprint }
-    func matches(_ origin: URL) -> Bool { connectedToHost && origin == signalingOrigin }
+    /// 这个窗口对应的主机。断开或没连上后仍保留，从主面板再连时沿用同一个窗口。
+    private(set) var target: URL?
+    var idle: Bool { receiver == nil && lostAt == nil && connect.isEnabled }
+    private var targetName = "主机"
+    private var fromHome = false // 从主面板打开，取消或断开后回主面板
+    private var edited = false   // 连接前在表单里改过选项，以表单为准
+    private var chosenDisplay: String?
+    private var live = false     // 当前会话已出过画面
+    private var lostAt: Date?    // 正在自动重连时，是第一次断开的时间
+    private var attempt = 0
+
+    // MARK: 每台主机的设置
+
+    private static let qualities: [HostSettings.Quality] = [.sharp, .balanced, .smooth]
+    private var currentSettings: HostSettings {
+        var s = HostSettings()
+        s.quality = Self.qualities[quality.indexOfSelectedItem]
+        s.fps = HostSettings.rates[fps.indexOfSelectedItem]
+        s.codec = HostSettings.codecs[codec.indexOfSelectedItem]
+        s.bitrate = caps[bitrate.indexOfSelectedItem]
+        s.sound = sound.state == .on
+        s.displayID = chosenDisplay
+        return s
+    }
+
+    private func apply(_ s: HostSettings) {
+        quality.selectItem(at: Self.qualities.firstIndex(of: s.quality) ?? 1)
+        fps.selectItem(at: HostSettings.rates.firstIndex(of: s.fps) ?? 0)
+        codec.selectItem(at: HostSettings.codecs.firstIndex(of: s.codec) ?? 0)
+        bitrate.selectItem(at: caps.firstIndex(of: s.bitrate) ?? 0)
+        sound.state = s.sound ? .on : .off
+        chosenDisplay = s.displayID
+        updateQualityButton()
+    }
+
+    private func remember() {
+        updateQualityButton()
+        guard let origin = signalingOrigin?.absoluteString else { return }
+        HostBook.update(origin) { $0.settings = currentSettings }
+    }
+
+    @objc private func optionChanged(_ sender: Any?) {
+        if sender as? NSPopUpButton === display { noteDisplay() }
+        if signalingOrigin == nil { edited = true } else { remember() }
+    }
+
+    /// 只记用户自己选的物理屏；主显示器记为空，换了主屏也跟着走。虚拟屏每次都要确认，不记。
+    private func noteDisplay() {
+        guard let host, host.displays.indices.contains(display.indexOfSelectedItem) else { return }
+        chosenDisplay = display.indexOfSelectedItem == host.defaultDisplayIndex ? nil : host.displays[display.indexOfSelectedItem].id
+    }
+
+    private func updateQualityButton() { qualityButton?.title = "画质：" + quality.titleOfSelectedItem! }
 
     func controlTextDidChange(_ notification: Notification) {
         if notification.object as? NSTextField === address,
@@ -233,12 +288,18 @@ import VideoToolbox
 
     func prefill(_ raw: String) {
         guard !raw.isEmpty else { return }
+        if host != nil { changeHost() }
         code.stringValue = ""
         address.stringValue = raw
         updateEntry()
+        fromHome = owner?.showHome != nil
         if Endpoint.looksLikeCode(raw) { begin(); return }
-        if let link = try? Endpoint(raw, code: ""), !link.token.isEmpty || link.origin.scheme == "https" { begin() }
-        else { window.makeFirstResponder(code) }
+        guard let link = try? Endpoint(raw, code: "") else { window.makeFirstResponder(code); return }
+        let known = HostBook.host(link.origin.absoluteString)
+        if !link.token.isEmpty || link.origin.scheme == "https" || known?.paired == true { begin(); return }
+        target = link.origin
+        targetName = known?.name ?? link.origin.host ?? "主机"
+        askCode("口令在对方电脑的 CC 远程「本机共享」里。连上后可以配对，以后不用再输。")
     }
 
     func show(tabOf parent: NSWindow?) {
@@ -253,6 +314,11 @@ import VideoToolbox
     var connectionFieldsForTesting: (address: NSSecureTextField, code: NSSecureTextField, preview: NSTextField) {
         (address, code, entry)
     }
+
+    var stageForTesting: StageView { stage }
+    var readyForTesting: Bool { receiver?.ready == true && live }
+    var pictureKeptForTesting: Bool { !desktop.isHidden && form.isHidden }
+    func useQualityForTesting(_ q: HostSettings.Quality) { useQuality(q) }
 
     func submitForTesting() async -> String {
         begin()
@@ -282,7 +348,10 @@ import VideoToolbox
         viewer.disconnect()
         viewer.prefill("123456")
         precondition(viewer.status.stringValue.contains("正在查找") && !viewer.connect.isEnabled)
+        precondition(!viewer.stage.isHidden && viewer.stage.titleText.contains("查找"), "查找时没有显示进度页")
         viewer.disconnect()
+        precondition(viewer.stage.isHidden, "取消后进度页没有收起")
+        viewer.checkStages()
         viewer.address.stringValue = ""
         viewer.code.stringValue = ""
         viewer.status.stringValue = ""
@@ -316,14 +385,17 @@ import VideoToolbox
         precondition(actions.map(\.title) == RemoteAction.allCases.map(\.rawValue) && actions.allSatisfy { $0.target === viewer && $0.image != nil }
             && menu.items.filter(\.isSeparatorItem).count == 2, "桌面操作菜单不完整")
         let more = viewer.moreMenu().items.filter { !$0.isSeparatorItem }
-        precondition(more.map(\.action) == [#selector(refresh), #selector(settings), #selector(addTab)]
+        precondition(more.map(\.action) == [#selector(releaseKeys), #selector(toggleFit(_:)), #selector(refresh), #selector(settings), #selector(addTab)]
             && more.allSatisfy { $0.target === viewer && $0.image != nil }, "更多菜单不完整")
         let buttons = viewer.bar.arrangedSubviews.compactMap { $0 as? NSButton }
-        precondition(buttons.first?.action == #selector(desktopActions(_:)) && buttons.first?.title == "桌面操作"
-            && buttons.first?.showsBorderOnlyWhileMouseInside == false, "浮条缺少常驻的桌面操作入口")
-        precondition(buttons.compactMap(\.action) == Self.toolbarGroups.flatMap { $0.map { $0.2 } } && buttons.allSatisfy { $0.target === viewer && $0.image != nil },
-            "浮条按钮或图标缺失")
-        precondition(viewer.muteButton?.action == #selector(toggleMute(_:)) && viewer.fitButton?.action == #selector(toggleFit(_:)), "浮条缺少静音或铺满按钮")
+        precondition(buttons.first === viewer.net && Array(buttons.dropFirst()).compactMap(\.action) == Self.toolbarGroups.flatMap { $0.map { $0.2 } }
+            && buttons.allSatisfy { $0.target === viewer && $0.image != nil }, "浮条按钮或图标缺失")
+        precondition(buttons.filter { $0.imagePosition != .imageOnly }.map(\.title).dropFirst() == ["桌面操作", "显示器", "画质：均衡", "断开"], "浮条常用项缺少文字")
+        precondition(viewer.muteButton?.action == #selector(toggleMute(_:)), "浮条缺少静音按钮")
+        let qualities = viewer.qualityMenu().items.filter { !$0.isSeparatorItem }
+        precondition(qualities.count == 4 && qualities[1].state == .on && qualities.last?.action == #selector(settings), "画质菜单不完整")
+        precondition(Self.health(rtt: 16, loss: 0).0 == "网络良好" && Self.health(rtt: 150, loss: 0).0 == "网络一般"
+            && Self.health(rtt: 20, loss: 6).0 == "网络较差" && Self.health(rtt: nil, loss: nil).0 == "正在检测网络", "网络状态判断错误")
         precondition(viewer.desktop.toolbar === viewer.chrome && viewer.bar.isDescendant(of: viewer.chrome.surface), "浮条外壳未接入画面")
         if let effect = viewer.chrome.surface as? NSVisualEffectView {
             precondition(effect.material == .hudWindow && effect.blendingMode == .withinWindow && effect.state == .active && effect.maskImage != nil, "浮条材质错误")
@@ -340,8 +412,8 @@ import VideoToolbox
         viewer.updateEntry()
         viewer.form.isHidden = true
         viewer.desktop.isHidden = false
-        viewer.state.stringValue = "远程控制 · 系统快捷键"
-        viewer.stats.stringValue = "H.265 · 2560×1440 · 120 fps · 128 ms"
+        viewer.setState("本机控制 · 点击画面恢复")
+        viewer.net.title = "网络一般 · 128 ms"
         // 最小窗口 760 宽：浮条不出界，每个按钮完整可点，只允许状态文字截断。
         root.layoutSubtreeIfNeeded()
         let chrome = viewer.chrome.frame
@@ -428,6 +500,46 @@ import VideoToolbox
         precondition(statsRows().first { $0.0 == "本机解码" }?.1 == "未知", "切屏后不应沿用旧连接的帧率")
     }
 
+    /// 各种整页提示在最小窗口里都要放得下，按钮可点。
+    private func checkStages() {
+        let root = window.contentView!
+        func fits(_ what: String) {
+            root.layoutSubtreeIfNeeded()
+            func walk(_ v: NSView) {
+                guard !v.isHidden else { return }
+                if v is NSControl || v is NSProgressIndicator { precondition(root.bounds.contains(v.convert(v.bounds, to: root)), "\(what)超出窗口") }
+                v.subviews.forEach(walk)
+            }
+            precondition(!stage.isHidden && stage.frame == root.bounds, "\(what)没有盖住窗口")
+            walk(stage)
+        }
+        let long = String(repeating: "工作室 Desktop · ", count: 4)
+        for step in StageView.Step.allCases {
+            stage.progress(step, name: long) {}
+            precondition(stage.step == step && stage.buttonTitles == ["取消"])
+            fits("连接进度")
+        }
+        targetName = long
+        showFailure(ViewerError("无法连接主机，请检查地址、端口和网络。", transient: true))
+        precondition(stage.buttonTitles.first == "重试" && stage.code.isHidden)
+        fits("连接失败")
+        askCode("主机未接受访问口令。请核对主机当前的六位口令，或重新复制局域网链接。")
+        precondition(stage.buttonTitles.first == "连接" && !stage.code.isHidden)
+        fits("输入口令")
+        stage.lost(attempt: 3, retry: {}, leave: {})
+        precondition(stage.buttonTitles == ["立即重试", "断开"] && stage.detailText.contains("3"))
+        fits("断线重连")
+        stage.isHidden = true
+        targetName = "主机"
+        // 换设置或重连时留住最后的画面，不闪回表单。
+        desktop.isHidden = false
+        form.isHidden = true
+        stopStream(keepPause: true, keepPicture: true)
+        precondition(!desktop.isHidden && form.isHidden, "重连时画面被收起")
+        stopStream()
+        precondition(desktop.isHidden && !form.isHidden)
+    }
+
     func setupWindow(owner: Viewer) {
         self.owner = owner
         window.tabbingIdentifier = "LanRemoteViewer"
@@ -439,6 +551,9 @@ import VideoToolbox
         window.contentMinSize = NSSize(width: 760, height: 500)
         window.collectionBehavior = [.fullScreenPrimary]
         window.acceptsMouseMovedEvents = true
+        window.backgroundColor = NSColor(name: nil) {
+            $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(srgbRed: 0.118, green: 0.127, blue: 0.127, alpha: 1) : StageView.paper
+        }
         window.center()
         let root = window.contentView!
         desktop.frame = root.bounds
@@ -454,7 +569,7 @@ import VideoToolbox
         title.font = .systemFont(ofSize: 24, weight: .semibold)
         let mark = NSImageView(image: NSImage(systemSymbolName: "display", accessibilityDescription: nil)!
             .withSymbolConfiguration(.init(pointSize: 22, weight: .semibold))!)
-        mark.contentTintColor = .controlAccentColor
+        mark.contentTintColor = NSColor(name: nil) { $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? StageView.jade : StageView.ink }
         let heading = NSStackView(views: [mark, title])
         heading.spacing = 10
         form.addArrangedSubview(heading)
@@ -491,19 +606,21 @@ import VideoToolbox
         display.widthAnchor.constraint(equalToConstant: 400).isActive = true
         display.isEnabled = false
         form.addArrangedSubview(NSStackView(views: [caption("远程显示器"), display]))
-        quality.addItems(withTitles: ["原始", "均衡", "极速"])
-        quality.selectItem(at: 0)
+        quality.addItems(withTitles: Self.qualities.map(\.title))
+        quality.selectItem(at: 1)
         fps.addItems(withTitles: ["自动帧率", "30 fps", "60 fps", "90 fps", "120 fps"])
         codec.addItems(withTitles: ["自动编码", "H.265", "H.264"])
         form.addArrangedSubview(NSStackView(views: [caption("串流画质"), quality, fps, codec]))
         bitrate.addItems(withTitles: caps.map { $0 == 0 ? "默认码率" : "\($0) Mbps" })
         sound.state = .on
         form.addArrangedSubview(NSStackView(views: [caption("码率上限"), bitrate, sound]))
-        gestures.toolTip = Self.gesturesHelp
-        autoCapture.toolTip = Self.autoCaptureHelp
-        clipboardBox.toolTip = "移入画面时把本机新复制的文本交给主机，移出时取回主机新复制的文本。密码管理器标记的内容不会同步。"
-        for (pref, box) in [(Pref.systemKeys, systemKeys), (.gestures, gestures), (.autoCapture, autoCapture), (.clipboard, clipboardBox)] {
+        for control in [display, quality, fps, codec, bitrate, sound] as [NSControl] {
+            control.target = self
+            control.action = #selector(optionChanged(_:))
+        }
+        for (pref, box) in inputBoxes {
             box.state = pref.value ? .on : .off
+            box.toolTip = pref.help
             box.target = self
             box.action = #selector(inputChanged(_:))
         }
@@ -568,38 +685,31 @@ import VideoToolbox
             self.placeChrome(center: CGPoint(x: spot.x * b.width, y: b.maxY - spot.y * b.height))
             self.settleChrome()
         }
-        let liveDot = NSImageView(image: NSImage(systemSymbolName: "circle.fill", accessibilityDescription: nil)!
-            .withSymbolConfiguration(.init(pointSize: 7, weight: .regular))!)
-        liveDot.contentTintColor = .systemGreen
-        bar.addArrangedSubview(liveDot)
-        bar.setCustomSpacing(6, after: liveDot)
-        state.font = .systemFont(ofSize: 12, weight: .semibold)
-        stats.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
-        stats.textColor = .secondaryLabelColor
-        // 窄窗口时先截断统计文字、再截断状态文字，按钮始终完整。
-        for (label, priority) in [(state, NSLayoutConstraint.Priority(249)), (stats, .init(248))] {
-            label.lineBreakMode = .byTruncatingTail
-            label.setContentCompressionResistancePriority(priority, for: .horizontal)
-            bar.addArrangedSubview(label)
-        }
+        net.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+        bar.addArrangedSubview(net)
+        state.font = .systemFont(ofSize: 12)
+        state.textColor = .secondaryLabelColor
+        // 窄窗口时只截断状态文字，按钮始终完整。
+        state.lineBreakMode = .byTruncatingTail
+        state.setContentCompressionResistancePriority(.init(249), for: .horizontal)
+        bar.addArrangedSubview(state)
         bar.setCustomSpacing(8, after: state)
-        bar.setCustomSpacing(10, after: stats)
-        for (index, group) in Self.toolbarGroups.enumerated() {
-            if index > 1 {
-                let gap = NSBox()
-                gap.boxType = .separator
-                gap.heightAnchor.constraint(equalToConstant: 16).isActive = true
-                bar.addArrangedSubview(gap)
-            }
+        for group in Self.toolbarGroups {
+            let gap = NSBox()
+            gap.boxType = .separator
+            gap.heightAnchor.constraint(equalToConstant: 16).isActive = true
+            bar.addArrangedSubview(gap)
             for (symbol, help, action) in group {
                 let button = Self.toolbarButton(symbol, help: help, target: self, action: action)
-                if action == #selector(disconnect) { button.contentTintColor = .systemRed }
-                if action == #selector(toggleFit(_:)) { fitButton = button }
+                if action == #selector(leave) { button.contentTintColor = .systemRed }
+                if action == #selector(switchQuality(_:)) { qualityButton = button }
                 if action == #selector(toggleMute(_:)) { muteButton = button }
                 bar.addArrangedSubview(button)
             }
-            if index == 0, let last = bar.arrangedSubviews.last { bar.setCustomSpacing(8, after: last) }
         }
+        updateQualityButton()
+        renderStats()
+        root.addSubview(stage)
         let hug = chrome.widthAnchor.constraint(equalToConstant: 0)
         hug.priority = .init(1)
         // 位置：默认顶部居中；拖动后按比例参考框的右下角摆放，缩放和全屏时保持相对位置。
@@ -611,6 +721,8 @@ import VideoToolbox
         chromeDefault.forEach { $0.priority = Self.chromePositionPriority }
         let safe = desktop.safeAreaLayoutGuide
         NSLayoutConstraint.activate(guideRest + chromeDefault + [
+            stage.leadingAnchor.constraint(equalTo: root.leadingAnchor), stage.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            stage.topAnchor.constraint(equalTo: root.topAnchor), stage.bottomAnchor.constraint(equalTo: root.bottomAnchor),
             form.centerXAnchor.constraint(equalTo: root.centerXAnchor), form.centerYAnchor.constraint(equalTo: root.centerYAnchor),
             chromeGuide.leadingAnchor.constraint(equalTo: desktop.leadingAnchor), chromeGuide.topAnchor.constraint(equalTo: desktop.topAnchor),
             chrome.leadingAnchor.constraint(greaterThanOrEqualTo: safe.leadingAnchor, constant: 8),
@@ -619,9 +731,20 @@ import VideoToolbox
             chrome.bottomAnchor.constraint(lessThanOrEqualTo: safe.bottomAnchor, constant: -8),
             chrome.widthAnchor.constraint(lessThanOrEqualTo: desktop.widthAnchor, constant: -24), hug])
         desktop.captureChanged = { [weak self] text in
-            self?.state.stringValue = text
+            self?.setState(text)
             if text.hasPrefix("本机") { self?.chrome.isHidden = false }
         }
+    }
+
+    private var inputBoxes: [(InputPref, NSButton)] {
+        [(.systemKeys, systemKeys), (.gestures, gestures), (.autoCapture, autoCapture), (.clipboard, clipboardBox)]
+    }
+
+    /// 浮条上只留需要用户知道或动手的提示，“远程控制”“本机控制”这类平常状态不占位置。
+    private func setState(_ text: String) {
+        state.stringValue = text
+        state.toolTip = text
+        state.isHidden = !text.contains("点击") && (text.hasPrefix("远程控制") || text.hasPrefix("本机控制"))
     }
 
     // MARK: 浮条位置
@@ -672,7 +795,8 @@ import VideoToolbox
     @objc private func refresh() {
         guard receiver?.ready == true, window.attachedSheet == nil else { return }
         task?.cancel()
-        stopStream(keepPause: true)
+        stopStream(keepPause: true, keepPicture: true)
+        setState("正在切换…")
         connect.isEnabled = true
         begin()
     }
@@ -695,7 +819,7 @@ import VideoToolbox
         }
         let audio = NSButton(checkboxWithTitle: sound.title, target: nil, action: nil)
         audio.state = sound.state
-        let inputOriginals = [systemKeys, gestures, autoCapture]
+        let inputOriginals = [systemKeys, gestures, autoCapture, clipboardBox]
         let inputChoices = inputOriginals.map { original -> NSButton in
             let copy = NSButton(checkboxWithTitle: original.title, target: nil, action: nil)
             copy.state = original.state
@@ -742,6 +866,8 @@ import VideoToolbox
                 guard videoChanged else { self.scheduleResize(); return }
                 for (original, choice) in zip(originals, choices) { original.selectItem(at: choice.indexOfSelectedItem) }
                 self.sound.state = audio.state
+                self.noteDisplay()
+                self.remember()
                 DispatchQueue.main.async { [weak self, weak peer] in
                     guard let self, let peer, self.receiver === peer else { return }
                     self.refresh()
@@ -752,8 +878,7 @@ import VideoToolbox
 
     // 仅保存本次改动，避免旧窗口覆盖其他窗口刚更新的偏好。
     @objc private func inputChanged(_ box: NSButton) {
-        let pref: Pref = box === systemKeys ? .systemKeys : box === gestures ? .gestures : box === clipboardBox ? .clipboard : .autoCapture
-        UserDefaults.standard.set(box.state == .on, forKey: pref.rawValue)
+        inputBoxes.first { $0.1 === box }?.0.value = box.state == .on
         guard box === systemKeys, box.state == .on else { return }
         if !AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary) {
             status.stringValue = "请在系统设置 → 隐私与安全性 → 辅助功能中允许 \(Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "CC 远程")。未授权时使用窗口快捷键。"
@@ -780,6 +905,7 @@ import VideoToolbox
     }
 
     private func popUp(_ menu: NSMenu, below sender: NSView) {
+        menu.appearance = chrome.appearance
         let button = sender.convert(sender.bounds, to: desktop)
         let below = button.minY - 6
         let y = below >= menu.size.height ? below : min(desktop.bounds.maxY, button.maxY + 6 + menu.size.height)
@@ -798,12 +924,48 @@ import VideoToolbox
         return item
     }
 
-    // 低频操作：刷新、连接设置、新建标签页。
+    func qualityMenu() -> NSMenu {
+        let menu = NSMenu(title: "画质")
+        for q in HostSettings.Quality.allCases {
+            let item = NSMenuItem(title: "\(q.title)（\(q.hint)）", action: #selector(pickQuality(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = q.rawValue
+            item.state = q == currentSettings.quality ? .on : .off
+            menu.addItem(item)
+        }
+        menu.addItem(.separator())
+        menu.addItem(Self.menuItem("更多连接设置…", symbol: "slider.horizontal.3", action: #selector(settings), target: self))
+        return menu
+    }
+
+    @objc private func switchQuality(_ sender: NSButton) {
+        guard receiver?.ready == true else { return }
+        popUp(qualityMenu(), below: sender)
+    }
+
+    @objc private func pickQuality(_ item: NSMenuItem) {
+        guard let q = (item.representedObject as? String).flatMap(HostSettings.Quality.init) else { return }
+        useQuality(q)
+    }
+
+    private func useQuality(_ q: HostSettings.Quality) {
+        guard receiver?.ready == true, q != currentSettings.quality else { return }
+        quality.selectItem(at: Self.qualities.firstIndex(of: q)!)
+        remember()
+        refresh()
+    }
+
+    // 低频操作。配对入口只在主机支持时出现。
     func moreMenu() -> NSMenu {
         let menu = NSMenu(title: "更多")
+        menu.addItem(Self.menuItem("释放键鼠（⌃⌥Esc）", symbol: "cursorarrow.rays", action: #selector(releaseKeys), target: self))
+        menu.addItem(Self.menuItem(desktop.fill ? "保持比例" : "裁剪铺满", symbol: desktop.fill ? "aspectratio" : "crop", action: #selector(toggleFit(_:)), target: self))
         menu.addItem(Self.menuItem("刷新画面", symbol: "arrow.clockwise", action: #selector(refresh), target: self))
-        menu.addItem(Self.menuItem("连接设置…", symbol: "slider.horizontal.3", action: #selector(settings), target: self))
         menu.addItem(.separator())
+        if host?.pairingSupported == true {
+            menu.addItem(Self.menuItem(api?.isTrusted == true ? "可信主机 · 忘记…" : "配对这台电脑…", symbol: api?.isTrusted == true ? "checkmark.seal" : "lock", action: #selector(toggleTrust), target: self))
+        }
+        menu.addItem(Self.menuItem("连接设置…", symbol: "slider.horizontal.3", action: #selector(settings), target: self))
         menu.addItem(Self.menuItem("新建标签页", symbol: "plus.rectangle.on.rectangle", action: #selector(addTab), target: self))
         return menu
     }
@@ -849,6 +1011,8 @@ import VideoToolbox
         confirmFitIfNeeded(item.tag) { [weak self, weak peer] in
             guard let self, let peer, self.receiver === peer, peer.ready else { return }
             self.display.selectItem(at: item.tag)
+            self.noteDisplay()
+            self.remember()
             self.refresh()
         }
     }
@@ -908,9 +1072,29 @@ import VideoToolbox
         ]
     }
 
+    /// 浮条最前面的网络状态。阈值与手机版一致。
+    static func health(rtt: Int?, loss: Double?) -> (String, NSColor) {
+        guard let rtt else { return ("正在检测网络", .secondaryLabelColor) }
+        if rtt > 200 || (loss ?? 0) > 3 { return ("网络较差", .systemRed) }
+        if rtt > 100 || (loss ?? 0) > 1 { return ("网络一般", .systemOrange) }
+        return ("网络良好", .systemGreen)
+    }
+    private lazy var smoother = NSButton(title: "改用流畅画质", target: self, action: #selector(goSmooth))
+    @objc private func goSmooth() {
+        statsPopover.performClose(nil)
+        useQuality(.smooth)
+    }
+
     private func renderStats() {
-        let rtt = link?.rttMs.map { " · \($0) ms" } ?? ""
-        stats.stringValue = "\(streamCodec) · \(desktop.resolution) · \(decodedRate)\(rtt)"
+        let (text, color) = Self.health(rtt: link?.rttMs, loss: link?.lossPercent)
+        let next = text + (link?.rttMs.map { " · \($0) ms" } ?? "")
+        if net.title != next {
+            // 只有圆点带颜色，文字保持白色，任何画面上都看得清。
+            net.attributedTitle = NSAttributedString(string: next, attributes: [.foregroundColor: NSColor.labelColor, .font: net.font!])
+            net.setAccessibilityLabel(next)
+        }
+        net.contentTintColor = color
+        smoother.isHidden = color == .systemGreen || link == nil || currentSettings.quality == .smooth
         guard statsPopover.isShown else { return }
         for (label, row) in zip(statsValues, statsRows()) { label.stringValue = row.1 }
         statsNote.stringValue = link?.path == "Tailscale 隧道" && hostStats?.tailscale == nil
@@ -939,7 +1123,7 @@ import VideoToolbox
         statsNote.font = .systemFont(ofSize: 11)
         statsNote.textColor = .tertiaryLabelColor
         statsNote.preferredMaxLayoutWidth = 230
-        let stack = NSStackView(views: [grid, statsNote])
+        let stack = NSStackView(views: [grid, smoother, statsNote])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 10
@@ -948,6 +1132,7 @@ import VideoToolbox
         controller.view = stack
         statsPopover.contentViewController = controller
         statsPopover.delegate = self
+        statsPopover.appearance = chrome.appearance
         statsPopover.behavior = .transient
         let above = chrome.frame.midY < desktop.bounds.midY
         statsPopover.show(relativeTo: sender.bounds, of: sender, preferredEdge: above != sender.isFlipped ? .maxY : .minY)
@@ -990,16 +1175,7 @@ import VideoToolbox
         button.isHidden = sound.state != .on
     }
 
-    @objc private func toggleFit(_ sender: Any?) {
-        desktop.fill.toggle()
-        guard let button = fitButton else { return }
-        let help = desktop.fill ? "保持比例" : "裁剪铺满"
-        let symbol = desktop.fill ? "aspectratio" : "crop"
-        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: help)?
-            .withSymbolConfiguration(.init(pointSize: 13, weight: .medium))
-        button.toolTip = help
-        button.setAccessibilityLabel(help)
-    }
+    @objc private func toggleFit(_ sender: Any?) { desktop.fill.toggle() }
     func windowDidResignKey(_ notification: Notification) {
         grip.finishDrag()
         desktop.releaseControl()
@@ -1012,7 +1188,10 @@ import VideoToolbox
     @objc private func addTab() { owner?.newTab() }
     @objc func newWindowForTab(_ sender: Any?) { owner?.newTab() }
 
-    private func stopStream(keepPause: Bool = false) {
+    private func stopStream(keepPause: Bool = false, keepPicture: Bool = false) {
+        live = false
+        tip?.removeFromSuperview()
+        tip = nil
         grip.finishDrag()
         resize?.invalidate()
         watchdog?.invalidate()
@@ -1026,16 +1205,27 @@ import VideoToolbox
         link = nil
         hostStats = nil
         receiver?.stopRendering()
-        desktop.stop(keepPause: keepPause)
+        desktop.stop(keepPause: keepPause, keepPicture: keepPicture)
         if let sheet = window.attachedSheet { window.endSheet(sheet, returnCode: .abort) }
         receiver?.close()
         receiver = nil
         if let api, let sessionID { retirement = Task { await api.retire(sessionID) } }
         sessionID = nil
         smartSize = nil
+        guard !keepPicture else { return }
         desktop.isHidden = true
         form.isHidden = false
+        stage.isHidden = true
     }
+
+    /// 从浮条或整页提示里断开：有主面板就回主面板，否则停在表单。
+    @objc private func leave() {
+        disconnect()
+        guard let owner, owner.showHome != nil else { return }
+        window.close()
+        owner.goHome()
+    }
+    private func cancelConnecting() { if fromHome { leave() } else { disconnect() } }
 
     @objc func disconnect() {
         task?.cancel()
@@ -1043,6 +1233,7 @@ import VideoToolbox
         stopStream()
         fitConfirmed = false
         fitStarted = false
+        (lostAt, attempt) = (nil, 0)
         connect.isEnabled = true
         if host != nil {
             display.isEnabled = true
@@ -1071,9 +1262,11 @@ import VideoToolbox
                 guard response == .alertSecondButtonReturn else { return }
                 api.forgetPairing()
                 self?.updateTrust()
+                self?.notePaired()
             }
             return
         }
+        desktop.releaseControl()
         trust.isEnabled = false
         pairingTask = Task { [weak self] in
             defer { self?.trust.isEnabled = true }
@@ -1097,24 +1290,152 @@ import VideoToolbox
                     try await Task.sleep(nanoseconds: 1_000_000_000)
                     if try await api.pairingStatus()["trusted"] as? Bool == true {
                         if let sheet = self.window.attachedSheet { self.window.endSheet(sheet) }
-                        self.status.stringValue = "已设为可信主机。以后连接无需口令，可随时在此忘记。"
                         self.updateTrust()
+                        self.notePaired()
+                        self.notice("已设为可信主机。以后连接无需口令，可随时在此忘记。")
                         return
                     }
                 }
                 if !Task.isCancelled, let sheet = self.window.attachedSheet {
                     self.window.endSheet(sheet)
-                    self.status.stringValue = "配对码已过期，请重新发起。"
+                    self.notice("配对码已过期，请重新发起。")
                 }
             } catch {
                 guard !Task.isCancelled, let self else { return }
                 if let sheet = self.window.attachedSheet { self.window.endSheet(sheet) }
-                self.status.stringValue = (error as? ViewerError)?.message ?? "配对失败，请稍后重试。"
+                self.notice((error as? ViewerError)?.message ?? "配对失败，请稍后重试。")
             }
         }
     }
 
+    private func notePaired() {
+        guard let origin = signalingOrigin?.absoluteString else { return }
+        HostBook.update(origin) { $0.paired = api?.isTrusted == true }
+    }
+
+    /// 配对结果。正在看远程画面时表单不可见，另外弹出说明。
+    private func notice(_ text: String) {
+        status.stringValue = text
+        guard live else { return }
+        DispatchQueue.main.async { [weak self] in // 等上一个弹窗收起
+            guard let self, self.live, self.window.attachedSheet == nil else { return }
+            let alert = NSAlert()
+            alert.messageText = text
+            alert.beginSheetModal(for: self.window)
+        }
+    }
+
+    /// 每台主机只提示一次；之后在「更多」里配对。Tailscale 本来就不用口令，不提示。
+    private func offerPairing() {
+        guard tip == nil, host?.pairingSupported == true, api?.isTrusted == false, let origin = signalingOrigin, origin.scheme == "http",
+              HostBook.host(origin.absoluteString)?.askedPairing != true else { return }
+        let done = { [weak self] in
+            HostBook.update(origin.absoluteString) { $0.askedPairing = true }
+            self?.tip?.removeFromSuperview()
+            self?.tip = nil
+        }
+        let card = PairTip(pair: { [weak self] in done(); self?.toggleTrust() }, later: done)
+        desktop.addSubview(card)
+        NSLayoutConstraint.activate([card.trailingAnchor.constraint(equalTo: desktop.trailingAnchor, constant: -14),
+                                     card.bottomAnchor.constraint(equalTo: desktop.bottomAnchor, constant: -14)])
+        tip = card
+        desktop.tip = card
+    }
+
+    // MARK: 进度、失败和重连
+
+    /// 换设置和重连时画面还在，不盖进度页。
+    private func advance(_ step: StageView.Step) {
+        guard desktop.isHidden else { return }
+        stage.progress(step, name: targetName) { [weak self] in self?.cancelConnecting() }
+    }
+
+    private var homeButton: StageView.Button {
+        owner?.showHome != nil ? .init(title: "回到首页") { [weak self] in self?.leave() }
+            : .init(title: "更换主机") { [weak self] in self?.changeHost() }
+    }
+
+    private func askCode(_ message: String) {
+        stage.failed(name: targetName, message: message, tips: [], asksCode: true, buttons: [
+            .init(title: "连接", primary: true) { [weak self] in
+                guard let self, !self.stage.code.stringValue.isEmpty else { return }
+                self.code.stringValue = self.stage.code.stringValue
+                self.begin()
+            }, homeButton])
+    }
+
+    private func showFailure(_ error: ViewerError) {
+        let tailnet = Tailnet.matches(target?.host ?? "")
+        if !tailnet, error.code == "session_required" || error.code == "passcode_rejected" { askCode(error.message); return }
+        let tips = !error.transient ? [] : ["对方电脑是否开机、没有睡眠，CC 远程是否在运行",
+                                            tailnet ? "两台电脑的 Tailscale 是否都已连接" : "两台电脑是否在同一网络，对方的地址是否变了"]
+        stage.failed(name: targetName, message: error.message, tips: tips, asksCode: false, buttons: [
+            .init(title: "重试", primary: true) { [weak self] in self?.begin() },
+            .init(title: "调整连接设置") { [weak self] in self?.stage.isHidden = true }, homeButton])
+    }
+
+    private func giveUp(_ error: ViewerError) {
+        disconnect()
+        if error.code == "session_required" || error.code == "passcode_rejected" { reset() }
+        status.stringValue = error.message
+        showFailure(error)
+    }
+
+    // 没配对的普通连接不自动重连：换了网络后，同一个地址可能是别人的设备。
+    private var trusted: Bool { api?.isTrusted == true || Tailnet.matches(signalingOrigin?.host ?? "") }
+
+    private func reconnect(now: Bool = false) {
+        let since = lostAt ?? Date()
+        guard Date().timeIntervalSince(since) < 300 else {
+            giveUp(ViewerError("连接已断开，5 分钟内没有恢复。", transient: true))
+            return
+        }
+        lostAt = since
+        task?.cancel()
+        stopStream(keepPause: true, keepPicture: true)
+        retirement = nil // 主机可能已经不在，不等它回应
+        chrome.isHidden = true
+        if !now || attempt == 0 { attempt += 1 }
+        stage.lost(attempt: attempt, retry: { [weak self] in self?.reconnect(now: true) }, leave: { [weak self] in self?.leave() })
+        let wait = now ? 0 : min(15, 1 << min(attempt - 1, 4))
+        task = Task {
+            do {
+                try await Task.sleep(nanoseconds: UInt64(wait) * 1_000_000_000)
+                guard let origin = signalingOrigin else { return }
+                let service = HostAPI(origin)
+                let remote = try await service.load("")
+                try Task.checkCancellation()
+                let watching = smart ? nil : host?.displays[safe: display.indexOfSelectedItem]?.id
+                let wasSmart = smart
+                adopt(remote, service)
+                if wasSmart, remote.platform == "macos" { display.selectItem(at: remote.displays.count) }
+                else if let i = remote.displays.firstIndex(where: { $0.id == watching }) { display.selectItem(at: i) }
+                try await stream(host: remote, api: service)
+            } catch {
+                guard !Task.isCancelled else { return }
+                let why = error as? ViewerError ?? ViewerError("连接失败，请检查主机、网络和编码设置。")
+                if why.transient { reconnect() } else { giveUp(why) }
+            }
+        }
+    }
+
+    /// 记下主机信息并列出显示器，选中上次用的那块，没有就用主显示器。
+    private func adopt(_ remote: Host, _ service: HostAPI) {
+        host = remote
+        api = service
+        display.removeAllItems()
+        for (i, screen) in remote.displays.enumerated() {
+            display.addItem(withTitle: "\(i + 1) · \(screen.name)   \(screen.pixelWidth)×\(screen.pixelHeight)\(screen.degradedNote ?? "")")
+        }
+        if remote.platform == "macos" {
+            display.addItem(withTitle: remote.fit == .temporary ? "临时虚拟屏 · 随窗口适配…" : "虚拟屏 · 随窗口适配…")
+        }
+        if let index = remote.displays.firstIndex(where: { $0.id == chosenDisplay }) ?? remote.defaultDisplayIndex { display.selectItem(at: index) }
+    }
+
     private func reset() {
+        edited = false
+        stage.isHidden = true
         api = nil
         host = nil
         signalingOrigin = nil
@@ -1155,6 +1476,9 @@ import VideoToolbox
         cancel.action = #selector(disconnect)
         cancel.title = "取消"
         status.stringValue = nearbyCode != nil ? "正在查找局域网内的 Mac…" : "正在连接…"
+        for (pref, box) in inputBoxes { box.state = pref.value ? .on : .off } // 可能在主面板或别的窗口改过
+        if nearbyCode != nil { stage.searching { [weak self] in self?.cancelConnecting() } }
+        else if host != nil { advance(.verifying) }
         task = Task {
             do {
                 try Task.checkCancellation()
@@ -1181,22 +1505,19 @@ import VideoToolbox
                     address.stringValue = link.origin.absoluteString
                     code.stringValue = ""
                     signalingOrigin = link.origin
+                    target = link.origin
                     updateEntry()
+                    let known = HostBook.host(link.origin.absoluteString)
+                    targetName = known.map(\.name).flatMap { $0.isEmpty ? nil : $0 } ?? link.origin.host ?? "主机"
+                    if edited { remember() } else { apply(known?.settings ?? HostSettings()) }
+                    advance(.finding)
                     let service = HostAPI(link.origin)
                     let remote = try await service.load(link.token)
                     try Task.checkCancellation()
                     window.title = remote.name?.isEmpty == false ? remote.name! : (link.origin.host ?? "CC 远程")
-                    host = remote
-                    api = service
-                    display.removeAllItems()
-                    for (i, screen) in remote.displays.enumerated() {
-                        display.addItem(withTitle: "\(i + 1) · \(screen.name)   \(screen.pixelWidth)×\(screen.pixelHeight)\(screen.degradedNote ?? "")")
-                    }
-                    guard let initial = remote.defaultDisplayIndex else { throw ViewerError("主机没有可用显示器。") }
-                    if remote.platform == "macos" {
-                        display.addItem(withTitle: remote.fit == .temporary ? "临时虚拟屏 · 随窗口适配…" : "虚拟屏 · 随窗口适配…")
-                    }
-                    display.selectItem(at: initial)
+                    targetName = window.title
+                    guard remote.defaultDisplayIndex != nil else { throw ViewerError("主机没有可用显示器。") }
+                    adopt(remote, service)
                     display.isEnabled = true
                     connect.isEnabled = true
                     connect.title = "连接桌面"
@@ -1212,11 +1533,9 @@ import VideoToolbox
                 }
             } catch {
                 guard !Task.isCancelled else { return }
-                disconnect()
-                if let error = error as? ViewerError, error.code == "session_required" || error.code == "passcode_rejected" {
-                    reset()
-                }
-                status.stringValue = (error as? ViewerError)?.message ?? "连接失败，请检查主机、网络和编码设置。"
+                let why = error as? ViewerError ?? ViewerError("连接失败，请检查主机、网络和编码设置。")
+                // 地址填错、没选附近设备这类还没开始连的，留在表单里改。
+                if signalingOrigin != nil { giveUp(why) } else { disconnect(); status.stringValue = why.message }
             }
         }
     }
@@ -1278,6 +1597,7 @@ import VideoToolbox
         let rate = selectedRate == 0 ? automaticRate(target) : selectedRate
         let hevc = host.codecs?.contains("H265") == true && VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)
         let preferred = [hevc ? "H265" : "H264", "H265", "H264"][codecChoice]
+        advance(.verifying)
         let peer = Receiver()
         receiver = peer
         desktop.input.inputFeatures = api.inputFeatures
@@ -1288,7 +1608,7 @@ import VideoToolbox
         peer.onCursor = { [weak self] name in self?.desktop.remoteCursor = name }
         peer.onInputSourceUnavailable = { [weak self, weak peer] in
             guard let self, let peer, self.receiver === peer else { return }
-            self.state.stringValue = "远端无法切换，请检查输入法、辅助功能和安全输入状态"
+            self.setState("远端无法切换，请检查输入法、辅助功能和安全输入状态")
         }
         peer.onWindowDisplay = { [weak self, weak peer] id in
             guard let self, let peer, self.receiver === peer else { return }
@@ -1312,6 +1632,7 @@ import VideoToolbox
                                    requestNonce: offerResponse.requestNonce)
         guard !Task.isCancelled else { Task { await api.retire(answer.sessionID) }; return }
         sessionID = answer.sessionID
+        advance(.waiting)
         let actual = answer.sdp.contains(" H265/90000") ? "H.265" : "H.264"
         peer.onReady = { [weak self] in self?.connected(actual) }
         watchdog = Timer.scheduledTimer(withTimeInterval: 12, repeats: false) { [weak self, weak peer] _ in
@@ -1323,7 +1644,9 @@ import VideoToolbox
         try await peer.apply(answer.sdp)
     }
 
-    private func failed(_ message: String) { disconnect(); status.stringValue = message }
+    private func failed(_ message: String) {
+        if message != Receiver.replaced, lostAt != nil || (live && trusted) { reconnect() } else { giveUp(ViewerError(message)) }
+    }
     static func reverseControl(_ name: String?) -> String {
         "「\(name?.isEmpty == false ? name! : "对方")」正在控制这台 Mac，不能再反过来控制它，否则画面会无限嵌套。请先在对方断开。"
     }
@@ -1332,7 +1655,19 @@ import VideoToolbox
         form.isHidden = true
         desktop.isHidden = false
         chrome.isHidden = false
-        stats.stringValue = actual
+        stage.isHidden = true
+        live = true
+        (lostAt, attempt) = (nil, 0)
+        if let origin = signalingOrigin?.absoluteString, let host {
+            HostBook.update(origin) {
+                $0.name = targetName
+                $0.platform = host.platform
+                $0.lastConnected = Date()
+                $0.settings = currentSettings
+                $0.screens = host.displays.map { .init(id: $0.id, name: $0.name) }
+                $0.paired = api?.isTrusted == true
+            }
+        }
         streamCodec = actual
         link = nil
         updateMuteButton()
@@ -1365,7 +1700,9 @@ import VideoToolbox
                 self.sampleHostStats()
             }
         }
+        renderStats()
         scheduleResize()
+        offerPairing()
     }
     func windowDidResize(_ notification: Notification) { scheduleResize() }
     private func scheduleResize() {
@@ -1378,6 +1715,10 @@ import VideoToolbox
             }
         }
     }
+}
+
+private extension Array {
+    subscript(safe i: Int) -> Element? { indices.contains(i) ? self[i] : nil }
 }
 
 // 浮条外壳。macOS 26 起用系统液态玻璃；更早版本用 HUD 材质毛玻璃，只在本窗口内取样。
