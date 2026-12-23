@@ -170,7 +170,7 @@ struct Host: Decodable {
     }
     let codecs: [String]?
     let sameDevice, screenRecording, accessibility: Bool?
-    let pairingSupported: Bool?
+    let pairingSupported, pairingByPasscode: Bool?
     let pairingHostFingerprint: String?
     let inputFeatures: [String]?
 
@@ -298,16 +298,19 @@ final class HostAPI {
     private let origin: URL
     private var tailnetAddress: String?
     private var isTailnet: Bool { origin.scheme == "https" && Tailnet.matches(origin.host ?? "") }
-    private let session = URLSession(configuration: .ephemeral, delegate: NoRedirect(), delegateQueue: nil)
+    private let session: URLSession
     let clientID = UUID().uuidString
     private var pairing: ViewerPairingRecord?
     private var pairingLoaded = false
     private var hostFingerprint: String?
     private var pendingClientNonce: Data?
     private var passcodeAccepted = false
+    /// 用口令登录就会被主机记住，不用另外配对。
+    private(set) var remembers = false
     private(set) var inputFeatures: Set<String> = []
-    init(_ origin: URL) {
+    init(_ origin: URL, configuration: URLSessionConfiguration = .ephemeral) {
         self.origin = origin
+        session = URLSession(configuration: configuration, delegate: NoRedirect(), delegateQueue: nil)
         let mappings = UserDefaults.standard.dictionary(forKey: "CCRemoteViewer.hostFingerprintByOrigin") as? [String: String]
         hostFingerprint = mappings?[origin.absoluteString]
         if let hostFingerprint { pairing = ViewerPairingKeychain.load(hostFingerprint: hostFingerprint) }
@@ -375,10 +378,10 @@ final class HostAPI {
                 throw ViewerError("此设备已被主机撤销，请输入口令重新连接。", code: code)
             }
             if code == "pairing_invalid" || (path != "api/auth" && requestNonce != nil) {
-                throw ViewerError("设备配对验证失败。请检查两台电脑的时间和主机的可信设备列表。", code: "pairing_invalid")
+                throw ViewerError("设备配对验证失败。请检查两台电脑的时间和主机的「已记住的设备」。", code: "pairing_invalid")
             }
             if path == "api/auth" {
-                throw ViewerError("主机未接受访问口令。请核对主机当前的六位口令，或重新复制局域网链接。", code: "passcode_rejected")
+                throw ViewerError("口令不对。口令在对方电脑的 CC 远程主窗口里，是 6 位的“访问口令”，不是核对用的数字。", code: "passcode_rejected")
             }
             if isTailnet {
                 throw ViewerError("Tailscale 身份验证失败，请检查登录状态和设备访问权限。", code: "session_required")
@@ -394,7 +397,7 @@ final class HostAPI {
             throw ViewerError("主机当前无法建立此会话，请检查已有连接。", transient: true)
         case 503:
             if (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["code"] as? String == "pairing_unavailable" {
-                throw ViewerError("主机配对身份暂不可用，请在主机菜单栏「可信设备」中重新读取钥匙串。", code: "pairing_unavailable")
+                throw ViewerError("主机配对身份暂不可用，请在主机菜单栏「已记住的设备」中重新读取钥匙串。", code: "pairing_unavailable")
             }
             throw ViewerError("主机暂时不可用，请稍后重试。", transient: true)
         case 429: throw ViewerError("尝试次数过多，请稍后再试。")
@@ -430,6 +433,7 @@ final class HostAPI {
         }
         let host = try JSONDecoder().decode(Host.self, from: data)
         inputFeatures = Set(host.inputFeatures ?? [])
+        remembers = !token.isEmpty && host.pairingSupported == true && host.pairingByPasscode == true
         if let fingerprint = host.pairingHostFingerprint {
             if let previous = hostFingerprint, previous != fingerprint, pairing?.trusted == true, token.isEmpty {
                 throw ViewerError(hostIdentityChanged)
@@ -452,8 +456,33 @@ final class HostAPI {
         error.code == "pairing_revoked" && hasPassword
     }
 
+    /// 刚用口令登录的，让主机记住本机，以后不用口令。要在 offer 之前，offer 才会核对主机签名。
+    /// 最多 3 秒，没记住也照常连接；返回值是需要告诉用户的原因。口令只发给这次登录的地址，用完即丢。
+    func remember(passcode: String, deviceName: String) async -> String? {
+        guard remembers, !isTrusted, !passcode.isEmpty else { return nil }
+        pairing = nil // 每次用新的设备编号和密钥
+        defer { if !isTrusted { pairing = nil } }
+        let asked = Task { try await requestPairing(deviceName: deviceName, passcode: passcode)["reason"] as? String }
+        switch await Self.within(2, asked) {
+        case .some("clock"): return "主机没有记住这台 Mac：两边的时间相差太多，请校准时间。这次可以照常使用。"
+        case .some("storage"): return "主机没能保存这台 Mac，下次连接还要输口令。请在主机上检查钥匙串授权。"
+        case .some: return nil
+        case nil: break
+        }
+        // 应答没等到，问一下结果；已记住时 pairingStatus 会存下来。
+        if !isTrusted, pairing?.hostPublicKey != nil { _ = await Self.within(1, Task { _ = try await pairingStatus() }) }
+        return nil
+    }
+
+    private static func within<T: Sendable>(_ seconds: Double, _ work: Task<T, Error>) async -> T? {
+        let timer = Task { try await Task.sleep(nanoseconds: UInt64(seconds * 1e9)); work.cancel() }
+        defer { timer.cancel() }
+        return await withTaskCancellationHandler { try? await work.value } onCancel: { work.cancel() }
+    }
+
     /// Creates a controller identity and asks the host for a local confirmation.
-    func requestPairing(deviceName: String) async throws -> [String: Any] {
+    /// 带口令时由主机直接决定是否记住，不出核对码。
+    func requestPairing(deviceName: String, passcode: String? = nil) async throws -> [String: Any] {
         if pairing == nil { pairing = ViewerPairingKeychain.create(hostFingerprint: hostFingerprint ?? "pending") }
         guard let pairing, let raw = Data(base64Encoded: pairing.privateKey), let key = try? Curve25519.Signing.PrivateKey(rawRepresentation: raw) else { throw ViewerError("无法创建配对身份。") }
         let clientPublicKey = key.publicKey.rawRepresentation.base64EncodedString()
@@ -470,15 +499,28 @@ final class HostAPI {
             throw ViewerError(hostIdentityChanged)
         }
         guard let requestID = result["requestID"] as? String else { throw ViewerError("主机配对响应无效。") }
+        let expected = hostFingerprint
         guard let hostNonceString = result["hostNonce"] as? String,
               let hostNonce = Data(base64Encoded: hostNonceString), hostNonce.count == 32,
               let clientNonce = pendingClientNonce else { throw ViewerError("主机配对响应缺少承诺参数。") }
         var updated = pairing
         updated.hostFingerprint = fingerprint
         updated.hostPublicKey = hostPublicKey
-        try ViewerPairingKeychain.save(updated)
+        if passcode == nil { try ViewerPairingKeychain.save(updated) }
         self.pairing = updated
         self.hostFingerprint = fingerprint
+        if let passcode {
+            guard fingerprint == expected else { throw ViewerError(hostIdentityChanged) }
+            let reply = try await request("api/pairing/\(requestID)/reveal", ["nonce": clientNonce.base64EncodedString(), "passcode": passcode,
+                                                                              "timestamp": Int(Date().timeIntervalSince1970)])
+            pendingClientNonce = nil
+            let json = try JSONSerialization.jsonObject(with: reply) as? [String: Any]
+            guard json?["trusted"] as? Bool == true else { return ["reason": json?["reason"] as? String ?? ""] }
+            updated.trusted = true
+            try ViewerPairingKeychain.save(updated)
+            self.pairing = updated
+            return ["reason": ""]
+        }
         _ = try await request("api/pairing/\(requestID)/reveal", ["nonce": clientNonce.base64EncodedString()])
         result["trusted"] = false
         result["code"] = ViewerPairingKeychain.pairingCodeV2(hostPublicKey: hostPublicKey, clientPublicKey: clientPublicKey,

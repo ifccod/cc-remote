@@ -92,7 +92,7 @@ import CryptoKit
             await submit(link, intoCode: true, address: base)
             await submit(link, intoCode: true)
             await submit("AB2-D34")
-            await submit("OLD123", intoCode: true, address: base, expecting: "未接受访问口令")
+            await submit("OLD123", intoCode: true, address: base, expecting: "口令不对")
             await submit(link, intoCode: true, address: "127.0.0.1:1", expecting: "已选主机")
             await server.stop()
         } catch {

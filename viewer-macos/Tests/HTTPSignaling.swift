@@ -1,5 +1,6 @@
 import Foundation
 import CFNetwork
+import CryptoKit
 import Network
 
 // 仅绑定 IPv4 回环地址。每次响应后关闭连接，检查 Cookie 能否跨连接复用。
@@ -99,8 +100,80 @@ private final class MockHost {
     }
 }
 
+/// 只回配对相关的请求，验证用口令登录后自动记住。
+private final class PairingHost: URLProtocol {
+    nonisolated(unsafe) static var reply = "", calls: [String] = [], hang = false, listed = false
+    nonisolated(unsafe) static var key = Curve25519.Signing.PrivateKey(), reveal: [String: Any] = [:], device = "", signed = false
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "pairing.invalid" }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        let path = request.url!.path, raw = Self.key.publicKey.rawRepresentation
+        let print = SHA256.hash(data: raw).map { String(format: "%02x", $0) }.joined()
+        var body = Data()
+        if let stream = request.httpBodyStream {
+            stream.open(); defer { stream.close() }
+            var buffer = [UInt8](repeating: 0, count: 4096)
+            while case let n = stream.read(&buffer, maxLength: buffer.count), n > 0 { body.append(contentsOf: buffer[..<n]) }
+        }
+        let json = (try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:]
+        Self.calls.append(path)
+        var out: [String: Any] = [:]
+        switch path {
+        case "/api/auth": out = ["ok": true]
+        case "/api/status":
+            out = ["platform": "darwin", "displays": [["id": "d1", "name": "Mock", "pixelWidth": 1920, "pixelHeight": 1080]],
+                   "pairingSupported": true, "pairingByPasscode": true, "pairingHostFingerprint": print]
+        case "/api/pairing/request":
+            Self.device = json["deviceID"] as! String
+            out = ["requestID": "r1", "hostPublicKey": raw.base64EncodedString(), "hostFingerprint": print, "hostNonce": Data(count: 32).base64EncodedString()]
+        case "/api/pairing/r1/reveal":
+            Self.reveal = json
+            if Self.hang { return }
+            out = try! JSONSerialization.jsonObject(with: Data(Self.reply.utf8)) as! [String: Any]
+        case "/api/pairing":
+            out = ["hostPublicKey": raw.base64EncodedString(), "hostFingerprint": print, "devices": Self.listed ? [["id": Self.device]] : []]
+        default: Self.signed = request.value(forHTTPHeaderField: "X-TailRemote-Device-Signature") != nil
+        }
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: try! JSONSerialization.data(withJSONObject: out))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    static func check() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [PairingHost.self]
+        func run(_ answer: String, hang: Bool = false, listed: Bool = false) async throws -> (HostAPI, String?) {
+            (reply, calls, Self.hang, Self.listed, key) = (answer, [], hang, listed, Curve25519.Signing.PrivateKey())
+            let api = HostAPI(URL(string: "http://pairing.invalid:7444")!, configuration: config)
+            _ = try await api.load("ABC234")
+            return (api, await api.remember(passcode: "ABC234", deviceName: "测试"))
+        }
+        let (good, none) = try await run(#"{"revealed":true,"trusted":true}"#)
+        precondition(good.isTrusted && none == nil && calls == ["/api/auth", "/api/status", "/api/pairing/request", "/api/pairing/r1/reveal"])
+        precondition(reveal["passcode"] as? String == "ABC234" && abs((reveal["timestamp"] as! Double) - Date().timeIntervalSince1970) < 5 && reveal["nonce"] != nil)
+        _ = try await good.request("api/x")
+        precondition(signed, "记住后没有改用签名")
+        good.forgetPairing()
+        let (late, why) = try await run(#"{"revealed":true,"trusted":false,"reason":"clock"}"#)
+        precondition(!late.isTrusted && why?.contains("时间") == true)
+        _ = try await late.request("api/x")
+        precondition(!signed, "没记住却带了签名")
+        let (busy, quiet) = try await run(#"{"revealed":true,"trusted":false,"reason":"device"}"#)
+        precondition(!busy.isTrusted && quiet == nil)
+        let start = Date()
+        let (lost, _) = try await run("", hang: true, listed: true)
+        precondition(lost.isTrusted && Date().timeIntervalSince(start) < 3.5, "应答丢失后没有查到结果，或等太久")
+        lost.forgetPairing()
+        let (dead, _) = try await run("", hang: true)
+        precondition(!dead.isTrusted)
+        print("用口令登录后自动记住：成功、拒绝、应答丢失都通过")
+    }
+}
+
 @main struct HTTPSignaling {
     static func main() async throws {
+        try await PairingHost.check()
         let mixed = ["o=- 10 2 IN IP6 ::1", "c=IN IP6 2001:db8::1", "a=rtcp:9 IN IP6 ::",
             "a=candidate:1 1 udp 1 192.0.2.10 5000 typ host", "a=candidate:2 1 udp 1 2001:db8::2 5001 typ host",
             "a=candidate:3 1 udp 1 192.0.2.20 5002 typ srflx raddr 2001:db8::3 rport 5003",

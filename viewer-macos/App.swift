@@ -185,7 +185,7 @@ import VideoToolbox
         return button
     }
     private lazy var cancel = NSButton(title: "取消", target: self, action: #selector(disconnect))
-    private lazy var trust = NSButton(title: "设为可信主机…", target: self, action: #selector(toggleTrust))
+    private lazy var trust = NSButton(title: "记住这台电脑…", target: self, action: #selector(toggleTrust))
     private var pairingTask: Task<Void, Never>?
     private var api: HostAPI?
     private var host: Host?
@@ -308,7 +308,7 @@ import VideoToolbox
         if !link.token.isEmpty || link.origin.scheme == "https" || known?.paired == true { begin(); return }
         target = link.origin
         targetName = Self.name(known, link.origin)
-        askCode("口令在对方电脑的 CC 远程「本机共享」里。连上后可以配对，以后不用再输。")
+        askCode("口令在对方电脑的 CC 远程主窗口里，是 6 位的“访问口令”。连上后可以记住，以后不用再输。")
     }
 
     func show(tabOf parent: NSWindow?) {
@@ -384,9 +384,9 @@ import VideoToolbox
             precondition(root.bounds.contains(box.convert(box.bounds, to: root)) && box.target === viewer, "键鼠输入开关不可见")
         }
         viewer.trust.isHidden = false
-        viewer.trust.title = "✓ 可信主机 · 忘记…"
+        viewer.trust.title = "✓ 已记住 · 忘记…"
         root.layoutSubtreeIfNeeded()
-        precondition(root.bounds.contains(viewer.trust.convert(viewer.trust.bounds, to: root)) && viewer.trust.target === viewer, "可信主机按钮不可见")
+        precondition(root.bounds.contains(viewer.trust.convert(viewer.trust.bounds, to: root)) && viewer.trust.target === viewer, "忘记主机的按钮不可见")
         viewer.trust.isHidden = true
         viewer.status.stringValue = savedStatus
         let menu = viewer.desktopActionsMenu()
@@ -534,7 +534,7 @@ import VideoToolbox
         showFailure(ViewerError("无法连接主机，请检查地址、端口和网络。", transient: true))
         precondition(stage.buttonTitles.first == "重试" && stage.code.isHidden)
         fits("连接失败")
-        askCode("主机未接受访问口令。请核对主机当前的六位口令，或重新复制局域网链接。")
+        askCode("口令不对。口令在对方电脑的 CC 远程主窗口里，是 6 位的“访问口令”，不是核对用的数字。")
         precondition(stage.buttonTitles.first == "连接" && !stage.code.isHidden)
         fits("输入口令")
         stage.progress(.verifying, name: long) {} // 多个按钮换成一个
@@ -991,8 +991,8 @@ import VideoToolbox
         menu.addItem(Self.menuItem(desktop.fill ? "保持比例" : "裁剪铺满", symbol: desktop.fill ? "aspectratio" : "crop", action: #selector(toggleFit(_:)), target: self))
         menu.addItem(Self.menuItem("刷新画面", symbol: "arrow.clockwise", action: #selector(refresh), target: self))
         menu.addItem(.separator())
-        if host?.pairingSupported == true {
-            menu.addItem(Self.menuItem(api?.isTrusted == true ? "可信主机 · 忘记…" : "配对这台电脑…", symbol: api?.isTrusted == true ? "checkmark.seal" : "lock", action: #selector(toggleTrust), target: self))
+        if canTrust {
+            menu.addItem(Self.menuItem(api?.isTrusted == true ? "已记住 · 忘记…" : "记住这台电脑…", symbol: api?.isTrusted == true ? "checkmark.seal" : "lock", action: #selector(toggleTrust), target: self))
         }
         menu.addItem(Self.menuItem("连接设置…", symbol: "slider.horizontal.3", action: #selector(settings), target: self))
         menu.addItem(Self.menuItem("新建标签页", symbol: "plus.rectangle.on.rectangle", action: #selector(addTab), target: self))
@@ -1275,16 +1275,18 @@ import VideoToolbox
 
     // 旧主机不支持配对时隐藏入口，保留手动口令流程。
     private func updateTrust() {
-        trust.isHidden = host?.pairingSupported != true
-        trust.title = api?.isTrusted == true ? "✓ 可信主机 · 忘记…" : "设为可信主机…"
+        trust.isHidden = !canTrust
+        trust.title = api?.isTrusted == true ? "✓ 已记住 · 忘记…" : "记住这台电脑…"
     }
+    // 用口令登录就会自动记住的主机，不再给另外配对的入口。
+    private var canTrust: Bool { host?.pairingSupported == true && (api?.isTrusted == true || api?.remembers != true) }
 
     @objc private func toggleTrust() {
         guard let api, window.attachedSheet == nil else { return }
         if api.isTrusted {
             let alert = NSAlert()
             alert.messageText = "忘记这台主机？"
-            alert.informativeText = "本机将删除配对密钥，下次连接需要口令。主机上的记录需在主机菜单栏「可信设备」中撤销。"
+            alert.informativeText = "本机将删除配对密钥，下次连接需要口令。主机上的记录要在主机的「已记住的设备」里移除。"
             alert.addButton(withTitle: "取消").keyEquivalent = "\r"
             alert.addButton(withTitle: "忘记").hasDestructiveAction = true
             alert.beginSheetModal(for: window) { [weak self] response in
@@ -1321,7 +1323,7 @@ import VideoToolbox
                         if let sheet = self.window.attachedSheet { self.window.endSheet(sheet) }
                         self.updateTrust()
                         self.notePaired()
-                        self.notice("已设为可信主机。以后连接无需口令，可随时在此忘记。")
+                        self.notice("已记住这台主机，以后连接不用口令，可随时在此忘记。")
                         return
                     }
                 }
@@ -1356,7 +1358,7 @@ import VideoToolbox
 
     /// 每台主机只提示一次；之后在「更多」里配对。Tailscale 本来就不用口令，不提示。
     private func offerPairing() {
-        guard tip == nil, host?.pairingSupported == true, api?.isTrusted == false, let origin = signalingOrigin, origin.scheme == "http",
+        guard tip == nil, canTrust, api?.isTrusted == false, let origin = signalingOrigin, origin.scheme == "http",
               HostBook.host(origin.absoluteString)?.askedPairing != true else { return }
         let done = { [weak self] in
             HostBook.update(origin.absoluteString) { $0.askedPairing = true }
@@ -1557,6 +1559,8 @@ import VideoToolbox
                     window.title = remote.name?.isEmpty == false ? remote.name! : (link.origin.host ?? "CC 远程")
                     targetName = window.title
                     guard remote.defaultDisplayIndex != nil else { throw ViewerError("主机没有可用显示器。") }
+                    unremembered = await service.remember(passcode: link.token, deviceName: Foundation.Host.current().localizedName ?? "Mac")
+                    try Task.checkCancellation()
                     adopt(remote, service)
                     display.isEnabled = true
                     connect.isEnabled = true
@@ -1580,6 +1584,7 @@ import VideoToolbox
         }
     }
 
+    private var unremembered: String? // 主机没记住本机的原因，出画面后告诉用户
     private var following = false
     private func automaticRate(_ target: Display) -> Int {
         let cap = min(Double(window.screen?.maximumFramesPerSecond ?? 60), (target.refreshRate ?? 60).rounded())
@@ -1744,6 +1749,8 @@ import VideoToolbox
         renderStats()
         scheduleResize()
         offerPairing()
+        if let unremembered { notice(unremembered) }
+        unremembered = nil
     }
     func windowDidResize(_ notification: Notification) { scheduleResize() }
     private func scheduleResize() {
