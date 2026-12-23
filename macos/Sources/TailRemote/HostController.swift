@@ -103,10 +103,52 @@ final class HostController {
 
     func revokePairing(deviceID: String) -> Bool {
         guard pairing.revoke(id: deviceID) else { return false }
+        didRevoke(deviceID)
+        return true
+    }
+
+    private func didRevoke(_ deviceID: String) {
         media.closeSessions(pairingDeviceID: deviceID)
         NotificationCenter.default.post(name: .tailRemotePairingChanged, object: self,
                                         userInfo: ["action": "revoked", "deviceID": deviceID])
+    }
+
+    func revokeAllPairings() -> Bool {
+        let ids = pairing.devices.map(\.id)
+        guard !ids.isEmpty else { return true }
+        guard pairing.revokeAll() else { return false }
+        ids.forEach(didRevoke)
         return true
+    }
+
+    /// 先换口令再移除设备：反过来的话，中间这段时间旧口令还能让设备重新被记住。
+    func resetPasscode(thenForget forget: @escaping @MainActor () -> Bool = { true }, completion: @escaping @MainActor (String?) -> Void) {
+        updateDirect(rotateToken: true) { result in
+            switch result {
+            case .failure(let error): completion("口令没有重置：" + error.localizedDescription)
+            case .success: completion(forget() ? nil : "口令已重置，但没能移除已记住的设备。请检查钥匙串授权，再从列表里移除。")
+            }
+        }
+    }
+
+    /// 控制端在 reveal 里又带了一次口令，表示要主机记住它。返回不记的原因，nil 表示已记住。
+    private func remember(_ pending: PendingPairing, passcode: String, body: [String: Any], req: HostRequest) -> String? {
+        // 带签名头的已经是可信设备；Tailscale 和本机请求没有核对过口令，不能借这里试口令。
+        guard req.direct, !req.local, directConfig.enabled, req.headers["x-tailremote-device-id"] == nil else { return "unavailable" }
+        guard !directConfig.token.isEmpty,
+              DirectNetworkConfig.tokenMatches(passcode.trimmingCharacters(in: .whitespacesAndNewlines), expected: directConfig.token) else { return "passcode" }
+        // 时间差太多时，记住后的每次签名都会被拒，反而连不上。
+        guard let timestamp = (body["timestamp"] as? NSNumber)?.doubleValue,
+              abs(pairing.nowProvider().0.timeIntervalSince1970 - timestamp) <= PairingStore.maxClockSkew else { return "clock" }
+        // 设备编号在局域网里是明文，不能让别的密钥顶替已记住的设备。
+        let known = pairing.device(id: pending.deviceID)
+        guard known == nil || known?.publicKey == pending.publicKey else { return "device" }
+        guard let device = try? confirmPairing(requestID: pending.id) else { return "storage" }
+        if known == nil {
+            NotificationCenter.default.post(name: .tailRemotePairingChanged, object: self,
+                                            userInfo: ["action": "remembered", "deviceID": device.id, "name": device.name])
+        }
+        return nil
     }
     lazy var media: MediaEngine = {
         let engine = MediaEngine()
@@ -436,6 +478,7 @@ final class HostController {
         let requestID = String(parts[2])
         if req.method == "POST" && parts[3] == "reveal" {
             let body = try JSONObject.decode(req.body)
+            let passcode = try JSONObject.optString(body, "passcode")
             guard let nonceString = try JSONObject.optString(body, "nonce"),
                   let clientNonce = Data(base64Encoded: nonceString), clientNonce.count == 32,
                   let pending = pendingPairings[requestID] else {
@@ -460,6 +503,14 @@ final class HostController {
                                           commitment: pending.commitment, hostNonce: pending.hostNonce,
                                           revealed: true, code: code, expiresAt: pending.expiresAt)
             pendingPairings[requestID] = revealed
+            if let passcode {
+                var result: [String: Any] = ["requestID": requestID, "revealed": true]
+                let reason = remember(revealed, passcode: passcode, body: body, req: req)
+                pendingPairings.removeValue(forKey: requestID)
+                result["trusted"] = reason == nil
+                if let reason { result["reason"] = reason }
+                return result
+            }
             NotificationCenter.default.post(name: .tailRemotePairingPending, object: self,
                                             userInfo: ["requestID": requestID, "deviceID": revealed.deviceID,
                                                        "name": revealed.name, "fingerprint": revealed.fingerprint,
@@ -541,6 +592,7 @@ final class HostController {
             "lan": localLANs.map(\.dictionary)
         ]
         if pairing.ready { status["pairingHostFingerprint"] = pairing.fingerprint }
+        if pairing.ready && req.direct { status["pairingByPasscode"] = true }
         if !req.direct {
             let wakeable = wakeablePeersPayload(localLANs: localLANs)
             if !wakeable.isEmpty { status["wakeablePeers"] = wakeable }

@@ -336,7 +336,7 @@ static bool fetch_local_status_port(uint16_t port, tr_panel_state_t *st) {
 }
 
 bool tr_panel_post_local_direct(uint16_t port, const char *json_body, tr_panel_state_t *st,
-                                char *err_out, size_t err_cap) {
+                                bool *forgotten, char *err_out, size_t err_cap) {
     if (err_out && err_cap > 0) err_out[0] = '\0';
     if (port == 0) return false;
 
@@ -361,6 +361,7 @@ bool tr_panel_post_local_direct(uint16_t port, const char *json_body, tr_panel_s
         tr_json_free(root);
         return false;
     }
+    if (forgotten) *forgotten = tr_jv_bool(tr_jv_get(root, "devicesForgotten"), false);
     st->direct_enabled = tr_jv_bool(tr_jv_get(root, "enabled"), false);
     int64_t dp = tr_jv_i64(tr_jv_get(root, "port"), TR_DIRECT_DEFAULT_PORT);
     if (dp > 0 && dp <= 65535) st->direct_port = (uint16_t)dp;

@@ -66,6 +66,7 @@ final class HubViewController: NSViewController {
     let shareCard = HubTheme.makeCard(cornerRadius: 14, hasShadow: true)
     let tailscaleCard = TailscaleShareCard()
     let directCard = DirectShareCard()
+    let remembered = RememberedDevicesView()
 
     // Devices section
     private let devicesTitleLabel = HubTheme.makeLabel("", size: 12, weight: .semibold, color: .secondaryLabelColor)
@@ -229,7 +230,7 @@ final class HubViewController: NSViewController {
 
         // Share section
         permissionsBanner = PermissionsBanner { [weak self] kind in self?.model.requestPermission(kind) }
-        let shareCardContent = HubTheme.makeStack([tailscaleCard.view, directCard.view], orientation: .vertical, alignment: .width, spacing: 0)
+        let shareCardContent = HubTheme.makeStack([tailscaleCard.view, directCard.view, remembered.view], orientation: .vertical, alignment: .width, spacing: 0)
         shareCard.addSubview(shareCardContent)
         shareCardContent.pinEdges(to: shareCard, inset: 16)
 
@@ -857,6 +858,7 @@ final class HubViewController: NSViewController {
         directCard.onToggleEnabled = { [weak self] in self?.model.setDirectEnabled($0) }
         directCard.onSelectAddress = { [weak self] in self?.model.selectedDirectAddress = $0 }
         directCard.onCopyLink = { [weak self] in self?.model.copyDirectURL() }
+        remembered.onRemove = { [weak self] in self?.model.removeDevice($0) }
         directCard.onRotateToken = { [weak self] in self?.model.rotateDirectToken() }
         directCard.onCopyErrorForAI = { [weak self] in self?.model.copyTroubleshootingForAI(.direct) }
         directCard.onSetPort = { [weak self] port, done in
@@ -884,7 +886,13 @@ final class HubViewController: NSViewController {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.rootView.refreshThemeTree() }
         }
-        observers = [langObs, updObs, a11yObs]
+        let pairingObs = NotificationCenter.default.addObserver(forName: .tailRemotePairingChanged, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.render(self.model.makeState())
+            }
+        }
+        observers = [langObs, updObs, a11yObs, pairingObs]
         #if CC_UNIFIED
         observers.append(NotificationCenter.default.addObserver(forName: HostBook.didChange, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.renderRecents() }
@@ -941,6 +949,8 @@ final class HubViewController: NSViewController {
             } else {
                 directCard.update(state: state, lang: lang)
             }
+            remembered.update(devices: state.rememberedDevices,
+                              passcode: showTailscale && state.directEnabled ? DirectNetworkConfig.displayCode(state.directToken) : nil)
         }
 
         // Devices section

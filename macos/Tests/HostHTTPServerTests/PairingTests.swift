@@ -155,6 +155,113 @@ final class PairingTests: SettingsIsolatedTestCase {
     }
 
     @MainActor
+    func testPasscodeLoginIsRememberedOnlyWhenEveryConditionHolds() async throws {
+        let host = HostController(displays: PlatformDisplays(settingsURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)))
+        host.directConfig = DirectNetworkConfig(enabled: true, port: 7444, token: "A3K9M7")
+        var prompts = 0, notices = 0
+        let center = NotificationCenter.default
+        let observers = [
+            center.addObserver(forName: .tailRemotePairingPending, object: host, queue: nil) { _ in prompts += 1 },
+            center.addObserver(forName: .tailRemotePairingChanged, object: host, queue: nil) { note in
+                if note.userInfo?["action"] as? String == "remembered" { notices += 1 }
+            }
+        ]
+        defer { observers.forEach(center.removeObserver) }
+        func call(_ method: String, _ path: String, _ body: [String: Any]? = nil, direct: Bool = true, local: Bool = false,
+                  headers: [String: String] = [:]) async throws -> (status: Int, json: [String: Any]) {
+            let data = try body.map { try JSONSerialization.data(withJSONObject: $0) } ?? Data()
+            let response = await host.handle(HostRequest(method: method, path: path, body: data, local: local, direct: direct, directToken: nil,
+                                                         clientIP: "192.168.1.8", hostHeader: "host", headers: headers))
+            return (response.status, try JSONSerialization.jsonObject(with: response.body) as? [String: Any] ?? [:])
+        }
+        /// 走一遍 request → reveal，返回 reveal 的响应。
+        func pair(_ id: String, key: Curve25519.Signing.PrivateKey = .init(), passcode: Any? = "a3k-9m7", skew: Double = 0,
+                  direct: Bool = true, headers: [String: String] = [:]) async throws -> (status: Int, json: [String: Any]) {
+            let publicKey = key.publicKey.rawRepresentation.base64EncodedString(), nonce = Data(repeating: 9, count: 32)
+            let request = try await call("POST", "/api/pairing/request", [
+                "deviceID": id, "name": id, "publicKey": publicKey,
+                "commitment": PairingStore.pairingCommitment(clientPublicKey: publicKey, clientNonce: nonce)], direct: direct)
+            var body: [String: Any] = ["nonce": nonce.base64EncodedString(), "timestamp": Date().timeIntervalSince1970 + skew]
+            body["passcode"] = passcode
+            return try await call("POST", "/api/pairing/\(try XCTUnwrap(request.json["requestID"] as? String))/reveal", body, direct: direct, headers: headers)
+        }
+        func reason(_ r: (status: Int, json: [String: Any])) -> String? {
+            r.status == 200 && r.json["trusted"] as? Bool == false ? r.json["reason"] as? String : nil
+        }
+
+        let direct = try await call("GET", "/api/status"), tailnet = try await call("GET", "/api/status", direct: false)
+        XCTAssertEqual(direct.json["pairingByPasscode"] as? Bool, true)
+        XCTAssertNil(tailnet.json["pairingByPasscode"], "Tailscale 访问没有核对过口令")
+
+        var refused = [try await reason(pair("wrong-code-1", passcode: "B3K9M7")), try await reason(pair("empty-code-1", passcode: "")),
+                       try await reason(pair("clock-ahead-1", skew: 75)), try await reason(pair("clock-behind-1", skew: -75)),
+                       try await reason(pair("tailnet-dev-1", direct: false))]
+        XCTAssertEqual(refused, ["passcode", "passcode", "clock", "clock", "unavailable"])
+        let malformed = try await pair("bad-type-1", passcode: 123456)
+        XCTAssertEqual(malformed.status, 400)
+        XCTAssertTrue(host.pairedDevices.isEmpty)
+        XCTAssertEqual(prompts, 0, "带口令的请求不弹核对窗口")
+
+        let key = Curve25519.Signing.PrivateKey()
+        let trusted = try await pair("phone-0001", key: key)
+        XCTAssertEqual(trusted.status, 200)
+        XCTAssertEqual(trusted.json["trusted"] as? Bool, true)
+        XCTAssertEqual(host.pairedDevices.map(\.id), ["phone-0001"])
+        let again = try await pair("phone-0001", key: key)
+        XCTAssertEqual(again.json["trusted"] as? Bool, true)
+        XCTAssertEqual(notices, 1, "同一台设备再次输口令不重复提示")
+
+        // 换一把密钥冒用同一个编号，不能顶替原来的设备。
+        refused = [try await reason(pair("phone-0001"))]
+        XCTAssertEqual(refused, ["device"])
+        XCTAssertEqual(host.pairedDevices.first?.publicKey, key.publicKey.rawRepresentation.base64EncodedString())
+
+        // 不带口令仍走核对流程。
+        let legacy = try await pair("old-client-1", passcode: nil)
+        XCTAssertNil(legacy.json["trusted"])
+        XCTAssertEqual(prompts, 1)
+        XCTAssertEqual(host.pairedDevices.count, 1)
+
+        // 重置口令后旧口令不能再被记住；重置时可以保留或移除已记住的设备。
+        var failure: String?
+        await withCheckedContinuation { done in host.resetPasscode { failure = $0; done.resume() } }
+        XCTAssertNil(failure)
+        XCTAssertEqual(host.pairedDevices.count, 1)
+        refused = [try await reason(pair("late-comer-1"))]
+        XCTAssertEqual(refused, ["passcode"])
+        await withCheckedContinuation { done in host.resetPasscode(thenForget: { host.revokeAllPairings() }) { failure = $0; done.resume() } }
+        XCTAssertNil(failure)
+        XCTAssertTrue(host.pairedDevices.isEmpty)
+
+        host.directConfig.enabled = false
+        refused = [try await reason(pair("disabled-dev-1", passcode: host.directConfig.token))]
+        XCTAssertEqual(refused, ["unavailable"])
+    }
+
+    @MainActor
+    func testRememberFailsClosedWhenTheKeychainCannotSave() async throws {
+        let identity = try JSONSerialization.data(withJSONObject: [
+            "privateKey": Curve25519.Signing.PrivateKey().rawRepresentation.base64EncodedString(), "devices": []])
+        let store = PairingStore(storage: .init(read: { (errSecSuccess, identity) }, add: { _ in errSecSuccess }, update: { _ in errSecInteractionNotAllowed }))
+        await store.load()
+        let host = HostController(displays: PlatformDisplays(settingsURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)), pairing: store)
+        host.directConfig = DirectNetworkConfig(enabled: true, port: 7444, token: "A3K9M7")
+        let publicKey = Curve25519.Signing.PrivateKey().publicKey.rawRepresentation.base64EncodedString(), nonce = Data(repeating: 9, count: 32)
+        func post(_ path: String, _ body: [String: Any]) async throws -> [String: Any] {
+            let response = await host.handle(HostRequest(method: "POST", path: path, body: try JSONSerialization.data(withJSONObject: body), local: false,
+                                                         direct: true, directToken: nil, clientIP: "192.168.1.8", hostHeader: "host"))
+            return try JSONSerialization.jsonObject(with: response.body) as? [String: Any] ?? [:]
+        }
+        let pending = try await post("/api/pairing/request", ["deviceID": "phone-0001", "name": "手机", "publicKey": publicKey,
+            "commitment": PairingStore.pairingCommitment(clientPublicKey: publicKey, clientNonce: nonce)])
+        let result = try await post("/api/pairing/\(try XCTUnwrap(pending["requestID"] as? String))/reveal",
+                                    ["nonce": nonce.base64EncodedString(), "passcode": "A3K9M7", "timestamp": Date().timeIntervalSince1970])
+        XCTAssertEqual(result["trusted"] as? Bool, false)
+        XCTAssertEqual(result["reason"] as? String, "storage")
+        XCTAssertTrue(store.devices.isEmpty)
+    }
+
+    @MainActor
     func testRevocationSessionFilterOnlyClosesTheRevokedPairingDevice() {
         XCTAssertTrue(MediaEngine.sessionMatchesPairing("device-a", revokedDeviceID: "device-a"))
         XCTAssertFalse(MediaEngine.sessionMatchesPairing("device-b", revokedDeviceID: "device-a"))

@@ -8,6 +8,21 @@
 
 主机本地 UI 读取 `GET /api/pairing` 的 `pending` 数组。用户核对设备名和指纹后，主机本地调用 `POST /api/pairing/<requestID>/confirm`，可带上确认码。只有本机请求可以确认或撤销，远程控制端不能替用户点击确认。
 
+## 用口令登录后直接记住
+
+直连（局域网口令）访问的 `GET /api/status` 带 `pairingByPasscode: true` 时，控制端可以在 `/reveal` 的请求体里再带上用户这次输入的 `passcode` 和当前 Unix 秒数 `timestamp`。主机照常核对承诺，再检查以下条件，全部满足就直接设为可信，不弹核对窗口：
+
+- 请求来自直连，靠口令登录，没有设备签名头；
+- 口令与主机当前口令一致；
+- 时间相差不超过 60 秒；
+- 设备编号还没有被记住，或已记住且公钥相同。
+
+响应为 `{"requestID","revealed":true,"trusted":true}`。不满足时 `trusted` 为 `false`，`reason` 是 `passcode`、`clock`、`device`、`storage` 或 `unavailable`，请求随即作废，控制端照常用口令连接。口令 cookie 的值就是口令，主机分不出新旧登录，所以必须由控制端明确带上 `passcode`；网页端不带，不会被记住。没有 `passcode` 的请求仍走上面的核对流程，Tailscale 访问也是。
+
+控制端应在发 offer 之前完成这一步，会话才归到这台设备，移除时才能断开。
+
+记住新设备后，主机发布 `TailRemotePairingChanged`，`action` 为 `remembered`，界面必须提示用户。知道口令的人连一次就会被长期记住，重置口令并不会移除它们，所以重置时默认同时移除所有已记住的设备。直连是普通 HTTP，同一网络里能抓包的人也能看到口令。
+
 ## 存储与后续证明
 
 主机的 Curve25519 私钥和受信任控制端公钥存放在 Keychain，使用 `ThisDeviceOnly` 可访问级别。控制端的设备私钥、设备 ID 和主机公钥同样存放在控制端 Keychain，Keychain account 使用主机公钥的完整 SHA-256 指纹，不使用主机 URL。地址变化只要主机指纹不变就继续信任。文件设置、URL、二维码和日志不保存私钥、长期口令或完整配对 URL。

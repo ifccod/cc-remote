@@ -138,6 +138,9 @@ struct tr_host {
     bool pair_stop;
     atomic_bool pair_dismiss;
     char pair_asking[CC_PAIR_REQUEST_CAP];
+    struct { char id[CC_PAIR_ID_CAP], name[CC_PAIR_NAME_CAP]; } pair_news[8]; /* remembered, not yet announced */
+    size_t pair_news_count;
+    bool pair_announcing;
     cc_pairing_t pair;
 };
 
@@ -193,9 +196,11 @@ tr_host_proof_t tr_host_check_proof(tr_host_t *host, const tailhttp_req_t *req);
 bool tr_host_device_is_paired(tr_host_t *host, const char *device_id);
 bool tr_host_sign_answer(tr_host_t *host, const char *session_id, const char *offer, const char *answer,
                          const char *request_nonce, char out[CC_B64_64]);
-void tr_host_write_pairing_status(tr_host_t *host, tr_jb_t *jb);
+void tr_host_write_pairing_status(tr_host_t *host, tr_jb_t *jb, bool direct);
+/* After the passcode was replaced. False if one could not be removed. */
+bool tr_host_forget_devices(tr_host_t *host);
 void tr_host_handle_pairing(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req,
-                            bool local, const char *paired_device);
+                            bool local, bool direct, const char *paired_device);
 
 /* tr_host_sessions.c */
 bool tr_host_parse_valid_fps(const tr_jv_t *v, int *out);

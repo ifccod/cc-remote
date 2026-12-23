@@ -33,6 +33,7 @@ struct HubState: Equatable {
     let directError: String?
     let directCopied: Bool
     let shareTab: HubViewModel.ShareTab
+    let rememberedDevices: [PairingDevice]
     let aiCopiedTarget: AICopyTarget?
     let updaterState: AppUpdater.State
     let appVersion: String
@@ -265,6 +266,7 @@ final class HubViewModel {
             directError: directError,
             directCopied: directCopied,
             shareTab: shareTab,
+            rememberedDevices: host.pairedDevices,
             aiCopiedTarget: aiCopiedTarget,
             updaterState: updater.state,
             appVersion: updater.currentVersion
@@ -479,12 +481,11 @@ final class HubViewModel {
     }
 
     func rotateDirectToken() {
-        host.updateDirect(rotateToken: true) { [weak self] result in
-            if case .failure(let error) = result {
-                NSLog("TailRemote Direct Network: %@", error.localizedDescription)
-            }
-            self?.refreshLocal()
-        }
+        PairingPrompt.confirmReset(host: host) { [weak self] in self?.refreshLocal() }
+    }
+
+    func removeDevice(_ device: PairingDevice) {
+        PairingPrompt.confirmRemoval(of: device, host: host) { [weak self] in self?.refreshLocal() }
     }
 
     func setDirectPort(_ port: UInt16, completion: @escaping @MainActor (String?) -> Void) {

@@ -67,6 +67,11 @@ struct DirectNetworkConfig: Equatable, Sendable {
         return String(decoding: out, as: UTF8.self)
     }
 
+    /// 给人看的口令，中间加横线。旧的长口令返回 nil。
+    static func displayCode(_ token: String) -> String? {
+        isShortToken(token) ? token.prefix(3) + "-" + token.suffix(3) : nil
+    }
+
     static func tokenMatches(_ candidate: String, expected: String) -> Bool {
         if isShortToken(expected) {
             return constantTimeEqual(normalizeShortCandidate(candidate), expected)

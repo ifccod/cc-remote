@@ -563,6 +563,26 @@ int cc_pair_confirm(cc_pairing_t *p, cc_pair_time_t now, const char *id, const c
     return status;
 }
 
+const char *cc_pair_remember(cc_pairing_t *p, cc_pair_time_t now, const char *id, double timestamp, const cc_pair_device_t **fresh)
+{
+    const char *why = NULL;
+    const cc_pair_device_t *device = NULL;
+    double skew = (double)now.unix_s - timestamp;
+    *fresh = NULL;
+    cc_pair_pending_t *item = find_pending(p, id);
+    if (!item || !item->revealed) return "unavailable";
+    const cc_pair_device_t *known = cc_pair_find(p, item->device_id);
+    bool is_new = !known;
+    /* With the clocks this far apart every signed request would be refused; NaN fails too. */
+    if (!(skew >= -CC_PAIR_CLOCK_SKEW_S && skew <= CC_PAIR_CLOCK_SKEW_S)) why = "clock";
+    /* Device IDs travel in clear on the LAN: another key must not take over a remembered device. */
+    else if (known && crypto_verify32(known->key, item->key)) why = "device";
+    else if (cc_pair_confirm(p, now, id, NULL, &device) != 200) why = "storage";
+    if (why) cc_pair_reject(p, id);
+    else if (is_new) *fresh = device;
+    return why;
+}
+
 bool cc_pair_reject(cc_pairing_t *p, const char *id)
 {
     cc_pair_pending_t *item = find_pending(p, id);

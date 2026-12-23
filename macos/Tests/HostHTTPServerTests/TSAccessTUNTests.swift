@@ -212,7 +212,7 @@ final class TSAccessTUNTests: SettingsIsolatedTestCase {
                 selectedDirectAddress: "",
                 directError: nil,
                 directCopied: false,
-                shareTab: .tailscale,
+                shareTab: .tailscale, rememberedDevices: [],
                 aiCopiedTarget: nil,
                 updaterState: .idle,
                 appVersion: "2.1.0"

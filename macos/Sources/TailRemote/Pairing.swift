@@ -7,7 +7,7 @@ extension Notification.Name {
     static let tailRemotePairingChanged = Notification.Name("TailRemotePairingChanged")
 }
 
-struct PairingDevice: Codable, Sendable {
+struct PairingDevice: Codable, Equatable, Sendable {
     let id: String
     var name: String
     let publicKey: String
@@ -34,7 +34,8 @@ final class PairingStore {
     private(set) var loading = false
     var ready: Bool { state != nil }
     var status: String { ready ? "ready" : (loading ? "loading" : "unavailable") }
-    private static let maxClockSkew: TimeInterval = 60
+    static let maxDevices = 64 // 与 shared/cc_pairing.h 一致
+    static let maxClockSkew: TimeInterval = 60
     private static let nonceTTL: TimeInterval = maxClockSkew * 2 + 5
     private var recentNonces: [String: UInt64] = [:]
     var nowProvider: () -> (Date, UInt64) = {
@@ -106,6 +107,7 @@ final class PairingStore {
     func add(_ device: PairingDevice) -> Bool {
         guard var next = state else { return false }
         next.devices.removeAll { $0.id == device.id }
+        guard next.devices.count < Self.maxDevices else { return false }
         next.devices.append(device)
         return save(next)
     }
@@ -114,6 +116,12 @@ final class PairingStore {
     func revoke(id: String) -> Bool {
         guard var next = state, next.devices.contains(where: { $0.id == id }) else { return false }
         next.devices.removeAll { $0.id == id }
+        return save(next)
+    }
+
+    func revokeAll() -> Bool {
+        guard var next = state else { return false }
+        next.devices.removeAll()
         return save(next)
     }
 
