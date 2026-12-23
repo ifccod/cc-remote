@@ -212,7 +212,40 @@ private final class PairingHost: URLProtocol {
         let after = at("https://\(tailnet):7443")
         _ = try await after.load("")
         precondition(!gone.isTrusted && !after.isTrusted, "已被移除的记录没有删掉")
-        print("用口令登录后自动记住：成功、拒绝、应答丢失、被移除后换地址都通过")
+        // 自动选的地址：不是那台主机就不用，也不删已有的配对。
+        let (home, _) = try await run(yes)
+        let mine = home.identity!, spare = URL(string: "http://spare.pairing.invalid:7444")!
+        precondition(HostAPI.remembers(mine) && !HostAPI.remembers("unknown"))
+        func refused(_ api: HostAPI) async -> String? {
+            do { _ = try await api.load(""); return nil } catch { return (error as? ViewerError)?.code }
+        }
+        let same = await refused(HostAPI(spare, expecting: mine, configuration: config))
+        precondition(same == nil, "同一台主机的另一个地址用不了")
+        denial = revoked
+        let stranger = await refused(HostAPI(spare, expecting: mine, configuration: config))
+        precondition(stranger == "pairing_revoked" && HostAPI.remembers(mine), "别的设备说不认识，就把配对删了")
+        denial = nil
+        let real = key
+        key = Curve25519.Signing.PrivateKey()
+        let other = await refused(HostAPI(spare, expecting: mine, configuration: config))
+        precondition(other == "identity" && HostAPI.remembers(mine), "地址换成别的主机后仍连上去")
+        key = real
+        let unknown = await refused(HostAPI(spare, expecting: "unknown", configuration: config))
+        precondition(unknown == "identity", "没记住的主机也自动连了")
+        home.forgetPairing()
+        // 选线路：局域网优先，稍慢也等一下；太慢或不通就用 Tailscale。
+        let lan = "http://192.168.1.5:7444", tail = "https://\(tailnet):7443"
+        func pick(_ delay: Double, _ lanUp: Bool = true, tailUp: Bool = true) async -> (String?, Double) {
+            let start = Date()
+            let best = await Routes.race([tail, lan]) { origin in
+                if origin == lan { try? await Task.sleep(nanoseconds: UInt64(delay * 1e9)) }
+                return (origin == lan ? lanUp : tailUp) ? .online(ms: nil) : .offline
+            }.first?.origin
+            return (best, Date().timeIntervalSince(start))
+        }
+        let near = await pick(0.2), slow = await pick(5), away = await pick(0.1, false), only = await pick(1, tailUp: false), none2 = await pick(0, false, tailUp: false)
+        precondition(near.0 == lan && slow.0 == tail && (0.5...2).contains(slow.1) && away.0 == tail && away.1 < 0.5 && only.0 == lan && none2.0 == nil, "选线路错误")
+        print("用口令登录后自动记住：成功、拒绝、应答丢失、被移除后换地址都通过；自动选地址时核对身份、不删配对，局域网优先")
     }
 }
 

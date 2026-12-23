@@ -35,10 +35,10 @@ public struct HostSettings: Codable, Equatable {
     public init() {}
 }
 
-/// 连过或设置过的主机。只记地址、名称和设置，不记口令。
+/// 连过或设置过的主机。只记地址、名称和设置，不记口令。一台主机一条，可以有多个地址。
 public struct KnownHost: Codable, Equatable {
     public struct Screen: Codable, Equatable { public let id, name: String }
-    public let origin: String
+    public var origin: String // 上次用的地址
     public var name = ""
     public var platform: String?
     public var lastConnected: Date? // 空表示只改过设置，还没连上过
@@ -46,6 +46,100 @@ public struct KnownHost: Codable, Equatable {
     public var screens: [Screen]?
     public var paired: Bool?        // 上次连接时是否已配对，只用于显示
     public var askedPairing: Bool?  // 已经提示过一次配对
+    public var fingerprint: String? // 核实过的主机公钥指纹，以此认出是同一台；没记住的 HTTP 主机没有
+    public var others: [String]?    // 连上过的其他地址
+    public var lan: [String]?       // 主机自己报的局域网地址，不一定连过
+
+    public var used: [String] { Self.unique([origin] + (others ?? [])) }
+    public var origins: [String] { Self.unique(used + (lan ?? [])) }
+    private static func unique(_ list: [String]) -> [String] { var seen = Set<String>(); return list.filter { seen.insert($0).inserted } }
+
+    /// 并入同一台主机的另一条记录，已有的内容以自己的为准。
+    fileprivate mutating func absorb(_ old: KnownHost) {
+        others = Self.unique(used + old.used).filter { $0 != origin }
+        if name.isEmpty { name = old.name }
+        platform = platform ?? old.platform
+        lastConnected = [lastConnected, old.lastConnected].compactMap { $0 }.max()
+        settings = settings ?? old.settings
+        screens = screens ?? old.screens
+        askedPairing = askedPairing ?? old.askedPairing
+        lan = lan ?? old.lan
+    }
+
+    /// 旧版本每个地址各记一条，按指纹合起来，以最近用过的为准。
+    static func merged(_ list: [KnownHost], prints: [String: String]) -> [KnownHost] {
+        var out: [KnownHost] = []
+        for var host in list.sorted(by: { ($0.lastConnected ?? .distantPast) > ($1.lastConnected ?? .distantPast) }) {
+            // 没记住的 HTTP 主机，指纹只是它自己说的，不能用来合并。
+            if host.fingerprint == nil, host.paired == true || host.origin.hasPrefix("https:") { host.fingerprint = prints[host.origin] }
+            if let print = host.fingerprint, let i = out.firstIndex(where: { $0.fingerprint == print }) { out[i].absorb(host) } else { out.append(host) }
+        }
+        return out
+    }
+
+    /// 刚连上的排到最前。这个地址从此只属于它，别的主机若只有这一个地址就去掉。
+    static func recorded(_ new: KnownHost, in list: [KnownHost]) -> [KnownHost] {
+        var new = new, rest: [KnownHost] = []
+        for var host in list {
+            let same = new.fingerprint != nil && host.fingerprint == new.fingerprint
+                || host.origin == new.origin && (host.fingerprint == nil || new.fingerprint == nil)
+                || new.fingerprint != nil && host.fingerprint == nil && host.name == new.name && new.lan?.contains(host.origin) == true
+            if same { new.absorb(host); continue }
+            host.others = host.others?.filter { $0 != new.origin }
+            if host.origin == new.origin {
+                guard let next = host.others?.first else { continue }
+                (host.origin, host.others) = (next, Array(host.others!.dropFirst()))
+            }
+            rest.append(host)
+        }
+        return [new] + rest
+    }
+}
+
+/// 选线路：局域网优先，其次 Tailscale，再次其他。
+public enum Routes {
+    static func rank(_ origin: String) -> Int {
+        guard let url = URL(string: origin), let host = url.host else { return 2 }
+        if Tailnet.matches(host) { return 1 }
+        let n = host.split(separator: ".", omittingEmptySubsequences: false).map { UInt8($0) }
+        guard n.count == 4, let a = n[0], let b = n[1], n[2] != nil, n[3] != nil else { return 2 }
+        if a == 100, (64...127).contains(b) { return 1 }
+        return url.scheme == "http" && (a == 10 || a == 192 && b == 168 || a == 172 && (16...31).contains(b)) ? 0 : 2
+    }
+    public static func name(_ origin: String) -> String? { [0: "局域网", 1: "Tailscale"][rank(origin)] }
+
+    /// 主机报来的地址，只收局域网的。
+    static func lan(_ urls: [String]) -> [String] {
+        Array(urls.compactMap { try? Endpoint($0, code: "") }.filter { $0.token.isEmpty }.map(\.origin.absoluteString).filter { rank($0) == 0 }.prefix(8))
+    }
+
+    /// 主面板显示用：局域网里能连就报局域网。Tailscale 没有单独查，不知道时是空的。
+    public static func reach(_ host: KnownHost) async -> (reach: HostBook.Reach, route: String?)? {
+        if host.paired == true, let hit = await race(host.origins.filter { rank($0) == 0 }).first { return (hit.reach, name(hit.origin)) }
+        if host.used.contains(where: { rank($0) == 1 }) { return nil }
+        return await HostBook.probe(host.origin).map { ($0, $0 == .offline ? nil : name(host.origin)) }
+    }
+
+    /// 能连的地址，最该用的在前；都没应答就是空的。别的线路先应答时，最多再等局域网 grace 秒。
+    public static func race(_ origins: [String], grace: Double = 0.6,
+                            probe: @escaping @Sendable (String) async -> HostBook.Reach = { await HostBook.probe($0) ?? .online(ms: nil) }) async -> [(origin: String, reach: HostBook.Reach)] {
+        var found: [(origin: String, reach: HostBook.Reach)] = [], lanLeft = origins.filter { rank($0) == 0 }.count
+        await withTaskGroup(of: (String, HostBook.Reach)?.self) { group in
+            for origin in origins { group.addTask { (origin, await probe(origin)) } }
+            for await result in group {
+                guard let (origin, reach) = result else { break } // 等够了
+                if rank(origin) == 0 { lanLeft -= 1 }
+                if reach != .offline {
+                    if found.isEmpty, rank(origin) > 0 { group.addTask { try? await Task.sleep(nanoseconds: UInt64(grace * 1e9)); return nil } }
+                    found.append((origin, reach))
+                    if rank(origin) == 0 { break }
+                }
+                if lanLeft == 0, !found.isEmpty { break }
+            }
+            group.cancelAll()
+        }
+        return found.sorted { rank($0.origin) < rank($1.origin) }
+    }
 }
 
 @MainActor public enum HostBook {
@@ -63,21 +157,34 @@ public struct KnownHost: Codable, Equatable {
         all.filter { $0.lastConnected != nil }.sorted { $0.lastConnected! > $1.lastConnected! }
     }
     public static func origin(_ address: String) -> String? { (try? Endpoint(address, code: ""))?.origin.absoluteString }
-    public static func host(_ origin: String) -> KnownHost? { all.first { $0.origin == origin } }
+    public static func host(_ origin: String) -> KnownHost? { all.first { $0.used.contains(origin) } }
     /// 没有记录时用默认值：画质为“均衡”。
     public static func settings(for origin: String) -> HostSettings { host(origin)?.settings ?? HostSettings() }
 
     public static func update(_ origin: String, _ change: (inout KnownHost) -> Void) {
         var list = all
-        let old = list.first { $0.origin == origin }
+        let old = list.first { $0.used.contains(origin) }
         var next = old ?? KnownHost(origin: origin)
         change(&next)
         guard next != old else { return }
-        list.removeAll { $0.origin == origin }
+        list.removeAll { $0.used.contains(origin) }
         list.insert(next, at: 0)
         store(Array(list.prefix(40)))
     }
-    public static func remove(_ origin: String) { store(all.filter { $0.origin != origin }) }
+    /// 连上之后记下来，和同一台主机的其他地址合成一条。fingerprint 只能给核实过的。
+    static func record(_ origin: String, fingerprint: String?, lan: [String], _ change: (inout KnownHost) -> Void) {
+        var next = KnownHost(origin: origin)
+        (next.fingerprint, next.lan) = (fingerprint, lan)
+        change(&next)
+        store(Array(KnownHost.recorded(next, in: all).prefix(40)))
+    }
+    /// 升级后合并一次旧记录。
+    public static func merge() {
+        let prints = UserDefaults.standard.dictionary(forKey: "CCRemoteViewer.hostFingerprintByOrigin") as? [String: String] ?? [:]
+        let old = all, next = KnownHost.merged(old, prints: prints)
+        if next.count != old.count || next.contains(where: { host in host.fingerprint != old.first { $0.origin == host.origin }?.fingerprint }) { store(next) }
+    }
+    public static func remove(_ origin: String) { store(all.filter { !$0.used.contains(origin) }) }
     public static func forgetPairing(_ origin: String) {
         guard let url = URL(string: origin) else { return }
         HostAPI(url).forgetPairing()
@@ -128,6 +235,24 @@ public struct KnownHost: Codable, Equatable {
         precondition(settings(for: "a").quality == .sharp && recents.first?.origin == "a", "再次连接后设置丢失")
         remove("a")
         precondition(settings(for: "a").quality == .balanced && all.count == 2, "删除记录失败")
+        // 一台主机多个地址
+        let home = "http://192.168.1.5:7444", tail = "https://box.example.ts.net:7443", other = "http://10.0.0.9:7444"
+        func known(_ origin: String, _ name: String, _ at: Double, paired: Bool = false) -> KnownHost {
+            var h = KnownHost(origin: origin); (h.name, h.lastConnected, h.paired) = (name, Date(timeIntervalSince1970: at), paired); return h
+        }
+        let split = [known(home, "书房", 1, paired: true), known(tail, "书房", 3), known(other, "书房", 2)]
+        let one = KnownHost.merged(split, prints: [home: "f", tail: "f", other: "f"])
+        precondition(one.map(\.used) == [[tail, home], [other]], "旧记录合并错误，或把没核实的也合了")
+        precondition(KnownHost.merged(one, prints: [:]) == one)
+        store(one)
+        record(home, fingerprint: "f", lan: [home]) { $0.name = "书房" }
+        precondition(all.count == 2 && host(tail)?.used == [home, tail] && host(tail)?.lastConnected != nil, "换地址连上后没有合在一起")
+        record(home, fingerprint: "g", lan: []) { $0.name = "别家" }
+        precondition(host(home)?.name == "别家" && host(tail)?.used == [tail], "地址换了主人后没有分开")
+        record(tail, fingerprint: "f", lan: [other]) { $0.name = "书房" }
+        precondition(host(other)?.fingerprint == "f" && all.count == 2, "没记住时的旧记录没有合进来")
+        precondition([home, "http://172.16.0.1:7444", tail, "http://100.64.0.1:7444", "http://172.32.0.1", "https://10.0.0.1", "http://8.8.8.8"].map(Routes.rank) == [0, 0, 1, 1, 2, 2, 2])
+        precondition(Routes.lan([home, "192.168.1.6", "http://8.8.8.8:7444", "http://10.0.0.1:7444/t/abc", tail]) == [home, "http://192.168.1.6:7444"], "只能收局域网地址")
     }
 }
 

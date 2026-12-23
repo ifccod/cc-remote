@@ -28,7 +28,11 @@ enum RemoteAction: String, CaseIterable {
 
 final class RemoteInput {
     static let languageKeyCode: UInt16 = 57
-    var send: (Data, Bool) -> Void = { _, _ in }
+    var send: (Data, Bool) -> Void {
+        get { { [weak self] in self?.lastUse = ProcessInfo.processInfo.systemUptime; self?.wire($0, $1) } }
+        set { wire = newValue }
+    }
+    private var wire: (Data, Bool) -> Void = { _, _ in }
     /// Capabilities advertised by the host. An empty set means an older host.
     var inputFeatures: Set<String> = []
     var macOSHost = false { didSet { languageKeyUsed = false } }
@@ -36,6 +40,9 @@ final class RemoteInput {
     private var languageKeyUsed = false
     private var keys = Set<UInt16>()
     private var buttons = Set<UInt8>()
+    private(set) var lastUse = -Double.infinity
+    /// 没按着任何键，而且几秒没有操作。
+    var idle: Bool { keys.isEmpty && buttons.isEmpty && ProcessInfo.processInfo.systemUptime - lastUse > 3 }
     private var seq: UInt32 = 0
     private var x: UInt16 = 0, y: UInt16 = 0
     private var pinch: CGPoint?

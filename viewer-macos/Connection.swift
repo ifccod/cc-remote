@@ -176,6 +176,15 @@ struct Host: Decodable {
 
     struct Session: Decodable { let id, connectionState: String? }
     let sessions: [Session]?
+    struct Direct: Decodable { struct Address: Decodable { let url: String? }; let enabled: Bool?; let addresses: [Address]? }
+    struct Card: Decodable { let ip: String? }
+    let direct: Direct?, lan: [Card]?
+
+    /// 主机报的局域网地址。Linux 主机不报直连地址，用网卡地址加默认端口。
+    var lanOrigins: [String] {
+        if let direct { return direct.enabled == false ? [] : Routes.lan((direct.addresses ?? []).compactMap(\.url)) }
+        return Routes.lan((lan ?? []).compactMap(\.ip))
+    }
 
     /// 另一台设备是否正连着这台主机。主机只留一个控制端，这时自动重连会把对方挤下线。
     /// 只认 connected：应答丢失时，主机上可能留着我们自己没连成的会话。
@@ -295,7 +304,7 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
 let hostIdentityChanged = "主机身份与配对时不一致，可能是主机重装了 CC 远程，也可能有设备在冒充它。请先到主机上确认设备列表或重新配对。"
 
 final class HostAPI {
-    private let origin: URL
+    let origin: URL
     private var tailnetAddress: String?
     private var isTailnet: Bool { origin.scheme == "https" && Tailnet.matches(origin.host ?? "") }
     private let session: URLSession
@@ -309,9 +318,19 @@ final class HostAPI {
     /// 用口令登录就会被主机记住，不用另外配对。
     private(set) var remembers = false
     private(set) var inputFeatures: Set<String> = []
-    init(_ origin: URL, configuration: URLSessionConfiguration = .ephemeral) {
+    let expected: String? // 自动选的地址必须是这台主机，而且只用已存的配对登录，不发口令
+    var identity: String? { hostFingerprint }
+    static func remembers(_ fingerprint: String) -> Bool { ViewerPairingKeychain.load(hostFingerprint: fingerprint)?.trusted == true }
+
+    init(_ origin: URL, expecting fingerprint: String? = nil, configuration: URLSessionConfiguration = .ephemeral) {
         self.origin = origin
+        expected = fingerprint
         session = URLSession(configuration: configuration, delegate: NoRedirect(), delegateQueue: nil)
+        if let fingerprint {
+            hostFingerprint = fingerprint
+            pairing = ViewerPairingKeychain.load(hostFingerprint: fingerprint)
+            return
+        }
         let mappings = UserDefaults.standard.dictionary(forKey: "CCRemoteViewer.hostFingerprintByOrigin") as? [String: String]
         hostFingerprint = mappings?[origin.absoluteString]
         if let hostFingerprint { pairing = ViewerPairingKeychain.load(hostFingerprint: hostFingerprint) }
@@ -413,6 +432,7 @@ final class HostAPI {
     }
 
     func load(_ token: String) async throws -> Host {
+        precondition(expected == nil || token.isEmpty, "自动选的地址不能发口令")
         if isTailnet, let host = origin.host {
             guard token.isEmpty else { throw ViewerError("Tailscale HTTPS 无需口令。") }
             tailnetAddress = await withCheckedContinuation { continuation in
@@ -427,6 +447,7 @@ final class HostAPI {
         }
         var signer = pairing?.trusted == true ? pairing?.deviceID : nil
         var host = try JSONDecoder().decode(Host.self, from: try await status(hasPassword: !token.isEmpty))
+        if let expected, host.pairingHostFingerprint != expected || pairing?.trusted != true { throw ViewerError(hostIdentityChanged, code: "identity") }
         inputFeatures = Set(host.inputFeatures ?? [])
         remembers = !token.isEmpty && host.pairingSupported == true && host.pairingByPasscode == true
         if let fingerprint = host.pairingHostFingerprint {
@@ -457,9 +478,9 @@ final class HostAPI {
     private func status(hasPassword: Bool) async throws -> Data {
         do {
             return try await request("api/status")
-        } catch let error as ViewerError where error.code == "pairing_revoked" && (hasPassword || isTailnet) {
+        } catch let error as ViewerError where expected == nil && error.code == "pairing_revoked" && (hasPassword || isTailnet) {
             forgetPairing()
-        } catch let error as ViewerError where error.code == "pairing_invalid" && isTailnet {
+        } catch let error as ViewerError where expected == nil && error.code == "pairing_invalid" && isTailnet {
             // 主机没说清是移除了还是时间不对，只是这次不用，不删记录。
             (pairing, distrusted) = (nil, true)
         }
@@ -571,7 +592,7 @@ final class HostAPI {
         guard hasTrustedPairing else { return }
         guard let signature, let raw = pairing?.hostPublicKey.flatMap({ Data(base64Encoded: $0) }),
               let requestNonce, !requestNonce.isEmpty else {
-            throw ViewerError(hostIdentityChanged)
+            throw ViewerError(hostIdentityChanged, code: "identity")
         }
         try Self.verifyHostIdentitySignature(publicKey: raw, sessionID: sessionID, offerSDP: offerSDP,
                                              answerSDP: answerSDP, signature: signature, requestNonce: requestNonce)
@@ -581,16 +602,16 @@ final class HostAPI {
                                             answerSDP: String, signature: String, requestNonce: String) throws {
         guard let sig = Data(base64Encoded: signature),
               let key = try? Curve25519.Signing.PublicKey(rawRepresentation: raw) else {
-            throw ViewerError(hostIdentityChanged)
+            throw ViewerError(hostIdentityChanged, code: "identity")
         }
         let fingerprints = answerSDP.split(whereSeparator: \.isNewline)
             .filter { $0.hasPrefix("a=fingerprint:") }
             .map(String.init)
-        guard !fingerprints.isEmpty, Set(fingerprints).count == 1 else { throw ViewerError(hostIdentityChanged) }
+        guard !fingerprints.isEmpty, Set(fingerprints).count == 1 else { throw ViewerError(hostIdentityChanged, code: "identity") }
         let offerHash = SHA256.hash(data: Data(offerSDP.utf8)).map { String(format: "%02x", $0) }.joined()
         let answerHash = SHA256.hash(data: Data(answerSDP.utf8)).map { String(format: "%02x", $0) }.joined()
         let message = Data("cc-offer-answer-v1\n\(sessionID)\n\(offerHash)\n\(answerHash)\n\(requestNonce)".utf8)
-        guard key.isValidSignature(sig, for: message) else { throw ViewerError(hostIdentityChanged) }
+        guard key.isValidSignature(sig, for: message) else { throw ViewerError(hostIdentityChanged, code: "identity") }
     }
 
     func forgetPairing() {

@@ -51,7 +51,7 @@ final class HubViewController: NSViewController {
     private var recentSection: NSView?
     private var recentItems: [String: HubSidebarItem] = [:]
     private var renderedRecents: [String] = []
-    private var reach: [String: HostBook.Reach] = [:]
+    private var reach: [String: (reach: HostBook.Reach, route: String?)] = [:]
     private var reachTask: Task<Void, Never>?
     let overview = HubDeviceOverview()
     private let headerTitle = HubTheme.makeLabel("", size: 17, weight: .semibold)
@@ -349,8 +349,8 @@ final class HubViewController: NSViewController {
 
     /// 主面板开着时看看最近连过的电脑在不在线。
     private func refreshReach() async {
-        await withTaskGroup(of: (String, HostBook.Reach?).self) { group in
-            for origin in recentHosts.map(\.origin) { group.addTask { (origin, await HostBook.probe(origin)) } }
+        await withTaskGroup(of: (String, (reach: HostBook.Reach, route: String?)?).self) { group in
+            for host in recentHosts { group.addTask { (host.origin, await Routes.reach(host)) } }
             for await (origin, result) in group where !Task.isCancelled { reach[origin] = result }
         }
         if !Task.isCancelled { renderRecents() }
@@ -534,20 +534,30 @@ final class HubViewController: NSViewController {
     // 同一台 Mac 同时在 Tailscale 列表和 Bonjour 中出现时只保留前者：免口令，同一局域网时 Tailscale 也走直连。
     private var nearbyDevices: [NearbyMac] {
         let lanIPs = Set((renderedState?.peers ?? []).filter(\.available).flatMap { $0.lan.map(\.ip) })
-        let known = Set(recentHosts.map(\.origin))
-        return nearby.devices.filter { !lanIPs.contains($0.host) && !known.contains("http://" + $0.address) }
+        let known = HostBook.recents
+        // 主机自己报的地址以后可能分给别的电脑，名称也一样才算同一台。
+        return nearby.devices.filter { device in
+            let origin = "http://" + device.address
+            return !lanIPs.contains(device.host) && !known.contains { $0.used.contains(origin) || $0.name == device.name && $0.origins.contains(origin) }
+        }
     }
 
-    /// Tailscale 列表里已有的设备不重复列出。
+    /// Tailscale 列表里已有的设备不重复列出。那边离线、但还有别的地址可试的留着。
     private var recentHosts: [KnownHost] {
-        let peers = Set((renderedState?.peers ?? []).compactMap { $0.url?.host?.lowercased() })
-        return Array(HostBook.recents.filter { !peers.contains(URL(string: $0.origin)?.host ?? "") }.prefix(8))
+        let peers = renderedState?.peers ?? []
+        func hosts(_ list: [DesktopPeer]) -> Set<String> { Set(list.compactMap { $0.url?.host?.lowercased() }) }
+        let all = hosts(peers), online = hosts(peers.filter(\.available))
+        return Array(HostBook.recents.filter { host in
+            let used = host.used.map { URL(string: $0)?.host ?? "" }
+            return !used.contains(where: online.contains) && !used.allSatisfy(all.contains)
+        }.prefix(8))
     }
 
     private func recentStatus(_ host: KnownHost) -> (text: String, color: NSColor?, online: Bool) {
         let paired = host.paired == true ? "已记住" : nil
-        switch reach[host.origin] {
-        case .online(let ms): return (["在线", ms.map { "\($0) ms" }, paired].compactMap { $0 }.joined(separator: " · "), .systemGreen, true)
+        let found = reach[host.origin]
+        switch found?.reach {
+        case .online(let ms): return (["在线", found?.route, ms.map { "\($0) ms" }, paired].compactMap { $0 }.joined(separator: " · "), .systemGreen, true)
         case .offline: return (["没有响应", paired].compactMap { $0 }.joined(separator: " · "), NSColor.secondaryLabelColor.withAlphaComponent(0.5), false)
         case nil:
             let last = host.lastConnected.map { AppLanguage.shared.relativeTime(from: $0) }
@@ -670,8 +680,14 @@ final class HubViewController: NSViewController {
         case .nearby(let address) where devices.contains(where: { $0.address == address }): return
         case .share: return
         default:
-            // 附近设备连过之后会移到最近连接里，跟着选过去。
-            if case .nearby(let address) = selection, renderedRecents.contains("http://" + address) { selection = .recent("http://" + address); return }
+            // 附近设备连过之后会移到最近连接里，同一台主机也可能换了地址，跟着选过去。
+            let last: String?
+            switch selection {
+            case .nearby(let address): last = "http://" + address
+            case .recent(let origin): last = origin
+            default: last = nil
+            }
+            if let last, let host = recentHosts.first(where: { $0.used.contains(last) }), renderedRecents.contains(host.origin) { selection = .recent(host.origin); return }
             selection = state.peers.first.map { .peer($0.id) } ?? renderedRecents.first.map { .recent($0) } ?? devices.first.map { .nearby($0.address) }
         }
     }

@@ -150,6 +150,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Self.installMainMenu(on: NSApp)
         _ = pairingPrompt
         #if CC_UNIFIED
+        HostBook.merge()
         updater.hasActiveSessions = { [weak self] in self?.hasActiveSessions == true }
         viewer.lanInterfaceIP = { BonjourInterface.localIP(for: $0, on: BonjourInterface.current()) }
         viewer.chooseNearby = { window in

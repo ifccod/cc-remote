@@ -17,7 +17,8 @@ import VideoToolbox
         let raw = text.trimmingCharacters(in: .whitespacesAndNewlines)
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
-        if let link = try? Endpoint(raw, code: ""), let existing = sessions.first(where: { $0.target == link.origin }) {
+        let link = try? Endpoint(raw, code: ""), same = link.flatMap { HostBook.host($0.origin.absoluteString) }?.used ?? []
+        if let link, let existing = sessions.first(where: { $0.target == link.origin || same.contains($0.target?.absoluteString ?? "") }) {
             existing.window.makeKeyAndOrderFront(nil)
             if existing.idle { existing.prefill(raw) }
             return
@@ -205,6 +206,12 @@ import VideoToolbox
     private var smart: Bool { host?.platform == "macos" && display.indexOfSelectedItem == host?.displays.count }
 
     private var signalingOrigin: URL?
+    private var book: String?              // 这台主机在记录里的地址。自动选的地址没连上过，还不在记录里
+    private var blocked: [String: Date] = [:] // 自动选过但不行的地址，5 分钟内不再自动选
+    private var lanTask: Task<Void, Never>?
+    private var moving = false             // 正在和局域网地址协商，画面还在旧线路上
+    private var lostWhileMoving = false
+    private var movedTo: URL?              // 自动换过去、还没出画面的地址
     var connectedToHost: Bool { receiver != nil }
     var hostID: String? { host?.pairingHostFingerprint }
     /// 这个窗口对应的主机。断开或没连上后仍保留，从主面板再连时沿用同一个窗口。
@@ -252,8 +259,8 @@ import VideoToolbox
 
     private func remember() {
         updateQualityButton()
-        guard let origin = signalingOrigin?.absoluteString else { return }
-        HostBook.update(origin) { $0.settings = currentSettings }
+        guard let book else { return }
+        HostBook.update(book) { $0.settings = currentSettings }
     }
 
     @objc private func optionChanged(_ sender: Any?) {
@@ -1219,6 +1226,9 @@ import VideoToolbox
 
     private func stopStream(keepPause: Bool = false, keepPicture: Bool = false) {
         live = false
+        lanTask?.cancel()
+        lanTask = nil
+        moving = false
         tip?.removeFromSuperview()
         tip = nil
         grip.finishDrag()
@@ -1300,7 +1310,7 @@ import VideoToolbox
         desktop.releaseControl()
         trust.isEnabled = false
         pairingTask = Task { [weak self] in
-            defer { self?.trust.isEnabled = true }
+            defer { self?.trust.isEnabled = true; self?.pairingTask = nil }
             do {
                 let name = Foundation.Host.current().localizedName ?? "Mac"
                 let request = try await api.requestPairing(deviceName: name)
@@ -1340,8 +1350,20 @@ import VideoToolbox
     }
 
     private func notePaired() {
-        guard let origin = signalingOrigin?.absoluteString else { return }
-        HostBook.update(origin) { $0.paired = api?.isTrusted == true }
+        guard let book else { return }
+        if api?.isTrusted == true { note { $0.name = self.targetName } } else { HostBook.update(book) { $0.paired = false } }
+        if !moving { watchLAN() }
+    }
+
+    /// 连着的时候记下这台主机。指纹只在核实过时才给：已配对的由主机签名核实，Tailscale 由证书核实。
+    private func note(_ change: (inout KnownHost) -> Void) {
+        guard let api, let host else { return }
+        let origin = api.origin.absoluteString
+        HostBook.record(origin, fingerprint: trusted ? api.identity : nil, lan: host.lanOrigins) {
+            $0.paired = api.isTrusted
+            change(&$0)
+        }
+        book = origin
     }
 
     /// 配对结果。正在看远程画面时表单不可见，另外弹出说明。
@@ -1358,10 +1380,10 @@ import VideoToolbox
 
     /// 每台主机只提示一次；之后在「更多」里配对。Tailscale 本来就不用口令，不提示。
     private func offerPairing() {
-        guard tip == nil, canTrust, api?.isTrusted == false, let origin = signalingOrigin, origin.scheme == "http",
-              HostBook.host(origin.absoluteString)?.askedPairing != true else { return }
+        guard tip == nil, canTrust, api?.isTrusted == false, signalingOrigin?.scheme == "http", let book,
+              HostBook.host(book)?.askedPairing != true else { return }
         let done = { [weak self] in
-            HostBook.update(origin.absoluteString) { $0.askedPairing = true }
+            HostBook.update(book) { $0.askedPairing = true }
             self?.tip?.removeFromSuperview()
             self?.tip = nil
         }
@@ -1417,6 +1439,133 @@ import VideoToolbox
         showFailure(error)
     }
 
+    // MARK: 选线路
+
+    private func usable(_ origin: String) -> Bool { blocked[origin].map { Date().timeIntervalSince($0) > 300 } ?? true }
+
+    /// 登录主机。记住过、又有几个地址的，自动用能连上的里面最好的：只带配对签名，offer 时再核对主机签名。
+    /// 用户给了口令就只连给定的地址，口令不会发到别处。
+    private func login(_ given: URL, token: String) async throws -> (HostAPI, Host) {
+        if token.isEmpty, let known = HostBook.host(given.absoluteString), let print = known.fingerprint,
+           known.origins.count > 1, HostAPI.remembers(print) {
+            var last: ViewerError?
+            // 重连时可能是整个网络断过，停用的地址也再试，排在后面。
+            let resting = lostAt == nil ? [] : known.origins.filter { !usable($0) }
+            for var left in [known.origins.filter(usable), resting] {
+                while let next = await Routes.race(left).first?.origin, let url = URL(string: next) {
+                    try Task.checkCancellation()
+                    left.removeAll { $0 == next }
+                    let service = HostAPI(url, expecting: print)
+                    do { return (service, try await service.load("")) } catch {
+                        try Task.checkCancellation()
+                        let why = error as? ViewerError
+                        if why?.transient != true { blocked[next] = Date() }
+                        if url == given { last = why }
+                    }
+                }
+            }
+            try Task.checkCancellation()
+            if let last, last.transient { throw last }
+        }
+        let service = HostAPI(given)
+        return (service, try await service.load(token))
+    }
+
+    /// 自动选的地址登录后没连成，不再用它。还有别的地址可试时返回 true。
+    private func dropRoute() -> Bool {
+        guard let api, api.expected != nil else { return false }
+        // 网页接口通、画面不通的局域网，换过去一次就够了，等用户自己重连再试，免得隔几分钟卡一次。
+        blocked[api.origin.absoluteString] = movedTo == api.origin ? .distantFuture : Date()
+        movedTo = nil
+        return book.flatMap(HostBook.host)?.origins.contains(where: usable) == true
+    }
+
+    /// 第一次连接没成。线路的问题就换下一个地址，否则停下来告诉用户。
+    private func lose(_ why: ViewerError, route: Bool = false) {
+        guard route || why.transient || why.code == "identity", !smart, let target, dropRoute() else { giveUp(why); return }
+        task?.cancel()
+        stopStream()
+        (api, host) = (nil, nil)
+        advance(.finding)
+        task = Task {
+            do { try await enter(target, token: "") } catch {
+                guard !Task.isCancelled else { return }
+                lose(error as? ViewerError ?? ViewerError("连接失败，请检查主机、网络和编码设置。"))
+            }
+        }
+    }
+
+    /// 走 Tailscale 等线路时，留意局域网能不能连，能连就换过去。只对记住的主机这样做。
+    private func watchLAN() {
+        lanTask?.cancel()
+        lanTask = nil
+        guard live, let api, api.isTrusted, let print = api.identity, Routes.rank(api.origin.absoluteString) > 0 else { return }
+        lanTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: UInt64(Self.lanInterval * 1e9))
+                guard let left = self?.lanRoutes(), !left.isEmpty, let next = await Routes.race(left).first?.origin else { continue }
+                // 刚接上网线、Wi‑Fi 时会时通时断，隔一秒再确认一次。
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard !Task.isCancelled, await !Routes.race([next]).isEmpty, let url = URL(string: next) else { continue }
+                if await self?.move(to: url, print) == true { return }
+            }
+        }
+    }
+    #if LOOPBACK_TEST
+    static var lanInterval = 10.0
+    var routeForTesting: String? { receiver == nil ? nil : api?.origin.absoluteString }
+    #else
+    private static let lanInterval = 10.0
+    #endif
+
+    private func lanRoutes() -> [String] {
+        guard canMove, let book else { return [] }
+        return (HostBook.host(book)?.origins ?? []).filter { Routes.rank($0) == 0 && usable($0) }
+    }
+    /// 正在操作、开着弹窗或用着虚拟屏时不换。
+    private var canMove: Bool {
+        live && !smart && !following && receiver?.ready == true && desktop.input.idle && window.attachedSheet == nil && !statsPopover.isShown && pairingTask == nil
+    }
+
+    /// 先在局域网地址上协商并核对主机签名，都对了才放掉旧线路；冒充的设备打断不了现在的画面。
+    private func move(to url: URL, _ print: String) async -> Bool {
+        let service = HostAPI(url, expecting: print)
+        let peer = Receiver()
+        do {
+            let remote = try await service.load("")
+            guard !Task.isCancelled, canMove, !Host.inUse(remote.sessions ?? [], mine: mySessions), let host,
+                  let screen = host.displays[safe: display.indexOfSelectedItem], let index = remote.displays.firstIndex(where: { $0.id == screen.id }) else { peer.close(); return false }
+            (moving, lostWhileMoving) = (true, false)
+            let offer = try await negotiate(peer, host: remote, api: service, target: remote.displays[index])
+            guard !Task.isCancelled else {
+                peer.close()
+                Task { await service.retire(offer.sessionID) }
+                return true
+            }
+            let me = lanTask
+            lanTask = nil // stopStream 会取消它，而这里正跑在它里面
+            stopStream(keepPause: true, keepPicture: true)
+            lanTask = me
+            lostAt = Date() // 新线路没出画面就按断线处理，回到原来的线路
+            adopt(remote, service)
+            display.selectItem(at: index)
+            signalingOrigin = url
+            movedTo = url
+            updateEntry()
+            install(peer, host: remote, api: service)
+            do { try await accept(offer, peer) } catch { if receiver === peer { failed(error.localizedDescription) } }
+            return true
+        } catch {
+            peer.close()
+            guard !Task.isCancelled else { return true }
+            if (error as? ViewerError)?.transient != true { blocked[url.absoluteString] = Date() }
+            let lost = lostWhileMoving
+            (moving, lostWhileMoving) = (false, false)
+            if lost { reconnect() }
+            return lost
+        }
+    }
+
     // 没配对的普通连接不自动重连：换了网络后，同一个地址可能是别人的设备。
     private var trusted: Bool { api?.isTrusted == true || Tailnet.matches(signalingOrigin?.host ?? "") }
 
@@ -1427,6 +1576,7 @@ import VideoToolbox
             return
         }
         lostAt = since
+        if now { blocked = [:] }
         task?.cancel()
         stopStream(keepPause: true, keepPicture: true)
         retirement = nil // 主机可能已经不在，不等它回应
@@ -1435,14 +1585,14 @@ import VideoToolbox
         stage.lost(attempt: attempt, retry: { [weak self] in self?.reconnect(now: true) }, leave: { [weak self] in self?.leave() })
         let wait = now ? 0 : min(15, 1 << min(attempt - 1, 4))
         task = Task {
+            var entered = false
             do {
                 try await Task.sleep(nanoseconds: UInt64(wait) * 1_000_000_000)
-                guard let origin = signalingOrigin else { return }
-                let service = HostAPI(origin)
-                let remote = try await service.load("")
+                guard let origin = book.flatMap(URL.init(string:)) else { return }
+                let (service, remote) = try await login(origin, token: "")
                 try Task.checkCancellation()
                 // 重连期间在主面板忘记了配对：没有签名可核对，不能只凭地址连上去。
-                guard service.isTrusted || Tailnet.matches(origin.host ?? "") else {
+                guard service.isTrusted || Tailnet.matches(service.origin.host ?? "") else {
                     throw ViewerError("本机已忘记这台主机的配对。请输入访问口令重新连接。", code: "session_required")
                 }
                 if Host.inUse(remote.sessions ?? [], mine: mySessions) {
@@ -1451,13 +1601,16 @@ import VideoToolbox
                 let watching = smart ? nil : host?.displays[safe: display.indexOfSelectedItem]?.id
                 let wasSmart = smart
                 adopt(remote, service)
+                signalingOrigin = service.origin
+                updateEntry()
+                entered = true
                 if wasSmart, remote.platform == "macos" { display.selectItem(at: remote.displays.count) }
                 else if let i = remote.displays.firstIndex(where: { $0.id == watching }) { display.selectItem(at: i) }
                 try await stream(host: remote, api: service)
             } catch {
                 guard !Task.isCancelled else { return }
                 let why = error as? ViewerError ?? ViewerError("连接失败，请检查主机、网络和编码设置。")
-                if why.transient { reconnect() } else { giveUp(why) }
+                if why.transient || entered && why.code == "identity" && dropRoute() { reconnect() } else { giveUp(why) }
             }
         }
     }
@@ -1483,6 +1636,7 @@ import VideoToolbox
         api = nil
         host = nil
         signalingOrigin = nil
+        book = nil
         updateEntry()
         window.title = "CC 远程 · 新建连接"
         address.isEnabled = true
@@ -1514,6 +1668,7 @@ import VideoToolbox
             address.isEnabled = false
             code.isEnabled = false
         }
+        blocked = [:]
         connect.isEnabled = false
         display.isEnabled = false
         cancel.isHidden = false
@@ -1550,40 +1705,38 @@ import VideoToolbox
                     code.stringValue = ""
                     signalingOrigin = link.origin
                     target = link.origin
+                    book = link.origin.absoluteString
                     updateEntry()
                     let known = HostBook.host(link.origin.absoluteString)
                     targetName = Self.name(known, link.origin)
                     if edited { remember() } else { apply(known?.settings ?? HostSettings()) }
                     advance(.finding)
-                    let service = HostAPI(link.origin)
-                    let remote = try await service.load(link.token)
-                    try Task.checkCancellation()
-                    window.title = remote.name?.isEmpty == false ? remote.name! : (link.origin.host ?? "CC 远程")
-                    targetName = window.title
-                    guard remote.defaultDisplayIndex != nil else { throw ViewerError("主机没有可用显示器。") }
-                    unremembered = await service.remember(passcode: link.token, deviceName: Foundation.Host.current().localizedName ?? "Mac")
-                    try Task.checkCancellation()
-                    adopt(remote, service)
-                    display.isEnabled = true
-                    connect.isEnabled = true
-                    connect.title = "连接桌面"
-                    cancel.title = "更换主机"
-                    cancel.action = #selector(changeHost)
-                    status.stringValue = remote.accessibility == false ? "主机未授权辅助功能，可能只能观看。" : "选择物理屏仅在本机缩放，不改变主机排列。"
-                    updateTrust()
-                    // 首次读取后直接用主显示器和默认参数连接，不再停在参数表单；显示器等可在浮条里切换。失败时表单保留供调整。
-                    connect.isEnabled = false
-                    cancel.title = "取消"
-                    cancel.action = #selector(disconnect)
-                    try await stream(host: remote, api: service)
+                    try await enter(link.origin, token: link.token)
                 }
             } catch {
                 guard !Task.isCancelled else { return }
                 let why = error as? ViewerError ?? ViewerError("连接失败，请检查主机、网络和编码设置。")
                 // 地址填错、没选附近设备这类还没开始连的，留在表单里改。
-                if signalingOrigin != nil { giveUp(why) } else { disconnect(); status.stringValue = why.message }
+                if signalingOrigin != nil { lose(why) } else { disconnect(); status.stringValue = why.message }
             }
         }
+    }
+
+    private func enter(_ given: URL, token: String) async throws {
+        let (service, remote) = try await login(given, token: token)
+        try Task.checkCancellation()
+        window.title = remote.name?.isEmpty == false ? remote.name! : (given.host ?? "CC 远程")
+        targetName = window.title
+        guard remote.defaultDisplayIndex != nil else { throw ViewerError("主机没有可用显示器。") }
+        unremembered = await service.remember(passcode: token, deviceName: Foundation.Host.current().localizedName ?? "Mac")
+        try Task.checkCancellation()
+        adopt(remote, service)
+        signalingOrigin = service.origin
+        updateEntry()
+        status.stringValue = remote.accessibility == false ? "主机未授权辅助功能，可能只能观看。" : "选择物理屏仅在本机缩放，不改变主机排列。"
+        updateTrust()
+        // 首次读取后直接用主显示器和默认参数连接，不再停在参数表单；显示器等可在浮条里切换。失败时表单保留供调整。
+        try await stream(host: remote, api: service)
     }
 
     private var unremembered: String? // 主机没记住本机的原因，出画面后告诉用户
@@ -1617,10 +1770,6 @@ import VideoToolbox
             throw ViewerError(Self.reverseControl(host.name))
         }
         let target: Display
-        let codecChoice = codec.indexOfSelectedItem
-        let qualityChoice = quality.indexOfSelectedItem
-        let bitrateCap = caps[bitrate.indexOfSelectedItem]
-        let audio = sound.state == .on
         let selectedRate = [0, 30, 60, 90, 120][fps.indexOfSelectedItem]
         if smart {
             guard fitConfirmed else { throw ViewerError("请确认是否使用虚拟显示器。") }
@@ -1641,27 +1790,28 @@ import VideoToolbox
             guard host.displays.indices.contains(display.indexOfSelectedItem) else { throw ViewerError("请重新选择显示器。") }
             target = host.displays[display.indexOfSelectedItem]
         }
+        advance(.verifying)
+        let peer = Receiver()
+        install(peer, host: host, api: api)
+        let offer = try await negotiate(peer, host: host, api: api, target: target)
+        guard !Task.isCancelled else { Task { await api.retire(offer.sessionID) }; return }
+        advance(.waiting)
+        try await accept(offer, peer)
+    }
+
+    private struct Offer { let sessionID, sdp, codec: String }
+
+    /// 发 offer 并核对主机签名。不动窗口现在的画面。
+    private func negotiate(_ peer: Receiver, host: Host, api: HostAPI, target: Display) async throws -> Offer {
+        let codecChoice = codec.indexOfSelectedItem
+        let qualityChoice = quality.indexOfSelectedItem
+        let bitrateCap = caps[bitrate.indexOfSelectedItem]
+        let audio = sound.state == .on
+        let selectedRate = [0, 30, 60, 90, 120][fps.indexOfSelectedItem]
         let rate = selectedRate == 0 ? automaticRate(target) : selectedRate
         let hevc = host.codecs?.contains("H265") == true && VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)
         let preferred = [hevc ? "H265" : "H264", "H265", "H264"][codecChoice]
-        advance(.verifying)
-        let peer = Receiver()
-        receiver = peer
-        desktop.input.inputFeatures = api.inputFeatures
-        desktop.input.macOSHost = host.platform == "macos" || host.platform == "darwin"
-        desktop.input.send = { [weak peer] data, hover in peer?.send(data, hover: hover) }
-        peer.display(on: desktop)
-        peer.onFailure = { [weak self] error in self?.failed(error) }
-        peer.onCursor = { [weak self] name in self?.desktop.remoteCursor = name }
-        peer.onInputSourceUnavailable = { [weak self, weak peer] in
-            guard let self, let peer, self.receiver === peer else { return }
-            self.setState("远端无法切换，请检查输入法、辅助功能和安全输入状态")
-        }
-        peer.onWindowDisplay = { [weak self, weak peer] id in
-            guard let self, let peer, self.receiver === peer else { return }
-            self.followWindow(to: id)
-        }
-        let localIP = signalingOrigin?.scheme == "http" ? owner?.lanInterfaceIP(signalingOrigin?.host ?? "") : nil
+        let localIP = api.origin.scheme == "http" ? owner?.lanInterfaceIP(api.origin.host ?? "") : nil
         let sdp = try await peer.offer(codec: preferred, audio: audio, lanInterfaceIP: localIP)
         try Task.checkCancellation()
         var request: [String: Any] = ["displayID": target.id, "sdp": sdp, "fps": rate, "showCursor": false,
@@ -1678,22 +1828,50 @@ import VideoToolbox
                                    answerSDP: answer.sdp,
                                    signature: offerResponse.headers["x-tailremote-host-signature"],
                                    requestNonce: offerResponse.requestNonce)
-        guard !Task.isCancelled else { Task { await api.retire(answer.sessionID) }; return }
-        sessionID = answer.sessionID
-        advance(.waiting)
-        let actual = answer.sdp.contains(" H265/90000") ? "H.265" : "H.264"
-        peer.onReady = { [weak self] in self?.connected(actual) }
+        return Offer(sessionID: answer.sessionID, sdp: answer.sdp, codec: answer.sdp.contains(" H265/90000") ? "H.265" : "H.264")
+    }
+
+    /// 让窗口改用这个接收端。
+    private func install(_ peer: Receiver, host: Host, api: HostAPI) {
+        receiver = peer
+        desktop.input.inputFeatures = api.inputFeatures
+        desktop.input.macOSHost = host.platform == "macos" || host.platform == "darwin"
+        desktop.input.send = { [weak peer] data, hover in peer?.send(data, hover: hover) }
+        peer.display(on: desktop)
+        peer.onFailure = { [weak self, weak peer] error in
+            guard let self, let peer, self.receiver === peer else { return }
+            self.failed(error)
+        }
+        peer.onCursor = { [weak self] name in self?.desktop.remoteCursor = name }
+        peer.onInputSourceUnavailable = { [weak self, weak peer] in
+            guard let self, let peer, self.receiver === peer else { return }
+            self.setState("远端无法切换，请检查输入法、辅助功能和安全输入状态")
+        }
+        peer.onWindowDisplay = { [weak self, weak peer] id in
+            guard let self, let peer, self.receiver === peer else { return }
+            self.followWindow(to: id)
+        }
+    }
+
+    /// 接上协商好的会话，等画面。
+    private func accept(_ offer: Offer, _ peer: Receiver) async throws {
+        sessionID = offer.sessionID
+        peer.onReady = { [weak self] in self?.connected(offer.codec) }
         watchdog = Timer.scheduledTimer(withTimeInterval: 12, repeats: false) { [weak self, weak peer] _ in
             Task { @MainActor [weak self, weak peer] in
                 guard let peer, self?.receiver === peer, !peer.ready else { return }
                 self?.failed("未收到画面或输入通道未就绪，请检查 UDP 网络或尝试切换编码。")
             }
         }
-        try await peer.apply(answer.sdp)
+        try await peer.apply(offer.sdp)
     }
 
     private func failed(_ message: String) {
-        if message != Receiver.replaced, lostAt != nil || (live && trusted) { reconnect() } else { giveUp(ViewerError(message)) }
+        if moving { lostWhileMoving = true } // 换线路时主机会先放掉旧会话
+        else if message == Receiver.replaced { giveUp(ViewerError(message)) }
+        else if live && trusted { reconnect() }
+        else if lostAt != nil { _ = dropRoute(); reconnect() }
+        else { lose(ViewerError(message), route: true) }
     }
     static func reverseControl(_ name: String?) -> String {
         "「\(name?.isEmpty == false ? name! : "对方")」正在控制这台 Mac，不能再反过来控制它，否则画面会无限嵌套。请先在对方断开。"
@@ -1706,15 +1884,13 @@ import VideoToolbox
         stage.isHidden = true
         live = true
         (lostAt, attempt) = (nil, 0)
-        if let origin = signalingOrigin?.absoluteString, let host {
-            HostBook.update(origin) {
-                $0.name = targetName
-                $0.platform = host.platform
-                $0.lastConnected = Date()
-                $0.settings = currentSettings
-                $0.screens = host.displays.map { .init(id: $0.id, name: $0.name) }
-                $0.paired = api?.isTrusted == true
-            }
+        movedTo = nil
+        note {
+            $0.name = targetName
+            $0.platform = host?.platform
+            $0.lastConnected = Date()
+            $0.settings = currentSettings
+            $0.screens = host?.displays.map { .init(id: $0.id, name: $0.name) }
         }
         streamCodec = actual
         link = nil
@@ -1750,6 +1926,7 @@ import VideoToolbox
         }
         renderStats()
         scheduleResize()
+        watchLAN()
         offerPairing()
         if let unremembered { notice(unremembered) }
         unremembered = nil
