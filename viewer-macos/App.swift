@@ -1101,7 +1101,7 @@ import VideoToolbox
         ]
     }
 
-    /// 浮条最前面的网络状态。阈值与手机版一致。
+    /// 浮条最前面的网络状态。
     static func health(rtt: Int?, loss: Double?) -> (String, NSColor) {
         guard let rtt else { return ("正在检测网络", .secondaryLabelColor) }
         if rtt > 200 || (loss ?? 0) > 3 { return ("网络较差", .systemRed) }
