@@ -545,7 +545,7 @@ final class HubViewController: NSViewController {
     }
 
     private func recentStatus(_ host: KnownHost) -> (text: String, color: NSColor?, online: Bool) {
-        let paired = host.paired == true ? "已配对" : nil
+        let paired = host.paired == true ? "已记住" : nil
         switch reach[host.origin] {
         case .online(let ms): return (["在线", ms.map { "\($0) ms" }, paired].compactMap { $0 }.joined(separator: " · "), .systemGreen, true)
         case .offline: return (["没有响应", paired].compactMap { $0 }.joined(separator: " · "), NSColor.secondaryLabelColor.withAlphaComponent(0.5), false)
@@ -748,19 +748,19 @@ final class HubViewController: NSViewController {
             guard let host = recentHosts.first(where: { $0.origin == origin }) else { return }
             let status = recentStatus(host)
             headerTitle.stringValue = "最近连接"
-            headerDetail.stringValue = host.paired == true ? "已配对，不用口令" : "连接时需要对方的访问口令"
+            headerDetail.stringValue = host.paired == true ? "已记住，不用口令" : "连接时需要对方的访问口令"
             let address = origin.replacingOccurrences(of: "http://", with: "").replacingOccurrences(of: "https://", with: "")
             let copied = copiedNearbyAddress == address
             var actions = [HubDeviceOverview.Action(symbol: copied ? "checkmark" : "doc.on.doc", title: copied ? "已复制" : "复制地址") { [weak self] in
                 self?.copyNearbyAddress(address)
             }]
             if host.paired == true {
-                actions.append(.init(symbol: "lock.open", title: "忘记配对") { [weak self] in
-                    self?.confirm("忘记这台主机？", "本机将删除配对密钥，下次连接需要口令。主机上的记录需在主机菜单栏「可信设备」中撤销。", action: "忘记") { HostBook.forgetPairing(origin) }
+                actions.append(.init(symbol: "lock.open", title: "忘记这台主机") { [weak self] in
+                    self?.confirm("忘记这台主机？", "本机将删除配对密钥，下次连接需要口令。主机上的记录要在主机的「已记住的设备」里移除。", action: "忘记") { HostBook.forgetPairing(origin) }
                 })
             }
             actions.append(.init(symbol: "trash", title: "删除记录") { [weak self] in
-                self?.confirm("删除「\(host.name)」的记录？", "名称和这台电脑的设置会从列表里移除。\(host.paired == true ? "配对仍保留，下次连接不用口令。" : "")", action: "删除") { HostBook.remove(origin) }
+                self?.confirm("删除「\(host.name)」的记录？", "名称和这台电脑的设置会从列表里移除。\(host.paired == true ? "主机仍记得这台 Mac，下次连接不用口令。" : "")", action: "删除") { HostBook.remove(origin) }
             })
             overview.configure(
                 symbol: Self.symbol(platform: host.platform),

@@ -672,7 +672,7 @@ import VideoToolbox
         form.setCustomSpacing(14, after: help)
         trust.isHidden = true
         trust.bezelStyle = .inline
-        trust.toolTip = "配对后，这台 Mac 以后连接该主机无需口令。需在主机上核对配对码。"
+        trust.toolTip = "记住后，这台 Mac 以后连接该主机不用口令。要在主机上核对数字并允许。"
         form.addArrangedSubview(NSStackView(views: [connect, cancel, trust]))
         status.preferredMaxLayoutWidth = 495
         status.maximumNumberOfLines = 3
@@ -1306,12 +1306,12 @@ import VideoToolbox
                 let request = try await api.requestPairing(deviceName: name)
                 guard let self, let code = request["code"] as? String, !Task.isCancelled else { return }
                 let alert = NSAlert()
-                alert.messageText = "请在主机上核对配对码"
-                alert.informativeText = "主机会弹出确认窗口。配对码一致时，在主机上点「允许」。5 分钟内有效。"
+                alert.messageText = "请到主机上点「允许」"
+                alert.informativeText = "主机会弹出确认窗口，核对两边的数字一致就点「允许」。这个数字不用输入，5 分钟内有效。"
                 let label = NSTextField(labelWithString: code)
                 label.font = .monospacedSystemFont(ofSize: 30, weight: .semibold)
                 label.alignment = .center
-                label.setAccessibilityLabel("配对码 " + code.map(String.init).joined(separator: " "))
+                label.setAccessibilityLabel("核对数字 " + code.map(String.init).joined(separator: " "))
                 label.frame = NSRect(x: 0, y: 0, width: 260, height: 40)
                 alert.accessoryView = label
                 alert.addButton(withTitle: "取消")
@@ -1329,7 +1329,7 @@ import VideoToolbox
                 }
                 if !Task.isCancelled, let sheet = self.window.attachedSheet {
                     self.window.endSheet(sheet)
-                    self.notice("配对码已过期，请重新发起。")
+                    self.notice("主机一直没有允许，请重新发起。")
                 }
             } catch {
                 guard !Task.isCancelled, let self else { return }
@@ -1397,7 +1397,7 @@ import VideoToolbox
 
     private func showFailure(_ error: ViewerError) {
         let tailnet = Tailnet.matches(target?.host ?? "")
-        if !tailnet, error.code == "session_required" || error.code == "passcode_rejected" { askCode(error.message); return }
+        if !tailnet, Self.needsCode(error) { askCode(error.message); return }
         let tips = !error.transient ? [] : ["对方电脑是否开机、没有睡眠，CC 远程是否在运行",
                                             tailnet ? "两台电脑的 Tailscale 是否都已连接" : "两台电脑是否在同一网络，对方的地址是否变了"]
         stage.failed(name: targetName, message: error.message, tips: tips, asksCode: false, buttons: [
@@ -1408,9 +1408,11 @@ import VideoToolbox
             }, homeButton])
     }
 
+    private static func needsCode(_ error: ViewerError) -> Bool { ["session_required", "passcode_rejected", "pairing_revoked"].contains(error.code) }
+
     private func giveUp(_ error: ViewerError) {
         disconnect()
-        if error.code == "session_required" || error.code == "passcode_rejected" { reset() }
+        if Self.needsCode(error) { reset() } // 回到还没登录的状态，接着能重新输口令
         status.stringValue = error.message
         showFailure(error)
     }

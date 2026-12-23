@@ -375,7 +375,7 @@ final class HostAPI {
         case 401:
             let code = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["code"] as? String
             if code == "pairing_revoked" {
-                throw ViewerError("此设备已被主机撤销，请输入口令重新连接。", code: code)
+                throw ViewerError("主机不再记得这台 Mac：可能已被移除，或这个地址换成了别的设备。确认是你要连的电脑，再输入它的口令。", code: code)
             }
             if code == "pairing_invalid" || (path != "api/auth" && requestNonce != nil) {
                 throw ViewerError("设备配对验证失败。请检查两台电脑的时间和主机的「已记住的设备」。", code: "pairing_invalid")

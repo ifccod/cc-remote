@@ -231,11 +231,11 @@ import AppKit
         translatesAutoresizingMaskIntoConstraints = false
         let title = NSTextField(labelWithString: "下次不想再输口令？")
         title.font = .systemFont(ofSize: 13, weight: .semibold)
-        let note = NSTextField(wrappingLabelWithString: "配对一次，以后点一下就能连。需要在主机上核对配对码。")
+        let note = NSTextField(wrappingLabelWithString: "让主机记住这台 Mac，以后点一下就能连。要到主机上点「允许」。")
         note.font = .systemFont(ofSize: 12)
         note.textColor = .secondaryLabelColor
         note.preferredMaxLayoutWidth = 250
-        let row = NSStackView(views: [StageButton(.init(title: "现在配对", primary: true, run: pair)), StageButton(.init(title: "以后再说", run: later))])
+        let row = NSStackView(views: [StageButton(.init(title: "记住这台 Mac", primary: true, run: pair)), StageButton(.init(title: "以后再说", run: later))])
         let stack = NSStackView(views: [title, note, row])
         stack.orientation = .vertical
         stack.alignment = .leading
