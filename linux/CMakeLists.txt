@@ -190,7 +190,7 @@ if(EXISTS /etc/os-release)
   endif()
 endif()
 if(NOT DEFINED TAILREMOTE_VERSION)
-  set(TAILREMOTE_VERSION "3.5.0-beta.1")
+  set(TAILREMOTE_VERSION "3.5.0-beta.2")
 endif()
 target_compile_definitions(tailremote PRIVATE
   TAILREMOTE_VERSION="${TAILREMOTE_VERSION}"
