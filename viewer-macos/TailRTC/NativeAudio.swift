@@ -198,7 +198,10 @@ final class NativeAudio: @unchecked Sendable {
             node.scheduleBuffer(buffer)
             guard play(node) else { return }
             let result = try? engine.renderOffline(buffer.frameLength, to: out)
-            precondition(result == .success && out.frameLength == buffer.frameLength)
+            if result != .success || out.frameLength != buffer.frameLength {
+                print("离线渲染失败：状态 \(result?.rawValue ?? -99)，\(out.frameLength)/\(buffer.frameLength) 帧，引擎在跑=\(engine.isRunning)")
+                preconditionFailure()
+            }
             let samples = UnsafeBufferPointer(start: out.floatChannelData![0], count: Int(out.frameLength))
             let peak = samples.reduce(Float(0)) { max($0, abs($1)) }
             let frameCount = samples.count
@@ -224,8 +227,9 @@ final class NativeAudio: @unchecked Sendable {
     }
 
     /// 引擎可能在检查之后才停下，这时不能让应用退出。
+    /// macOS 14 会抛异常，macOS 15 不抛也不出声，所以最后以引擎是否在跑为准。
     private func play(_ node: AVAudioPlayerNode) -> Bool {
-        if node.isPlaying || CCAudioPlay(node) { return true }
+        if node.isPlaying || CCAudioPlay(node), engine?.isRunning == true { return true }
         reset()
         retryAt = .now() + 1
         return false

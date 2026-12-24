@@ -431,6 +431,11 @@ import Foundation
     static func audioRecovery() {
         guard let encoder = AudioToolboxOpusEncoder() else { preconditionFailure("音频编码器初始化失败") }
         let audio = NativeAudio { preconditionFailure("声音出错不能断开连接") }
+        // 优化编译时断言不带说明，先写出是哪一步。
+        func check(_ ok: Bool, _ step: String) {
+            if !ok { print("声音恢复没通过：\(step)") }
+            precondition(ok)
+        }
         var n = 0
         /// 送 10 包，返回新放出的块数。
         func feed() -> Int {
@@ -444,9 +449,9 @@ import Foundation
             }
             return audio.observed.buffers - before
         }
-        precondition(feed() >= 8 && audio.observed.audible)
+        check(feed() >= 8 && audio.observed.audible, "正常出声")
         audio.onQueue { $0!.stop() }
-        precondition(feed() >= 8, "引擎停掉后没有重建")
+        check(feed() >= 8, "引擎停掉后没有重建")
 
         var old: ObjectIdentifier?
         audio.onQueue { engine in
@@ -455,17 +460,17 @@ import Foundation
             NotificationCenter.default.post(name: .AVAudioEngineConfigurationChange, object: engine!)
         }
         audio.onQueue { _ in }
-        audio.onQueue { precondition($0 == nil || ObjectIdentifier($0!) != old, "收到设备变化通知后没有丢掉旧引擎") }
-        precondition(feed() >= 8)
+        audio.onQueue { check($0 == nil || ObjectIdentifier($0!) != old, "收到设备变化通知后没有丢掉旧引擎") }
+        check(feed() >= 8, "收到设备变化通知后没有继续出声")
 
         audio.onQueue { audio.beforePlay = { $0.stop() }; $0!.stop() }
-        precondition(feed() == 0, "播放前引擎停了，却当作放出了声音")
+        check(feed() == 0, "播放前引擎停了，却当作放出了声音")
         audio.onQueue { _ in audio.beforePlay = nil; audio.failStart = true }
         Thread.sleep(forTimeInterval: 1.1)
-        precondition(feed() == 0)
+        check(feed() == 0, "输出设备起不来，却当作放出了声音")
         audio.onQueue { _ in audio.failStart = false }
         Thread.sleep(forTimeInterval: 1.1)
-        precondition(feed() >= 8, "输出设备恢复后没有继续出声")
+        check(feed() >= 8, "输出设备恢复后没有继续出声")
         audio.stop()
         audio.finish()
         print("播放途中引擎停掉、起不来、播放前停掉都不退出，恢复后继续出声")
