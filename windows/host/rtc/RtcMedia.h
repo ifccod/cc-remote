@@ -42,8 +42,8 @@ public:
                   PacketCallback onPacket,
                   std::function<void(RECT)> onBoundsChanged = {},
                   std::function<void()> onFatalStop = {},
-                  std::function<void(bool)> onCursorEmbedded = {},
-                  std::function<void(const char*)> onCursorShape = {},
+                  std::function<bool(bool)> onCursorEmbedded = {},
+                  std::function<bool(const char*)> onCursorShape = {},
                   bool hdr = false);
     ~VideoPipeline();
 

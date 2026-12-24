@@ -18,8 +18,8 @@ VideoPipeline::VideoPipeline(Display display,
                              PacketCallback onPacket,
                              std::function<void(RECT)> onBoundsChanged,
                              std::function<void()> onFatalStop,
-                             std::function<void(bool)> onCursorEmbedded,
-                             std::function<void(const char*)> onCursorShape,
+                             std::function<bool(bool)> onCursorEmbedded,
+                             std::function<bool(const char*)> onCursorShape,
                              bool hdr)
     : targetBitrate_(std::max(300000, initialBitrate)) {
     worker_ = std::jthread([this, display, stats = std::move(stats), codec, h264Profile, fitPolicy, hdr,
@@ -323,15 +323,11 @@ VideoPipeline::VideoPipeline(Display display,
                             stats->colorConvert = desktop->colorConvertMode();
                         }
                         const bool embedded = desktop->cursorEmbedded();
-                        if (embedded != lastCursorEmbedded) {
+                        // The data channel opens after the first frames; what could not be sent is tried again.
+                        if (embedded != lastCursorEmbedded && (!onCursorEmbedded || onCursorEmbedded(embedded)))
                             lastCursorEmbedded = embedded;
-                            if (onCursorEmbedded) onCursorEmbedded(embedded);
-                        }
                         const char* shape = desktop->cursorShape();
-                        if (shape != lastCursorShape) {
-                            lastCursorShape = shape;
-                            if (onCursorShape) onCursorShape(shape);
-                        }
+                        if (shape != lastCursorShape && (!onCursorShape || onCursorShape(shape))) lastCursorShape = shape;
                         if (res == CaptureResult::DesktopSwitch) {
                             return ThreadExit::DesktopSwitch;
                         }

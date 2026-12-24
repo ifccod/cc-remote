@@ -65,7 +65,7 @@ public:
     SessionDiag diagnostics() const;
     bool expired() const;
     void displayChanged();
-    void sendMessage(const std::string& text);
+    bool sendMessage(const std::string& text);
 
 private:
     friend struct SessionBitrateTestAccess;

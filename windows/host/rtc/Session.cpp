@@ -226,11 +226,11 @@ void Session::startVideoLocked(VideoCodec codec, H264Profile h264Profile, Captur
         [this](RECT b) { input_.setBounds(b); },
         [this] { closeSession(); },
         [this](bool embedded) {
-            sendMessage(embedded ? R"({"type":"cursor-embedded","embedded":true})"
-                                 : R"({"type":"cursor-embedded","embedded":false})");
+            return sendMessage(embedded ? R"({"type":"cursor-embedded","embedded":true})"
+                                        : R"({"type":"cursor-embedded","embedded":false})");
         },
         [this](const char* shape) {
-            sendMessage(std::string(R"({"type":"cursor-shape","cursor":")") + shape + R"("})");
+            return sendMessage(std::string(R"({"type":"cursor-shape","cursor":")") + shape + R"("})");
         },
         hdr);
     std::lock_guard lock(videoMutex_);
@@ -463,9 +463,9 @@ void Session::displayChanged() {
     sendMessage("display-configuration-changed");
 }
 
-void Session::sendMessage(const std::string& text) {
-    if (!transport_ || !dcOpen_.load(std::memory_order_acquire)) return;
-    tailrtc_send_datachannel(transport_, text.data(), text.size());
+bool Session::sendMessage(const std::string& text) {
+    return transport_ && dcOpen_.load(std::memory_order_acquire) &&
+           tailrtc_send_datachannel(transport_, text.data(), text.size()) == 0;
 }
 
 bool Session::expired() const {
