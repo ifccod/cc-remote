@@ -52,6 +52,7 @@ import CryptoKit
     }
 
     /// 真正的 Mac 主机和控制端：输一次口令就记住，再连免口令，移除后要重新输。不采集画面，密钥只在内存里。
+    /// 最后在真正的远程窗口里连着时移除，画面用合成图案，窗口不显示。
     @MainActor static func checkRemembering() async throws {
         let identity = try JSONSerialization.data(withJSONObject: ["privateKey": Curve25519.Signing.PrivateKey().rawRepresentation.base64EncodedString(), "devices": []])
         let store = PairingStore(storage: .init(read: { (errSecSuccess, identity) }, add: { _ in errSecSuccess }, update: { _ in errSecSuccess }))
@@ -59,7 +60,9 @@ import CryptoKit
         let settings = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString), token = "AB2D34"
         let mac = HostController(displays: PlatformDisplays(settingsURL: settings), pairing: store)
         mac.directConfig = DirectNetworkConfig(enabled: true, port: 7444, token: token)
+        mac.media = MediaEngine(backend: TailRTCBackend(useSystemAudioCapture: false)) // 不看系统剪贴板
         let server = HostHTTPServer(webRoot: settings, port: 0, handler: { req in
+            if req.path == "/api/offer" { return try await syntheticOffer(req, mac) }
             let response = await mac.handle(req)
             guard req.path == "/api/status", response.status == 200, var json = try JSONSerialization.jsonObject(with: response.body) as? [String: Any] else { return response }
             json["screenRecording"] = true // 测试程序没有录屏权限，构建机也可能没有显示器
@@ -100,6 +103,68 @@ import CryptoKit
         _ = await third.remember(passcode: token, deviceName: "测试 Mac")
         precondition(third.isTrusted && mac.pairedDevices.count == 1, "移除后重新输口令没有记住")
         print("Mac 主机和控制端：输一次口令就记住、再连免口令、移除后重新输口令，全部通过")
+
+        HostBook.useScratch()
+        let window = SessionWindow(), owner = Viewer()
+        window.setupWindow(owner: owner)
+        defer { window.window.close() }
+        @MainActor func wait(_ what: String, _ seconds: Double, _ done: () -> Bool) async throws -> Double {
+            let start = Date()
+            while !done() {
+                precondition(Date().timeIntervalSince(start) < seconds, "\(what)：没有等到。\(window.stageForTesting.titleText) \(window.stageForTesting.detailText)")
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            return Date().timeIntervalSince(start)
+        }
+        window.prefill(origin.absoluteString + "/t/" + token)
+        // 主机会通知时靠通道里的消息；旧主机不通知，靠下一次请求被拒。
+        for told in [true, false] {
+            _ = try await wait("连上出画面", 20) { window.readyForTesting }
+            precondition(mac.pairedDevices.count == 1 && mac.media.sessionCount == 1)
+            let id = mac.pairedDevices[0].id
+            if told { precondition(mac.revokePairing(deviceID: id)) } else {
+                precondition(store.revoke(id: id))
+                await window.requestForTesting()
+            }
+            let took = try await wait("移除后断开", 2) { !window.readyForTesting }
+            let stage = window.stageForTesting
+            precondition(stage.detailText == ViewerError.revoked.message && !stage.code.isHidden, "没有提示输口令：\(stage.titleText) \(stage.detailText)")
+            try await Task.sleep(for: .seconds(2))
+            precondition(!window.readyForTesting && !window.reconnecting && mac.pairedDevices.isEmpty, "被移除后又自动连回来了")
+            print(String(format: "连着时移除（主机%@通知）：%.0f 毫秒后断开并提示输口令，没有自动重连", told ? "会" : "不会", took * 1000))
+            mac.media.closeSessions(pairingDeviceID: id)
+            stage.code.stringValue = token
+            stage.pressForTesting("连接")
+        }
+        _ = try await wait("重新输口令后恢复", 20) { window.readyForTesting }
+        precondition(mac.pairedDevices.count == 1)
+        window.disconnect()
+        HostAPI(origin).forgetPairing()
+        print("移除后重新输口令，画面恢复")
+    }
+
+    /// 代替主机的 api/offer：照常协商和签名，但送合成画面，不采集屏幕。
+    @MainActor static func syntheticOffer(_ req: HostRequest, _ mac: HostController) async throws -> HostResponse {
+        let body = try JSONSerialization.jsonObject(with: req.body) as! [String: Any], sdp = body["sdp"] as! String
+        let codec = body["preferredCodec"] as! String, id = UUID().uuidString
+        let sender = try TailRTCBackend(useSystemAudioCapture: false).makeSession()
+        let answer = try await sender.negotiateOffer(MediaTransportOfferOptions(sdp: sdp, fps: 30, codec: codec, preferredCodec: codec,
+                                                                                hostIPs: ["127.0.0.1"], direct: true), onNegotiated: nil)
+        mac.media.adoptForTesting(sender, sessionID: id, pairingDeviceID: req.headers["x-tailremote-device-id"])
+        Task { @MainActor in
+            let generator = SyntheticVideoGenerator(width: 640, height: 360)
+            var n = 0
+            while mac.media.sessionAccess(sessionID: id, callerIP: "127.0.0.1", direct: true) == .allowed {
+                let now = CMTimeConvertScale(CMClockGetTime(CMClockGetHostTimeClock()), timescale: 1_000_000_000, method: .default).value
+                if let frame = generator.nextTaggedFrame() { sender.pushVideoFrame(frame.pixelBuffer, timestampNs: now, forceKeyFrame: n % 15 == 0) }
+                n += 1
+                try? await Task.sleep(for: .milliseconds(33))
+            }
+        }
+        func hash(_ s: String) -> String { SHA256.hash(data: Data(s.utf8)).map { String(format: "%02x", $0) }.joined() }
+        let message = "cc-offer-answer-v1\n\(id)\n\(hash(sdp))\n\(hash(answer.sdp))\n\(req.headers["x-tailremote-device-nonce"] ?? "")"
+        return try .json(["sessionID": id, "sdp": answer.sdp],
+                         extraHeaders: ["X-TailRemote-Host-Signature": mac.pairing.signHostIdentity(Data(message.utf8)) ?? ""])
     }
 
     @MainActor static func checkDirectForm() async throws {

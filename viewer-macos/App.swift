@@ -333,6 +333,7 @@ import VideoToolbox
 
     var stageForTesting: StageView { stage }
     var readyForTesting: Bool { receiver?.ready == true && live }
+    func requestForTesting() async { _ = try? await api?.request("api/status") }
     var pictureKeptForTesting: Bool { !desktop.isHidden && form.isHidden }
     func useQualityForTesting(_ q: HostSettings.Quality) { useQuality(q) }
 

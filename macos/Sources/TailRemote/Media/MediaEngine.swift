@@ -503,6 +503,14 @@ final class MediaEngine {
         }
     }
 
+    #if !TAILREMOTE_RELEASE_APP
+    /// 测试用：登记一个已协商好的会话，不采集屏幕，也不接收键鼠。
+    func adoptForTesting(_ transport: TailRTCSession, sessionID: String, pairingDeviceID: String?) {
+        sessions[sessionID] = ActiveSession(transport: transport, capture: MediaCapture(transport: transport), displayID: 0,
+                                            viewer: nil, direct: true, ownerClientIP: "127.0.0.1", pairingDeviceID: pairingDeviceID)
+    }
+    #endif
+
     func setControllerHost(_ host: String, sessionID: String) { sessions[sessionID]?.controllerHost = host }
 
     // 控制端在 offer 中报告自己主机的配对指纹，用于阻止被控端反过来控制它（画面无限嵌套）。
