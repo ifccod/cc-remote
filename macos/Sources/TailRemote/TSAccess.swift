@@ -336,6 +336,37 @@ struct TSAccess: Sendable {
         return try Link(hostIPs: addresses, viewer: viewer)
     }
 
+    /// 对方是不是用同一个 Tailscale 账号登录的设备。nil 表示这次没查出来。
+    static func sameAccount(statusJSON data: Data, clientIP: String) -> Bool? {
+        guard let state = try? JSONObject.decode(data), state["BackendState"] as? String == "Running",
+              let own = state["Self"] as? [String: Any] else { return nil }
+        let peers = (state["Peer"] as? [String: Any] ?? [:]).values.compactMap { $0 as? [String: Any] }
+        guard let peer = peers.first(where: { ($0["TailscaleIPs"] as? [String])?.contains(clientIP) == true }) else { return false }
+        // 带标签的设备不属于任何人，却共用同一个 UserID，不能只比编号。
+        func owner(_ node: [String: Any]) -> Int? {
+            guard (node["Tags"] as? [Any])?.isEmpty != false, node["ShareeNode"] as? Bool != true,
+                  let id = JSONObject.int(node, "UserID"), id > 0 else { return nil }
+            return id
+        }
+        guard let mine = owner(own), let theirs = owner(peer) else { return false }
+        return mine == theirs
+    }
+
+    /// 当场重新查，不用缓存：设备可能刚换了账号，地址也可能刚分给别人。最多等 1.5 秒。
+    static func sameAccount(clientIP: String) async -> Bool? {
+        await withCheckedContinuation { continuation in
+            let done = OSAllocatedUnfairLock(initialState: false)
+            let finish: @Sendable (Bool?) -> Void = { result in
+                guard done.withLock({ let first = !$0; $0 = true; return first }) else { return }
+                continuation.resume(returning: result)
+            }
+            DispatchQueue.global(qos: .userInitiated).async {
+                finish((try? run(executable(), ["status", "--json"])).flatMap { sameAccount(statusJSON: $0, clientIP: clientIP) })
+            }
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 1.5) { finish(nil) }
+        }
+    }
+
     static func linkSync(from clientIP: String?) throws -> Link {
         let state = try status(executable())
         guard let own = state.Self, let ips = own.TailscaleIPs, !ips.isEmpty else {

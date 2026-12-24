@@ -121,7 +121,7 @@ final class PairingPrompt: NSObject {
     static func confirmRemoval(of device: PairingDevice, host: HostController, done: @escaping @MainActor () -> Void = {}) {
         let alert = NSAlert()
         alert.messageText = "移除「\(device.name)」？"
-        alert.informativeText = "正在进行的远程会话会立即断开，下次连接要重新输口令。\n\n知道口令的人仍可以再连上来。不认识这台设备的话，请同时重置口令。"
+        alert.informativeText = "正在进行的远程会话会立即断开，下次从局域网连接要重新输口令。\n\n知道口令的人仍可以再连上来。不认识这台设备的话，请同时重置口令。\n\n如果它登录了同一个 Tailscale 账号，仍能不用口令从 Tailscale 连接。要彻底断开，请在 Tailscale 后台移除它。"
         alert.addButton(withTitle: "取消").keyEquivalent = "\r"
         alert.addButton(withTitle: "只移除").hasDestructiveAction = true
         alert.addButton(withTitle: "移除并重置口令").hasDestructiveAction = true

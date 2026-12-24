@@ -559,5 +559,6 @@ struct PlatformError: LocalizedError, Equatable {
     static let virtualModeActivationFailed = PlatformError("macOS could not activate the requested virtual display mode at the requested pixel scale.")
     var errorDescription: String?
     var status: Int
-    init(_ message: String, status: Int = 500) { errorDescription = message; self.status = status }
+    var code: String?
+    init(_ message: String, status: Int = 500, code: String? = nil) { errorDescription = message; self.status = status; self.code = code }
 }

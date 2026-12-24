@@ -238,6 +238,107 @@ final class PairingTests: SettingsIsolatedTestCase {
         XCTAssertEqual(refused, ["unavailable"])
     }
 
+    func testSameAccountNeedsMatchingUntaggedOwners() throws {
+        // 两个编号只差 1，转成浮点数后会相等。
+        let me = 9_007_199_254_740_992, near = 9_007_199_254_740_993
+        func check(own: [String: Any], peer: [String: Any]?, state: String = "Running", ip: String = "100.64.0.2") throws -> Bool? {
+            var peers: [String: Any] = [:]
+            if let peer { peers["k"] = peer.merging(["TailscaleIPs": ["100.64.0.2"]]) { a, _ in a } }
+            let data = try JSONSerialization.data(withJSONObject: ["BackendState": state, "Self": own, "Peer": peers])
+            return TSAccess.sameAccount(statusJSON: data, clientIP: ip)
+        }
+        XCTAssertEqual(try check(own: ["UserID": me], peer: ["UserID": me]), true)
+        XCTAssertEqual(try check(own: ["UserID": me, "Tags": []], peer: ["UserID": me, "ShareeNode": false]), true)
+        XCTAssertEqual(try check(own: ["UserID": me], peer: ["UserID": near]), false)
+        XCTAssertEqual(try check(own: ["UserID": me], peer: ["UserID": me, "Tags": ["tag:x"]]), false)
+        XCTAssertEqual(try check(own: ["UserID": me, "Tags": ["tag:x"]], peer: ["UserID": me]), false)
+        XCTAssertEqual(try check(own: ["UserID": me], peer: ["UserID": me, "ShareeNode": true]), false)
+        XCTAssertEqual(try check(own: [:], peer: [:]), false, "都没有编号不算相同")
+        XCTAssertEqual(try check(own: ["UserID": 0], peer: ["UserID": 0]), false)
+        XCTAssertEqual(try check(own: ["UserID": me], peer: nil), false)
+        XCTAssertEqual(try check(own: ["UserID": me], peer: ["UserID": me], ip: "100.64.0.3"), false)
+        XCTAssertNil(try check(own: ["UserID": me], peer: ["UserID": me], state: "Stopped"))
+        XCTAssertNil(TSAccess.sameAccount(statusJSON: Data("oops".utf8), clientIP: "100.64.0.2"))
+    }
+
+    @MainActor
+    func testSameTailscaleAccountIsRememberedWithoutAPasscode() async throws {
+        let host = HostController(displays: PlatformDisplays(settingsURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)))
+        host.directConfig = DirectNetworkConfig(enabled: true, port: 7444, token: "A3K9M7")
+        var same: Bool? = true, asked: [String] = [], prompts = 0, during: (() async -> Void)?
+        host.sameTailscaleAccount = { asked.append($0); await during?(); return same }
+        let observer = NotificationCenter.default.addObserver(forName: .tailRemotePairingPending, object: host, queue: nil) { _ in prompts += 1 }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        func call(_ method: String, _ path: String, _ body: [String: Any]? = nil, direct: Bool = false, local: Bool = false,
+                  headers: [String: String] = [:]) async throws -> (status: Int, json: [String: Any]) {
+            let data = try body.map { try JSONSerialization.data(withJSONObject: $0) } ?? Data()
+            let response = await host.handle(HostRequest(method: method, path: path, body: data, local: local, direct: direct, directToken: nil,
+                                                         clientIP: "100.64.0.2", hostHeader: "host", headers: headers))
+            return (response.status, try JSONSerialization.jsonObject(with: response.body) as? [String: Any] ?? [:])
+        }
+        let nonce = Data(repeating: 9, count: 32)
+        func request(_ id: String, _ key: Curve25519.Signing.PrivateKey = .init()) async throws -> String {
+            let publicKey = key.publicKey.rawRepresentation.base64EncodedString()
+            let r = try await call("POST", "/api/pairing/request", ["deviceID": id, "name": id, "publicKey": publicKey,
+                "commitment": PairingStore.pairingCommitment(clientPublicKey: publicKey, clientNonce: nonce)])
+            return try XCTUnwrap(r.json["requestID"] as? String)
+        }
+        func reveal(_ id: String, _ extra: [String: Any] = ["account": true], skew: Double = 0, direct: Bool = false,
+                    local: Bool = false) async throws -> (status: Int, json: [String: Any]) {
+            let body = ["nonce": nonce.base64EncodedString(), "timestamp": Date().timeIntervalSince1970 + skew].merging(extra) { $1 }
+            return try await call("POST", "/api/pairing/\(id)/reveal", body, direct: direct, local: local)
+        }
+
+        let flags = [try await call("GET", "/api/status"), try await call("GET", "/api/status", direct: true), try await call("GET", "/api/status", local: true)]
+        XCTAssertEqual(flags.map { $0.json["pairingByAccount"] as? Bool }, [true, nil, nil])
+
+        var reasons: [String?] = []
+        same = false
+        reasons.append(try await reveal(request("other-acct-1")).json["reason"] as? String)
+        same = nil
+        reasons.append(try await reveal(request("no-status-01")).json["reason"] as? String)
+        same = true
+        reasons.append(try await reveal(request("clock-ahead-1"), skew: 75).json["reason"] as? String)
+        let before = asked.count
+        reasons.append(try await reveal(request("direct-dev-1"), direct: true).json["reason"] as? String)
+        reasons.append(try await reveal(request("local-dev-01"), local: true).json["reason"] as? String)
+        XCTAssertEqual(reasons, ["account", "unavailable", "clock", "unavailable", "unavailable"])
+        XCTAssertEqual(asked.count, before, "不是从 Tailscale 来的，不必查账号")
+        let bad: [[String: Any]] = [["account": false], ["account": "yes"], ["account": true, "passcode": "A3K9M7"]]
+        for extra in bad {
+            let r = try await reveal(request("bad-body-01"), extra)
+            XCTAssertEqual(r.status, 400)
+        }
+        XCTAssertTrue(host.pairedDevices.isEmpty)
+
+        // 查账号期间，同一个请求不能再用，也不能在本机被点允许。
+        let key = Curve25519.Signing.PrivateKey(), id = try await request("phone-0001", key)
+        var again = 0, confirmed = true
+        during = {
+            again = (try? await reveal(id))?.status ?? 0
+            confirmed = (try? host.confirmPairing(requestID: id)) != nil
+        }
+        let trusted = try await reveal(id)
+        during = nil
+        XCTAssertEqual(trusted.json["trusted"] as? Bool, true)
+        XCTAssertEqual(again, 404)
+        XCTAssertFalse(confirmed)
+        XCTAssertEqual(host.pairedDevices.map(\.id), ["phone-0001"])
+        XCTAssertEqual(Set(asked), ["100.64.0.2"])
+        let stolen = try await reveal(request("phone-0001"))
+        XCTAssertEqual(stolen.json["reason"] as? String, "device")
+        XCTAssertEqual(prompts, 0)
+
+        // 不带 account 的仍走核对流程；移除后说明是被移除了。
+        let legacy = try await reveal(request("old-client-1"), [:])
+        XCTAssertNil(legacy.json["trusted"])
+        XCTAssertEqual(prompts, 1)
+        XCTAssertTrue(host.revokePairing(deviceID: "phone-0001"))
+        let gone = try await call("GET", "/api/status", headers: ["x-tailremote-device-id": "phone-0001"])
+        XCTAssertEqual(gone.status, 401)
+        XCTAssertEqual(gone.json["code"] as? String, "pairing_revoked")
+    }
+
     @MainActor
     func testRememberFailsClosedWhenTheKeychainCannotSave() async throws {
         let identity = try JSONSerialization.data(withJSONObject: [

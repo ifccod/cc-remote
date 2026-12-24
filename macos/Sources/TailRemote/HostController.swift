@@ -28,6 +28,7 @@ final class HostController {
     }
     private var deviceName: String { Host.current().localizedName ?? "Mac" }
     var access: TSAccess?
+    var sameTailscaleAccount: (_ clientIP: String) async -> Bool? = { await TSAccess.sameAccount(clientIP: $0) }
     // 一体版由控制端注入：本机是否正在控制指定配对指纹的主机。
     var isViewingHost: (String) -> Bool = { _ in false }
     let pairing: PairingStore
@@ -131,18 +132,32 @@ final class HostController {
         }
     }
 
-    /// 控制端在 reveal 里又带了一次口令，表示要主机记住它。返回不记的原因，nil 表示已记住。
-    private func remember(_ pending: PendingPairing, passcode: String, body: [String: Any], req: HostRequest) -> String? {
+    /// 控制端在 reveal 里又带了一次口令，表示要主机记住它。返回不记的原因，nil 表示口令对。
+    private func refusal(passcode: String, req: HostRequest) -> String? {
         // 带签名头的已经是可信设备；Tailscale 和本机请求没有核对过口令，不能借这里试口令。
         guard req.direct, !req.local, directConfig.enabled, req.headers["x-tailremote-device-id"] == nil else { return "unavailable" }
         guard !directConfig.token.isEmpty,
               DirectNetworkConfig.tokenMatches(passcode.trimmingCharacters(in: .whitespacesAndNewlines), expected: directConfig.token) else { return "passcode" }
+        return nil
+    }
+
+    /// 经 Tailscale 进来、和主机同一账号的设备不用口令。对方地址由 Tailscale 给出，控制端改不了。
+    private func accountRefusal(_ req: HostRequest) async -> String? {
+        guard !req.direct, !req.local, req.headers["x-tailremote-device-id"] == nil, let ip = req.clientIP,
+              let same = await sameTailscaleAccount(ip) else { return "unavailable" }
+        return same ? nil : "account"
+    }
+
+    /// 核对过口令或账号之后记住设备。返回不记的原因，nil 表示已记住。
+    private func remember(_ pending: PendingPairing, body: [String: Any]) -> String? {
         // 时间差太多时，记住后的每次签名都会被拒，反而连不上。
         guard let timestamp = (body["timestamp"] as? NSNumber)?.doubleValue,
               abs(pairing.nowProvider().0.timeIntervalSince1970 - timestamp) <= PairingStore.maxClockSkew else { return "clock" }
         // 设备编号在局域网里是明文，不能让别的密钥顶替已记住的设备。
         let known = pairing.device(id: pending.deviceID)
         guard known == nil || known?.publicKey == pending.publicKey else { return "device" }
+        pendingPairings[pending.id] = pending
+        defer { pendingPairings.removeValue(forKey: pending.id) }
         guard let device = try? confirmPairing(requestID: pending.id) else { return "storage" }
         if known == nil {
             NotificationCenter.default.post(name: .tailRemotePairingChanged, object: self,
@@ -389,6 +404,9 @@ final class HostController {
     private func verifyPairingIfPresent(_ req: HostRequest) throws {
         guard let deviceID = req.headers["x-tailremote-device-id"] else { return }
         guard pairing.ready else { throw PlatformError("主机配对身份暂不可用。", status: 503) }
+        guard pairing.device(id: deviceID) != nil else {
+            throw PlatformError("Trusted device proof has been revoked.", status: 401, code: "pairing_revoked")
+        }
         guard let timestamp = req.headers["x-tailremote-device-timestamp"],
               let nonce = req.headers["x-tailremote-device-nonce"],
               let signature = req.headers["x-tailremote-device-signature"],
@@ -405,7 +423,7 @@ final class HostController {
          "publicKey": device.publicKey, "pairedAt": ISO8601DateFormatter().string(from: device.pairedAt)]
     }
 
-    private func handlePairing(_ req: HostRequest) throws -> Any {
+    private func handlePairing(_ req: HostRequest) async throws -> Any {
         guard pairing.ready else { throw PlatformError("主机配对身份暂不可用。", status: 503) }
         if req.method == "GET" && req.path == "/api/pairing" {
             prunePendingPairings()
@@ -479,6 +497,8 @@ final class HostController {
         if req.method == "POST" && parts[3] == "reveal" {
             let body = try JSONObject.decode(req.body)
             let passcode = try JSONObject.optString(body, "passcode")
+            let account = try JSONObject.optBool(body, "account")
+            guard account != false, account == nil || passcode == nil else { throw PlatformError("Invalid account.", status: 400) }
             guard let nonceString = try JSONObject.optString(body, "nonce"),
                   let clientNonce = Data(base64Encoded: nonceString), clientNonce.count == 32,
                   let pending = pendingPairings[requestID] else {
@@ -502,15 +522,17 @@ final class HostController {
                                           publicKey: pending.publicKey, fingerprint: pending.fingerprint,
                                           commitment: pending.commitment, hostNonce: pending.hostNonce,
                                           revealed: true, code: code, expiresAt: pending.expiresAt)
-            pendingPairings[requestID] = revealed
-            if let passcode {
+            if passcode != nil || account != nil {
+                pendingPairings.removeValue(forKey: requestID) // 先取下来：查账号要等，期间不能再用一次，也不能在本机被点允许
                 var result: [String: Any] = ["requestID": requestID, "revealed": true]
-                let reason = remember(revealed, passcode: passcode, body: body, req: req)
-                pendingPairings.removeValue(forKey: requestID)
+                let refused: String?
+                if let passcode { refused = refusal(passcode: passcode, req: req) } else { refused = await accountRefusal(req) }
+                let reason = refused ?? remember(revealed, body: body)
                 result["trusted"] = reason == nil
                 if let reason { result["reason"] = reason }
                 return result
             }
+            pendingPairings[requestID] = revealed
             NotificationCenter.default.post(name: .tailRemotePairingPending, object: self,
                                             userInfo: ["requestID": requestID, "deviceID": revealed.deviceID,
                                                        "name": revealed.name, "fingerprint": revealed.fingerprint,
@@ -593,6 +615,7 @@ final class HostController {
         ]
         if pairing.ready { status["pairingHostFingerprint"] = pairing.fingerprint }
         if pairing.ready && req.direct { status["pairingByPasscode"] = true }
+        if pairing.ready && !req.direct && !req.local { status["pairingByAccount"] = true }
         if !req.direct {
             let wakeable = wakeablePeersPayload(localLANs: localLANs)
             if !wakeable.isEmpty { status["wakeablePeers"] = wakeable }
@@ -1030,11 +1053,11 @@ final class HostController {
                 let sessions = await media.sessionSummaries()
                 response = buildStatusPayload(req, sessions: sessions)
             case ("GET", "/api/pairing"), ("POST", "/api/pairing/request"):
-                response = try handlePairing(req)
+                response = try await handlePairing(req)
             case ("POST", let p) where p.hasPrefix("/api/pairing/") && (p.hasSuffix("/confirm") || p.hasSuffix("/reveal")):
-                response = try handlePairing(req)
+                response = try await handlePairing(req)
             case ("DELETE", let p) where p.hasPrefix("/api/pairing/") && p.hasSuffix("/revoke"):
-                response = try handlePairing(req)
+                response = try await handlePairing(req)
             case ("POST", "/api/wake"):
                 response = try await handleWake(req)
             case ("POST", "/api/update/check"):
@@ -1090,7 +1113,7 @@ final class HostController {
         } catch let error as PlatformError {
             let blocked = error.status == 503 && !pairing.ready &&
                 (req.path.hasPrefix("/api/pairing") || req.headers["x-tailremote-device-id"] != nil)
-            return .error(error.localizedDescription, status: error.status, code: blocked ? "pairing_unavailable" : nil)
+            return .error(error.localizedDescription, status: error.status, code: blocked ? "pairing_unavailable" : error.code)
         } catch {
             return .error(error.localizedDescription, status: 500)
         }

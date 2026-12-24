@@ -17,11 +17,19 @@
 - 时间相差不超过 60 秒；
 - 设备编号还没有被记住，或已记住且公钥相同。
 
-响应为 `{"requestID","revealed":true,"trusted":true}`。不满足时 `trusted` 为 `false`，`reason` 是 `passcode`、`clock`、`device`、`storage` 或 `unavailable`，请求随即作废，控制端照常用口令连接。口令 cookie 的值就是口令，主机分不出新旧登录，所以必须由控制端明确带上 `passcode`；网页端不带，不会被记住。没有 `passcode` 的请求仍走上面的核对流程，Tailscale 访问也是。
+响应为 `{"requestID","revealed":true,"trusted":true}`。不满足时 `trusted` 为 `false`，`reason` 是 `passcode`、`clock`、`device`、`storage` 或 `unavailable`，请求随即作废，控制端照常用口令连接。口令 cookie 的值就是口令，主机分不出新旧登录，所以必须由控制端明确带上 `passcode`；网页端不带，不会被记住。没有 `passcode` 的请求仍走上面的核对流程。
 
 控制端应在发 offer 之前完成这一步，会话才归到这台设备，移除时才能断开。
 
 记住新设备后，主机发布 `TailRemotePairingChanged`，`action` 为 `remembered`，界面必须提示用户。知道口令的人连一次就会被长期记住，重置口令并不会移除它们，所以重置时默认同时移除所有已记住的设备。直连是普通 HTTP，同一网络里能抓包的人也能看到口令。
+
+## 同一 Tailscale 账号直接记住
+
+经 Tailscale 访问的 `GET /api/status` 带 `pairingByAccount: true` 时，控制端可以在 `/reveal` 里带 `account: true` 和 `timestamp`，不能同时带 `passcode`。主机当场重新读取 Tailscale 状态，按转发来的地址找到对方设备。双方 `UserID` 相同、都没有标签、对方不是分享来的设备时，不用口令也不弹核对窗口，直接设为可信。时间和设备编号的要求与口令方式相同，响应也相同，`reason` 多一个 `account`。
+
+带标签的设备共用同一个 `UserID`，所以必须排除。记住之后同样要提示用户。
+
+主机移除设备后，同一账号的设备仍能从 Tailscale 不用口令连接。控制端遇到 `pairing_revoked`，或用户自己忘记了主机，就不应再按账号自动记住它，除非用户重新输口令或在主机上点了允许。
 
 ## 存储与后续证明
 
