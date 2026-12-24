@@ -103,7 +103,7 @@ private final class MockHost {
 /// 只回配对相关的请求，验证用口令登录后自动记住。
 private final class PairingHost: URLProtocol {
     static let tailnet = "cc-pairing-check.example.ts.net"
-    nonisolated(unsafe) static var denial: String? // 主机不认签名时的回应
+    nonisolated(unsafe) static var denial: String?, unknown: String? // 主机不认签名时的回应；unknown 只拒这一个设备编号
     nonisolated(unsafe) static var reply = "", calls: [String] = [], hang = false, listed = false
     nonisolated(unsafe) static var key = Curve25519.Signing.PrivateKey(), reveal: [String: Any] = [:], device = "", signed = false
     override class func canInit(with request: URLRequest) -> Bool { request.url?.host?.hasSuffix("pairing.invalid") == true || request.url?.host == tailnet }
@@ -122,7 +122,7 @@ private final class PairingHost: URLProtocol {
         Self.calls.append(path)
         var out: [String: Any] = [:]
         let proof = request.value(forHTTPHeaderField: "X-TailRemote-Device-Signature") != nil
-        if let denial = Self.denial, proof, path != "/api/auth" {
+        if let denial = Self.denial, proof, path != "/api/auth", Self.unknown == nil || Self.unknown == request.value(forHTTPHeaderField: "X-TailRemote-Device-ID") {
             client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 401, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
             client?.urlProtocol(self, didLoad: Data(denial.utf8))
             client?.urlProtocolDidFinishLoading(self)
@@ -238,6 +238,30 @@ private final class PairingHost: URLProtocol {
         precondition(!removed.isTrusted && !still.isTrusted && !calls.contains("/api/pairing/request"), "被主机移除后一连又记回来了")
         let (guest, silent) = try await viaTailnet(#"{"revealed":true,"trusted":false,"reason":"account"}"#)
         precondition(!guest.isTrusted && silent == nil && calls.contains("/api/pairing/request"), "别的账号应当安静地照常连接")
+        // 地址换成了另一台主机：输新主机的口令，原来那台的记录要留着，也不影响它自动记住。
+        for known in [false, true] {
+            let (a, _) = try await run(yes)
+            let first = key, firstDevice = device
+            key = Curve25519.Signing.PrivateKey()
+            var secondDevice = ""
+            if known { // 新主机以前在别的地址连过，直接用它自己的记录，不另建一条
+                let b = at("http://b.pairing.invalid:7444")
+                _ = try await b.load("ABC234")
+                _ = await b.remember(passcode: "ABC234", deviceName: "测试")
+                secondDevice = device
+            }
+            (denial, unknown, calls) = (revoked, firstDevice, [])
+            let b = at("http://pairing.invalid:7444")
+            _ = try await b.load("ABC234")
+            _ = await b.remember(passcode: "ABC234", deviceName: "测试")
+            precondition(b.isTrusted && b.identity != a.identity && calls.contains("/api/pairing/request") != known && (!known || device == secondDevice), "没有按新主机继续")
+            precondition(HostAPI.remembers(a.identity!) && !HostAPI.accountOff(a.identity!), "地址换了主机，却删了原来那台的记录")
+            (denial, unknown, key) = (nil, nil, first)
+            let home = at("https://\(tailnet):7443")
+            _ = try await home.load("")
+            precondition(home.isTrusted && home.identity == a.identity, "原来那台换地址后不能免口令")
+            home.forgetPairing(); b.forgetPairing()
+        }
         // 局域网地址即使自称支持也不用账号方式。
         (calls, key) = ([], Curve25519.Signing.PrivateKey())
         let near0 = at("http://new.pairing.invalid:7444")

@@ -489,15 +489,16 @@ final class HostAPI {
     private func status(hasPassword: Bool) async throws -> Data {
         do {
             return try await request("api/status")
-        } catch let error as ViewerError where error.code == "pairing_revoked" {
-            if let hostFingerprint { Self.setAccountOff(hostFingerprint, true) }
-            guard expected == nil, hasPassword || isTailnet else { throw error }
-            forgetPairing()
-        } catch let error as ViewerError where expected == nil && error.code == "pairing_invalid" && isTailnet {
-            // 主机没说清是移除了还是时间不对，只是这次不用，不删记录。
-            (pairing, distrusted) = (nil, true)
+        } catch let error as ViewerError where expected == nil && (error.code == "pairing_revoked" && (hasPassword || isTailnet) || error.code == "pairing_invalid" && isTailnet) {
+            let old = pairing?.hostFingerprint
+            pairing = nil
+            let data = try await request("api/status")
+            // 地址可能已换成另一台主机，它当然不认识这条记录：留着给原来那台用。
+            guard let old, try JSONDecoder().decode(Host.self, from: data).pairingHostFingerprint == old else { return data }
+            // 没说清是移除了还是时间不对的，只是这次不用，不删记录。
+            if error.code == "pairing_revoked" { forgetPairing() } else { distrusted = true }
+            return data
         }
-        return try await request("api/status")
     }
 
     /// 刚用口令登录的，或走 Tailscale 而且是同一个账号的，让主机记住本机，以后不用口令。要在 offer 之前，offer 才会核对主机签名。
