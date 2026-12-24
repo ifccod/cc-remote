@@ -1,6 +1,6 @@
 // 无窗口控制端：登录、收流、软件解码并核对图案，再发送键鼠。
-// 用法：probe <地址> <目标帧数> <秒数> [pair]，口令从标准输入读一行。结果以一行 JSON 输出，错误码 1 表示连接失败。
-// 带 pair 时只配对：先输出一行 6 位码，再等主机允许。
+// 用法：probe <地址> <目标帧数> <秒数> [pair|account]，口令从标准输入读一行。结果以一行 JSON 输出，错误码 1 表示连接失败。
+// 带 pair 时只配对：先输出一行 6 位码，再等主机允许。带 account 时把地址当作 Tailscale 的。
 #include "api.h"
 #include "session.h"
 
@@ -57,10 +57,12 @@ int main(int argc, char** argv) {
         std::mutex mutex;
         std::condition_variable woken;
         bool wake = false;
-        const Endpoint endpoint = Endpoint::parse(argv[1], code);
+        const std::string mode = argc == 5 ? argv[4] : "";
+        Endpoint endpoint = Endpoint::parse(argv[1], code);
+        if (mode == "account") endpoint.tailnet = true;
         api = std::make_unique<HostApi>(endpoint);
         const HostInfo host = api->load(endpoint.token);
-        if (argc == 5) {
+        if (mode == "pair") {
             std::cout << api->requestPairing() << std::endl;
             const auto end = Clock::now() + std::chrono::seconds(std::atoi(argv[3]));
             while (!api->pollPairing()) {
@@ -70,6 +72,10 @@ int main(int argc, char** argv) {
             std::cout << out.dump() << std::endl;
             return 0;
         }
+        const auto asked = Clock::now();
+        out["note"] = api->remember(endpoint.token);
+        out["rememberMs"] = (int)std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - asked).count();
+        out["canPair"] = api->canPair();
         Session session([&] { std::lock_guard lock(mutex); wake = true; woken.notify_one(); }, false);
         const std::string offer = session.offer("H265");
         const Answer answer = api->offer(host.defaultDisplay(), offer, "H265");

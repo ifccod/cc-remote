@@ -45,7 +45,6 @@ struct Http::Impl {
 // Cookie 由 WinHTTP 按会话句柄保存在内存里。
 Http::Http() : impl_(new Impl{{WinHttpOpen(L"CC-Remote-Viewer", WINHTTP_ACCESS_TYPE_NO_PROXY, nullptr, nullptr, 0)}}) {
     if (!impl_->session) throw ViewerError("无法初始化网络。");
-    WinHttpSetTimeouts(impl_->session, 6000, 6000, 12000, 12000);
 }
 
 Http::~Http() = default;
@@ -64,6 +63,8 @@ HttpResponse Http::request(const std::string& method, const std::string& url,
     if (!connection) fail();
     Handle request{WinHttpOpenRequest(connection, wide(method).c_str(), parts.lpszUrlPath, nullptr, nullptr, nullptr, https ? WINHTTP_FLAG_SECURE : 0)};
     if (!request) fail();
+    const int limit = (int)timeoutMs, connecting = std::min(6000, limit);  // 解析、连接、发送、接收各自计时
+    WinHttpSetTimeouts(request, connecting, connecting, limit, limit);
     // 默认会用当前 Windows 用户自动回应 NTLM 质询，冒充的主机能借此拿到凭据摘要，必须关掉。
     DWORD off = WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_AUTHENTICATION;
     if (!WinHttpSetOption(request, WINHTTP_OPTION_DISABLE_FEATURE, &off, sizeof(off))) fail();

@@ -38,10 +38,12 @@ struct Connection {
     std::unique_ptr<ClipboardSync> clipboard;  // 画面出来后由界面线程创建
     HostInfo host;
     std::string sessionID, title, codec;
+    std::string note;  // 主机没记住本机的原因，出画面后告诉用户
     bool verified = false;  // 本次会话的主机身份已由证书或配对签名核实
 
     std::mutex mutex;  // 保护 done、error、forget
     bool done = false, retry = false;  // retry：错误可能是暂时的
+    bool needsCode = false;            // 主机不再记得本机，要重新输口令
     std::string error, forget;  // forget 为可以忘记的旧配对指纹
 
     enum class Pair { None, Asking, Waiting, Done, Failed };
@@ -148,7 +150,7 @@ struct Connection {
                         return;
                     }
                 }
-                c->setPair(run, Pair::Failed, "配对码已过期，请重新发起。");
+                c->setPair(run, Pair::Failed, "主机一直没有允许，请重新发起。");
             } catch (const std::exception& e) {
                 c->setPair(run, Pair::Failed, e.what());
             }
@@ -161,11 +163,12 @@ struct Connection {
         c->verified = endpoint.scheme == "https";
         std::thread([c, endpoint] {
             std::string error, forget;
-            bool retry = false;
+            bool retry = false, needsCode = false;
             try {
                 c->api = std::make_unique<HostApi>(endpoint);
                 c->host = c->api->load(endpoint.token);
                 if (!c->host.name.empty()) c->title = c->host.name;
+                if (!c->cancelled) c->note = c->api->remember(endpoint.token);
                 if (!c->cancelled) {
                     c->session = std::make_unique<Session>(wakeUp);
                     const std::string offer = c->session->offer("H265");
@@ -177,6 +180,9 @@ struct Connection {
                     c->verified |= c->api->paired();
                     if (!c->cancelled) c->session->apply(ipv4Answer(answer.sdp));
                 }
+            } catch (const RevokedError& e) {
+                error = e.what();
+                needsCode = true;
             } catch (const PairingError& e) {
                 error = e.what();
                 forget = e.fingerprint;
@@ -191,6 +197,7 @@ struct Connection {
                 c->error = error;
                 c->forget = forget;
                 c->retry = retry;
+                c->needsCode = needsCode;
                 c->done = true;
             }
             wakeUp();
@@ -450,6 +457,7 @@ private:
                 if (!connection_->done) return false;
                 if (!connection_->error.empty()) {
                     forget_ = connection_->forget;
+                    focusCode_ = connection_->needsCode;
                     if (connection_->retry) throw RetryableError(connection_->error);
                     throw ViewerError(connection_->error);
                 }
@@ -481,7 +489,8 @@ private:
                 bar_ = true;
                 barUntil_ = SDL_GetTicks() + 3000;
                 // 画面出来后后台线程已结束，之后只有配对线程会改 api。
-                canPair_ = !connection_->host.pairingFingerprint.empty() && !connection_->api->paired();
+                canPair_ = connection_->api->canPair();
+                if (!connection_->note.empty()) barUntil_ = SDL_GetTicks() + 10000;
                 status_.clear();
             }
             if (!live_ && SDL_GetTicks() - started_ > 25000) throw RetryableError("未收到画面或输入通道未就绪，请检查 UDP 网络后重试。");
@@ -644,7 +653,7 @@ private:
         ImGui::SetNextItemWidth(-1);
         if (ImGui::IsWindowAppearing() && !attempt_) ImGui::SetKeyboardFocusHere();
         go |= ImGui::InputTextWithHint("##address", "192.168.1.8:7444 或 https://主机名.ts.net:7443", address_, sizeof(address_), ImGuiInputTextFlags_EnterReturnsTrue);
-        ImGui::TextUnformatted("访问口令（Tailscale 和已配对的主机不用填）");
+        ImGui::TextUnformatted("访问口令（Tailscale 和已记住的主机不用填）");
         ImGui::SetNextItemWidth(-1);
         if (std::exchange(focusCode_, false)) ImGui::SetKeyboardFocusHere();
         go |= ImGui::InputText("##code", code_, sizeof(code_), ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_Password);
@@ -657,10 +666,10 @@ private:
             connect();
         }
         if (!status_.empty()) ImGui::TextWrapped("%s", status_.c_str());
-        if (!busy && !forget_.empty() && ImGui::Button("忘记旧配对", {-1, 0})) {
+        if (!busy && !forget_.empty() && ImGui::Button("忘记旧记录", {-1, 0})) {
             try {
                 pairings::forget(forget_);
-                status_ = "已忘记旧配对。请用主机当前的口令或 Tailscale 链接重新连接，再重新配对。";
+                status_ = "已忘记旧记录。请用主机当前的口令或 Tailscale 链接重新连接。";
             } catch (const std::exception& e) {
                 status_ = e.what();
             }
@@ -692,7 +701,7 @@ private:
                 if (origin.rfind("https:", 0) == 0 || pairings::byOrigin(origin)) {
                     connect();
                 } else {
-                    status_ = "这台主机还没配对，请输入它当前的口令。";
+                    status_ = "请输入这台主机的访问口令，连上后会自动记住。";
                     focusCode_ = true;
                 }
             } catch (const std::exception& e) {
@@ -726,11 +735,11 @@ private:
         if (!connection_->verified) {
             ImGui::SameLine();
             // 刚配对时，这次会话仍是配对前建立的。
-            ImGui::TextColored(amber, pair == Connection::Pair::Done ? "下次连接起核实主机身份" : "未配对，无法核实主机身份");
+            ImGui::TextColored(amber, pair == Connection::Pair::Done ? "下次连接起核实主机身份" : "还没记住，无法核实主机身份");
         }
         if (canPair_ && (pair == Connection::Pair::None || pair == Connection::Pair::Failed)) {
             ImGui::SameLine();
-            if (ImGui::Button("配对")) Connection::startPairing(connection_);
+            if (ImGui::Button("记住这台电脑")) Connection::startPairing(connection_);
         }
         if (speaker_) {
             ImGui::SameLine();
@@ -759,17 +768,18 @@ private:
             ImGui::EndDisabled();
             if (!displayError.empty()) ImGui::TextColored(amber, "%s", displayError.c_str());
         }
+        if (!connection_->note.empty()) ImGui::TextColored(amber, "%s", connection_->note.c_str());
         switch (pair) {
         case Connection::Pair::None: break;
-        case Connection::Pair::Asking: ImGui::TextUnformatted("正在向主机发起配对…"); break;
+        case Connection::Pair::Asking: ImGui::TextUnformatted("正在请主机确认…"); break;
         case Connection::Pair::Waiting:
             ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 2);
             ImGui::TextUnformatted((text.substr(0, 3) + " " + text.substr(3)).c_str());
             ImGui::PopFont();
             ImGui::TextUnformatted("主机会弹出确认窗口。两边数字一致，才在主机上点“允许”；不一致请取消。5 分钟内有效。");
-            if (ImGui::Button("取消配对")) connection_->stopPairing();
+            if (ImGui::Button("取消")) connection_->stopPairing();
             break;
-        case Connection::Pair::Done: ImGui::TextUnformatted("配对完成，以后连接这台主机不用口令。"); break;
+        case Connection::Pair::Done: ImGui::TextUnformatted("已记住这台主机，以后连接不用口令。"); break;
         case Connection::Pair::Failed: ImGui::TextColored(amber, "%s", text.c_str()); break;
         }
         const ImVec2 p = ImGui::GetWindowPos(), s = ImGui::GetWindowSize();

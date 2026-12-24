@@ -18,6 +18,7 @@ public:
     HttpResponse request(const std::string& method, const std::string& url,
                          const std::map<std::string, std::string>& headers, const std::string* body);
 
+    long timeoutMs = 12000;  // 每个请求最多等多久
     static constexpr size_t kMaxBody = 4 * 1024 * 1024;
 
 private:

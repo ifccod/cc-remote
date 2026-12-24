@@ -87,7 +87,12 @@ std::string base64(const Key& key) {
     return out;
 }
 
-std::vector<Pairing> load() {
+struct Records {
+    std::vector<Pairing> hosts;
+    std::vector<std::string> accountOff;  // 主机指纹
+};
+
+Records load() {
     const fs::path path = statePath();
     std::error_code error;
     const fs::file_status status = fs::status(path, error);
@@ -101,9 +106,10 @@ std::vector<Pairing> load() {
 #endif
         const json root = json::parse(text);
         if (root.at("version") != 1) throw std::runtime_error("version");
-        std::vector<Pairing> list;
+        Records list;
+        if (auto off = root.find("accountOff"); off != root.end()) list.accountOff = off->get<std::vector<std::string>>();
         for (const json& j : root.at("hosts"))
-            list.push_back({keyField(j, "hostPublicKey"), keyField(j, "privateKey"), j.at("deviceID").get<std::string>(),
+            list.hosts.push_back({keyField(j, "hostPublicKey"), keyField(j, "privateKey"), j.at("deviceID").get<std::string>(),
                             j.at("origins").get<std::vector<std::string>>()});
         return list;
     } catch (const std::exception&) {
@@ -112,11 +118,11 @@ std::vector<Pairing> load() {
 }
 
 // ponytail: 同时开两个程序并在同一瞬间配对时，后写的会覆盖先写的，丢的那台重新配对即可。
-void store(const std::vector<Pairing>& list) {
+void store(const Records& list) {
     json hosts = json::array();
-    for (const Pairing& p : list)
+    for (const Pairing& p : list.hosts)
         hosts.push_back({{"hostPublicKey", base64(p.hostKey)}, {"privateKey", base64(p.seed)}, {"deviceID", p.deviceID}, {"origins", p.origins}});
-    std::string text = json{{"version", 1}, {"hosts", hosts}}.dump();
+    std::string text = json{{"version", 1}, {"hosts", hosts}, {"accountOff", list.accountOff}}.dump();
     const fs::path path = statePath();
     const ViewerError failed("无法保存配对记录，请检查磁盘空间和目录权限：" + path.parent_path().u8string());
 #ifdef _WIN32
@@ -126,7 +132,7 @@ void store(const std::vector<Pairing>& list) {
 }
 
 template <typename F> std::optional<Pairing> find(F match) {
-    const std::vector<Pairing> list = load();
+    const std::vector<Pairing> list = load().hosts;
     auto it = std::find_if(list.begin(), list.end(), match);
     return it == list.end() ? std::nullopt : std::optional<Pairing>(*it);
 }
@@ -141,18 +147,26 @@ std::optional<Pairing> pairings::byFingerprint(const std::string& fingerprint) {
 }
 
 void pairings::save(const Pairing& pairing) {
-    std::vector<Pairing> list = load();
+    Records all = load();
+    std::vector<Pairing>& list = all.hosts;
     list.erase(std::remove_if(list.begin(), list.end(), [&](const Pairing& p) { return p.hostKey == pairing.hostKey; }), list.end());
     for (Pairing& p : list)
         for (const std::string& origin : pairing.origins)
             p.origins.erase(std::remove(p.origins.begin(), p.origins.end(), origin), p.origins.end());
     list.push_back(pairing);
-    store(list);
+    all.accountOff.erase(std::remove(all.accountOff.begin(), all.accountOff.end(), pairing.fingerprint()), all.accountOff.end());
+    store(all);
 }
 
 void pairings::forget(const std::string& fingerprint) {
-    std::vector<Pairing> list = load();
-    const size_t before = list.size();
+    Records all = load();
+    std::vector<Pairing>& list = all.hosts;
     list.erase(std::remove_if(list.begin(), list.end(), [&](const Pairing& p) { return p.fingerprint() == fingerprint; }), list.end());
-    if (list.size() != before) store(list);
+    if (!std::count(all.accountOff.begin(), all.accountOff.end(), fingerprint)) all.accountOff.push_back(fingerprint);
+    store(all);
+}
+
+bool pairings::accountOff(const std::string& fingerprint) {
+    const std::vector<std::string> list = load().accountOff;
+    return std::count(list.begin(), list.end(), fingerprint) > 0;
 }

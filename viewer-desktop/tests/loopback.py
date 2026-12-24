@@ -78,6 +78,11 @@ class Identity:
         self.devices, self.pending = {}, None
         self.allow = True         # 核对一次后自动允许
         self.tamper = None        # 冒充或改动的方式
+        self.offers = {}          # status 里多带的字段：支持哪种自动记住
+        self.reason = ""          # 不肯记住的原因
+        self.hang = False         # 记住了，但应答丢失
+        self.vague = False        # 拒绝时不说原因
+        self.reveals = []         # 收到的自动记住请求
 
     def names(self):
         return {"hostPublicKey": b64(self.key), "hostFingerprint": sha(self.key)}
@@ -87,11 +92,22 @@ class Identity:
         self.pending = {**body, "id": "R-" + secrets.token_hex(4), "nonce": secrets.token_bytes(32), "polls": 0}
         return {"requestID": self.pending["id"], "hostNonce": b64(self.pending["nonce"]), **self.names()}
 
-    def reveal(self, nonce):
-        p, nonce = self.pending, base64.b64decode(nonce)
+    def reveal(self, body):
+        p, nonce = self.pending, base64.b64decode(body["nonce"])
         assert p["commitment"] == sha(b"cc-pair-commit-v1\n" + p["publicKey"].encode() + nonce)
         digest = hashlib.sha256(b"cc-pair-sas-v2\n" + b64(self.key).encode() + p["publicKey"].encode() + p["nonce"] + nonce).digest()
         p["code"] = "%06d" % (int.from_bytes(digest[:4], "big") % 1000000)
+        if "passcode" not in body and "account" not in body:
+            return {}
+        self.reveals.append(body)
+        assert abs(body["timestamp"] - time.time()) < 5
+        assert body.get("passcode") == CODE if "passcode" in body else body["account"] is True
+        if self.reason:
+            return {"trusted": False, "reason": self.reason}
+        self.devices[p["deviceID"]] = base64.b64decode(p["publicKey"])
+        if self.hang:
+            time.sleep(3)
+        return {"trusted": True}
 
     def poll(self, device):
         p = self.pending
@@ -130,6 +146,7 @@ class Host:
         self.child = self.proxy = None
         self.messages, self.retired, self.offer = [], [], None
         self.logins = self.proofs = 0
+        self.tailnet = False  # 像 Tailscale 那样按账号放行，不要口令
         host = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -158,9 +175,9 @@ class Host:
                     host.proofs += 1
                     self.nonce = proof[1]
                     if not proof[0]:
-                        self.reply(401, {"code": "pairing_revoked"})
+                        self.reply(401, {} if host.identity.vague else {"code": "pairing_revoked"})
                     return proof[0]
-                if self.headers.get("Cookie") == f"session={host.cookie}":
+                if host.tailnet or self.headers.get("Cookie") == f"session={host.cookie}":
                     return True
                 self.reply(401)
                 return False
@@ -196,8 +213,7 @@ class Host:
                     self.reply(200, host.identity.request(body))
                 elif self.path.endswith("/reveal") and self.allowed():
                     assert self.path == f"/api/pairing/{host.identity.pending['id']}/reveal"
-                    host.identity.reveal(body["nonce"])
-                    self.reply(200)
+                    self.reply(200, host.identity.reveal(body))
                 elif not self.path.startswith(("/api/offer", "/api/pairing/", "/api/clipboard", "/api/sessions/")):
                     raise AssertionError("意外请求 " + self.path)
 
@@ -210,7 +226,7 @@ class Host:
                 elif self.path == "/api/status" and self.allowed():
                     pairing = {}
                     if host.identity and host.identity.tamper != "silent":
-                        pairing = {"pairingSupported": True, "pairingHostFingerprint": sha(host.identity.key)}
+                        pairing = {"pairingSupported": True, "pairingHostFingerprint": sha(host.identity.key), **host.identity.offers}
                     self.reply(200, {**pairing, "name": "模拟主机", "platform": "macos", "inputFeatures": ["wheel-phase"],
                                      "displays": [{"id": "d1", "name": "屏幕", "pixelWidth": 640, "pixelHeight": 360, "primary": True},
                                                   {"id": "d2", "name": "副屏", "pixelWidth": 640, "pixelHeight": 360}]})
@@ -316,10 +332,10 @@ def untrusted_certificate(program):
 
 def pairing(media, program, state):
     """配对、免口令重连、换地址，以及主机被冒充、撤销和记录损坏时都要停下。"""
-    def failed(code=""):
+    def failed(code="", logins=0):
         host.offer, host.logins, host.retired = None, 0, []
         r = result(probe(program, host, 1, 5, code))
-        assert r["frames"] == 0 and r["error"] and host.logins == 0, (r, host.logins)
+        assert r["frames"] == 0 and r["error"] and host.logins == logins, (r, host.logins)
         return r["error"]
 
     def works(code="", logins=0):
@@ -353,17 +369,17 @@ def pairing(media, program, state):
 
     before = saved.read_bytes()
     for host.identity.tamper in ("unsigned", "nonce", "answer"):
-        assert "身份与配对时不一致" in failed(CODE) and host.retired == ["/api/sessions/mock_1-A"], host.retired
+        assert "身份与上次不一致" in failed(CODE) and host.retired == ["/api/sessions/mock_1-A"], host.retired
     host.identity.tamper = "nul"
     assert "响应无效" in failed()
     real, host.identity.tamper = host.identity, None
     host.identity = Identity()
     host.identity.devices = real.devices
-    assert "身份与配对时不一致" in failed(CODE) and host.offer is None
+    assert "身份与上次不一致" in failed(CODE) and host.offer is None
     host.identity.tamper = "silent"
-    assert "身份与配对时不一致" in failed(CODE)
+    assert "身份与上次不一致" in failed(CODE)
     host.identity.devices = {}
-    assert "不再认得" in failed(CODE)
+    assert "不再记得" in failed()
     host.identity = real
     assert saved.read_bytes() == before
     works()
@@ -374,6 +390,82 @@ def pairing(media, program, state):
     saved.write_bytes(before)
     host.close()
     print("配对记录损坏时停止连接，不覆盖原文件")
+
+
+def remembering(media, program, state):
+    """输一次口令、或同一个 Tailscale 账号，连上就记住；移除后不自动记回；地址换了主机不误删。"""
+    def fresh():
+        identity = Identity()
+        identity.offers = {"pairingByPasscode": True, "pairingByAccount": True}
+        return Host(media, "H264", identity=identity)
+
+    def run(code="", *mode):
+        host.logins, host.identity.reveals, host.identity.pending = 0, [], None
+        host.tailnet = "account" in mode
+        r = result(probe(program, host, 10, 15, code, *mode))
+        return r, host.identity.reveals
+
+    def connected(code="", *mode):
+        r, sent = run(code, *mode)
+        assert r["error"] == "" and r["frames"] == 10, r
+        return r, sent
+
+    (saved,) = state.rglob("pairings.*")
+    host = fresh()
+    r, sent = connected(CODE)
+    assert r["paired"] and r["note"] == "" and [set(s) for s in sent] == [{"nonce", "timestamp", "passcode"}] and host.logins == 1, (r, sent)
+    assert CODE.encode() not in saved.read_bytes()
+    r, sent = connected()
+    assert r["paired"] and not sent and host.logins == 0, (r, sent)
+    r, sent = connected("WRONG1")
+    assert r["paired"] and host.logins == 0, "记住后又发了口令"
+    print("输一次口令就记住，之后免口令，口令不落盘")
+
+    host.identity.devices = {}
+    r, sent = run()
+    assert "不再记得" in r["error"] and not sent and host.logins == 0, r
+    r, sent = connected("", "account")
+    assert not r["paired"] and not sent and r["canPair"], (r, "被移除后又自动记回来了")
+    r, sent = connected("", "account")
+    assert not r["paired"] and not sent, (r, "被移除后再连又记回来了")
+    r, sent = connected(CODE)
+    assert r["paired"] and len(sent) == 1 and len(host.identity.devices) == 1, r
+    host.identity.devices = {}
+    r, sent = connected(CODE)
+    assert r["paired"] and host.logins == 1, (r, "移除后输一次口令没有重新记住")
+    print("被移除后停下，不自动记回；重新输一次口令就恢复")
+
+    first = host.identity
+    host.identity = fresh().identity
+    r, sent = connected(CODE)
+    assert r["paired"] and len(sent) == 1, r
+    host.identity = first
+    r, sent = connected(CODE)
+    assert r["paired"] and not sent, (r, "地址换过主机，原来那台的记录却没了")
+    host.close()
+    print("地址换成另一台主机时，两台的记录都留着")
+
+    host = fresh()
+    r, sent = connected("", "account")
+    assert r["paired"] and [set(s) for s in sent] == [{"nonce", "timestamp", "account"}] and host.logins == 0, (r, sent)
+    host.identity.devices, host.identity.vague = {}, True
+    r, sent = connected("", "account")
+    assert not r["paired"] and not sent, (r, "验证没通过却换了新身份")
+    host.close()
+    for reason, word in (("account", ""), ("device", ""), ("unavailable", ""), ("clock", "时间"), ("storage", "没能保存")):
+        host = fresh()
+        host.identity.reason = reason
+        r, sent = connected("", "account")
+        assert not r["paired"] and len(sent) == 1 and (word in r["note"] if word else r["note"] == ""), r
+        host.close()
+    print("同一个 Tailscale 账号自动记住，不发口令；不是同一账号时不打扰")
+
+    host = fresh()
+    host.identity.hang = True
+    r, sent = connected(CODE)
+    assert r["paired"] and r["rememberMs"] < 3500, r
+    host.close()
+    print(f"应答丢失时查到结果，用了 {r['rememberMs']} ms")
 
 
 def result(p, seconds=60):
@@ -426,6 +518,7 @@ def main():
     print("错误口令、重定向和缺少口令均被拒绝，不回应 NTLM 质询")
     untrusted_certificate(program)
     pairing(media, program, Path(home.name))
+    remembering(media, program, Path(home.name))
 
     for codec in ("H264", "H265"):
         host = Host(media, codec, loss=0.03)

@@ -24,6 +24,11 @@ struct PairingError : ViewerError {
     std::string fingerprint;
 };
 
+// 主机明确说已不认得本机。输入它的口令可以继续。
+struct RevokedError : PairingError {
+    using PairingError::PairingError;
+};
+
 // 存放配对私钥的文件：Windows 用 DPAPI 加密，Linux 为仅本人可读。
 // 文件存在但读不出来时抛 ViewerError，绝不当成“没有配对”，也不覆盖。
 namespace pairings {
@@ -31,6 +36,8 @@ std::optional<Pairing> byOrigin(const std::string& origin);
 std::optional<Pairing> byFingerprint(const std::string& fingerprint);
 void save(const Pairing& pairing);  // 替换同一主机的记录，并让它独占自己的地址
 void forget(const std::string& fingerprint);
+// 被主机移除过，或用户自己忘记的主机，不再按 Tailscale 账号自动记住，否则一连又记回来。重新记住后清掉。
+bool accountOff(const std::string& fingerprint);
 }  // namespace pairings
 
 void randomBytes(void* out, size_t size);
