@@ -228,7 +228,7 @@ void registerCommonRoutes(http::Server& srv, bool isDirect, HostState& state) {
         codecs.push("H264");
         payload.set("sameDevice", hostLocal && !test)
                .set("localSettings", hostLocal);
-        writePairingStatus(state, payload, isDirect);
+        writePairingStatus(state, payload, isDirect, !isDirect && !hostLocal);
         auto screens = payload.addArr("displays");
         for (auto& d : outputs) {
             auto row = screens.pushObj();

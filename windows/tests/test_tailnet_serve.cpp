@@ -314,7 +314,28 @@ static void testConfigureServeBoundary() {
     }
 }
 
+static void testSameAccount() {
+    auto check = [](std::string self, std::string peer, std::string_view ip = "100.64.0.2", std::string state = "Running") {
+        auto doc = JsonDoc::parse(R"({"BackendState":")" + state + R"(","Self":{)" + self + R"(},"Peer":{"k":{)" + peer +
+                                  R"(,"TailscaleIPs":["100.64.0.2","fd7a::2"]}}})");
+        CHECK(static_cast<bool>(doc));
+        return sameTailscaleAccount(doc.root(), ip);
+    };
+    // These two differ by 1 and are equal as doubles.
+    const std::string me = R"("UserID":9007199254740992)", near1 = R"("UserID":9007199254740993)", tag = R"(,"Tags":["tag:x"])";
+    CHECK(check(me, me) == true);
+    CHECK(check(me, me + R"(,"Tags":[],"ShareeNode":false)", "fd7a::2") == true);
+    CHECK(check(me, near1) == false);
+    CHECK(check(me, me + tag) == false);
+    CHECK(check(me + tag, me) == false);
+    CHECK(check(me, me + R"(,"ShareeNode":true)") == false);
+    CHECK(check(R"("ID":"a")", R"("ID":"b")") == false);
+    CHECK(check(me, me, "100.64.0.3") == false);
+    CHECK(!check(me, me, "100.64.0.2", "Stopped").has_value());
+}
+
 int main() {
+    testSameAccount();
     testCurrentAndStaleOwnMappings();
     testConflictsAndPublicFunnel();
     testTailscaleCliFromServiceBinaryPath();

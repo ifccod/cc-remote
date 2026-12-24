@@ -16,6 +16,7 @@
 
 enum {
     TR_TS_CMD_TIMEOUT_MS = 5000,
+    TR_TS_ACCOUNT_TIMEOUT_MS = 1500,
 };
 
 static bool parse_digits(const char *s, size_t n, int *out) {
@@ -259,6 +260,46 @@ TR_TS_TESTABLE int tr_tailscale_query_with_bin(const char *ts_bin, tr_ts_status_
         return -1;
     }
     return 0;
+}
+
+/* The account a device belongs to, 0 if none. Tagged devices belong to nobody yet share one UserID. */
+static int64_t node_account(const tr_jv_t *node) {
+    if (tr_jv_len(tr_jv_get(node, "Tags")) > 0 || tr_jv_bool(tr_jv_get(node, "ShareeNode"), false)) return 0;
+    int64_t id = tr_jv_i64(tr_jv_get(node, "UserID"), 0); /* exact: IDs can be larger than a double holds */
+    return id > 0 ? id : 0;
+}
+
+TR_TS_TESTABLE int tr_tailscale_same_account_with_bin(const char *ts_bin, const char *peer_ip) {
+    if (!ts_bin || !ts_bin[0] || !peer_ip || !peer_ip[0]) return -1;
+    const char *argv[] = { ts_bin, "status", "--json", NULL };
+    char *raw = NULL;
+    size_t raw_len = 0;
+    int exit_code = -1, same = -1;
+    if (tr_proc_capture(argv, TR_TS_ACCOUNT_TIMEOUT_MS, 2 * 1024 * 1024, false, &raw, &raw_len, &exit_code) != 0 ||
+        exit_code != 0 || !raw) {
+        free(raw);
+        return -1;
+    }
+    tr_jv_t *root = tr_json_parse(raw, raw_len);
+    free(raw);
+    const tr_jv_t *self = tr_jv_get(root, "Self"), *peers = tr_jv_get(root, "Peer");
+    if (tr_jv_is_obj(self) && strcmp(tr_jv_str(tr_jv_get(root, "BackendState"), ""), "Running") == 0) {
+        int64_t mine = node_account(self);
+        same = 0;
+        for (size_t i = 0; tr_jv_is_obj(peers) && i < peers->u.obj.count; ++i) {
+            const tr_jv_t *peer = peers->u.obj.pairs[i].val, *ips = tr_jv_get(peer, "TailscaleIPs");
+            for (size_t j = 0; j < tr_jv_len(ips); ++j) {
+                if (strcmp(tr_jv_str(tr_jv_at(ips, j), ""), peer_ip) == 0) same = mine && node_account(peer) == mine;
+            }
+        }
+    }
+    tr_json_free(root);
+    return same;
+}
+
+int tr_tailscale_same_account(const char *peer_ip) {
+    char ts_bin[PATH_MAX];
+    return resolve_trusted_tailscale_bin(ts_bin, sizeof(ts_bin)) ? tr_tailscale_same_account_with_bin(ts_bin, peer_ip) : -1;
 }
 
 int tr_tailscale_query(tr_ts_status_t *out, uint16_t https_port) {

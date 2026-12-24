@@ -43,6 +43,10 @@ typedef struct {
 /* Query `tailscale status --json` and populate *out. Returns 0 if running, -1 otherwise. */
 int tr_tailscale_query(tr_ts_status_t *out, uint16_t https_port);
 
+/* Does the device at peer_ip belong to the account this machine is signed in with? 1 yes, 0 no, -1 unknown.
+ * Asks tailscale every time and waits 1.5 seconds at most: addresses and accounts can change. */
+int tr_tailscale_same_account(const char *peer_ip);
+
 int64_t tr_parse_rfc3339_utc(const char *s);
 
 /* Expose http://127.0.0.1:<local_port> on https://<magicdns>:<https_port> via `tailscale serve`. */

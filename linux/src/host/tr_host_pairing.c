@@ -1,6 +1,7 @@
 #include "tr_host_internal.h"
 #include "tr_proc.h"
 #include "tr_settings.h"
+#include "tr_tailscale.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -270,7 +271,7 @@ bool tr_host_sign_answer(tr_host_t *host, const char *session_id, const char *of
     return ok;
 }
 
-void tr_host_write_pairing_status(tr_host_t *host, tr_jb_t *jb, bool direct) {
+void tr_host_write_pairing_status(tr_host_t *host, tr_jb_t *jb, bool direct, bool tailnet) {
     uint8_t digest[32];
     char hex[CC_HEX_32];
     pthread_mutex_lock(&host->pair_mu);
@@ -283,6 +284,7 @@ void tr_host_write_pairing_status(tr_host_t *host, tr_jb_t *jb, bool direct) {
         cc_hex32(digest, hex);
         tr_jb_kv_str(jb, "pairingHostFingerprint", hex);
         if (direct) tr_jb_kv_bool(jb, "pairingByPasscode", true);
+        if (tailnet) tr_jb_kv_bool(jb, "pairingByAccount", true);
     }
 }
 
@@ -381,9 +383,8 @@ bool tr_host_forget_devices(tr_host_t *host) {
     }
 }
 
-/* Called with host->mu and pair_mu held, so the passcode cannot change halfway. */
-static const char *remember_locked(tr_host_t *host, const tr_jv_t *body, const char *id, const char *passcode, bool allowed) {
-    const char *why = !allowed ? "unavailable" : !tr_host_direct_token_matches(passcode, host->direct_token) ? "passcode" : NULL;
+/* Called with pair_mu held. why: the reason to refuse, NULL once the passcode or the account was checked. */
+static const char *remember_locked(tr_host_t *host, const tr_jv_t *body, const char *id, const char *why) {
     if (why) {
         (void)cc_pair_reject(&host->pair, id);
         return why;
@@ -450,12 +451,25 @@ void tr_host_handle_pairing(tr_host_t *host, tailhttp_conn_t *conn, const tailht
         tailhttp_send_error(conn, 400, "Invalid passcode.", NULL, false);
         return;
     }
+    const tr_jv_t *account = strcmp(action, "reveal") == 0 ? tr_jv_get(body, "account") : NULL;
+    if (account && (passcode || !tr_jv_bool(account, false))) {
+        tr_json_free(body);
+        tailhttp_send_error(conn, 400, "Invalid account.", NULL, false);
+        return;
+    }
+    const char *refused = "unavailable";
+    if (account && !local && !direct && !host->cfg.direct_mode && !paired_device) {
+        char ip[64];
+        tr_host_get_caller_ip(host, req, direct, ip, sizeof(ip)); /* set by tailscaled, not by the caller */
+        int same = tr_tailscale_same_account(ip); /* before any lock is taken */
+        refused = same == 1 ? NULL : same == 0 ? "account" : "unavailable";
+    }
 
     tr_jb_t jb;
     tr_jb_init(&jb, 1024);
     tr_jb_obj_begin(&jb);
     int status = 200;
-    if (passcode) pthread_mutex_lock(&host->mu);
+    if (passcode) pthread_mutex_lock(&host->mu); /* so the passcode cannot change halfway */
     pthread_mutex_lock(&host->pair_mu);
     bool ready = host->pair.ready;
     if (!ready) {
@@ -486,9 +500,11 @@ void tr_host_handle_pairing(tr_host_t *host, tailhttp_conn_t *conn, const tailht
         status = cc_pair_reveal(&host->pair, pair_now(), id, tr_jv_str(tr_jv_get(body, "nonce"), NULL), &p);
         tr_jb_kv_str(&jb, "requestID", id);
         tr_jb_kv_bool(&jb, "revealed", true);
-        if (status == 200 && passcode) {
+        if (status == 200 && (passcode || account)) {
             /* Tailnet and signed requests never proved the passcode; they must not get to guess it here. */
-            const char *why = remember_locked(host, body, id, tr_jv_str(passcode, ""), direct && !local && !paired_device);
+            if (passcode && direct && !local && !paired_device)
+                refused = tr_host_direct_token_matches(tr_jv_str(passcode, ""), host->direct_token) ? NULL : "passcode";
+            const char *why = remember_locked(host, body, id, refused);
             tr_jb_kv_bool(&jb, "trusted", why == NULL);
             if (why) tr_jb_kv_str(&jb, "reason", why);
         }

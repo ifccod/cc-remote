@@ -58,7 +58,7 @@ std::wstring executableDirectory() {
     return fs::parentPath(path);
 }
 
-bool tailscale(std::wstring args, std::string& output, std::string& err, TailnetErrKind* kindOut) {
+bool tailscale(std::wstring args, std::string& output, std::string& err, TailnetErrKind* kindOut, int timeoutMs) {
     output.clear();
     if (kindOut) *kindOut = TailnetErrKind::None;
     auto fail = [&](TailnetErrKind kind, const char* msg) {
@@ -86,7 +86,7 @@ bool tailscale(std::wstring args, std::string& output, std::string& err, Tailnet
         return fail(TailnetErrKind::Fatal, "Install Tailscale for Windows");
     Handle proc{pi.hProcess}, thread{pi.hThread};
     CloseHandle(writer.h); writer.h = nullptr;
-    auto end = GetTickCount64() + 8000;
+    auto end = GetTickCount64() + timeoutMs;
     for (;;) {
         DWORD available = 0, read = 0;
         if (!PeekNamedPipe(reader.h, nullptr, 0, nullptr, &available, nullptr)) break;
@@ -122,6 +122,13 @@ std::string TailnetPeer::activeNetworkPath() const {
         if (auto r = trim(relay); !r.empty()) return "relay:" + r;
     }
     return {};
+}
+
+std::optional<bool> sameTailscaleAccount(std::string_view ip) {
+    std::string raw, err;
+    if (ip.empty() || !tailscale(L"status --json", raw, err, nullptr, 1500)) return std::nullopt;
+    auto doc = JsonDoc::parse(raw);
+    return doc.isObject() ? sameTailscaleAccount(doc.root(), ip) : std::nullopt;
 }
 
 TailnetResult readTailnet() {
@@ -192,6 +199,8 @@ TailnetResult readTailnet() {
 }
 
 bool configureServe(const Tailnet& net, std::string& err, TailnetErrKind* kindOut) {
-    return configureServeWith(net, err, kindOut, tailscale);
+    return configureServeWith(net, err, kindOut, [](const wchar_t* args, std::string& out, std::string& error, TailnetErrKind* kind) {
+        return tailscale(args, out, error, kind);
+    });
 }
 } // namespace tv

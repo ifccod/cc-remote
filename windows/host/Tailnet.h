@@ -125,7 +125,29 @@ inline std::wstring tailscaleCliFromServiceBinaryPath(std::wstring_view binaryPa
     out.append(L"tailscale.exe");
     return out;
 }
-bool tailscale(std::wstring args, std::string& out, std::string& err, TailnetErrKind* kindOut = nullptr);
+bool tailscale(std::wstring args, std::string& out, std::string& err, TailnetErrKind* kindOut = nullptr, int timeoutMs = 8000);
+
+// Does the device at this address belong to the account this PC is signed in with? Empty when unknown.
+inline std::optional<bool> sameTailscaleAccount(JsonVal state, std::string_view ip) {
+    auto self = state["Self"];
+    if (state.str("BackendState") != "Running" || !self.isObject()) return std::nullopt;
+    // Tagged devices belong to nobody yet share one UserID.
+    auto account = [](JsonVal node) -> int64_t {
+        bool tagged = false;
+        node["Tags"].forEachArray([&](JsonVal) { tagged = true; });
+        return tagged || node.boolean("ShareeNode", false) ? 0 : node.i64("UserID", 0);
+    };
+    const auto mine = account(self);
+    bool same = false;
+    state["Peer"].forEachObject([&](std::string_view, JsonVal peer) {
+        peer["TailscaleIPs"].forEachArray([&](JsonVal item) {
+            if (item.str() == ip) same = mine > 0 && account(peer) == mine;
+        });
+    });
+    return same;
+}
+// Asks tailscale every time and waits 1.5 seconds at most: addresses and accounts can change.
+std::optional<bool> sameTailscaleAccount(std::string_view ip);
 struct TailnetPeer {
     std::string id, name, dns, os, curAddr, relay, url, deviceType, lastSeen;
     bool online = true;

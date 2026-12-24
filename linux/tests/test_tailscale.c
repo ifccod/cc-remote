@@ -7,6 +7,7 @@
 #include <unistd.h>
 
 extern int tr_tailscale_query_with_bin(const char *ts_bin, tr_ts_status_t *out, uint16_t https_port);
+extern int tr_tailscale_same_account_with_bin(const char *ts_bin, const char *peer_ip);
 extern int tr_tailscale_serve_start_with_bin(const char *ts_bin, uint16_t local_port,
                                              uint16_t https_port, char *err_out, size_t err_cap);
 
@@ -127,6 +128,39 @@ int main(void) {
     err[0] = '\0';
     CHECK(tr_tailscale_serve_start_with_bin(path, 7442, 7443, err, sizeof(err)) == 0);
     unlink(path);
+
+    /* 6. Same account: equal owners, no tags, not shared in. IDs 1 apart are equal as doubles. */
+#define ME "9007199254740992"
+#define NEAR "9007199254740993"
+    static const struct { const char *state, *self, *peer, *ip; int want; } accounts[] = {
+        { "Running", "\"UserID\":" ME, "\"UserID\":" ME, "100.64.0.2", 1 },
+        { "Running", "\"UserID\":" ME, "\"UserID\":" ME ",\"Tags\":[],\"ShareeNode\":false", "fd7a::2", 1 },
+        { "Running", "\"UserID\":" ME, "\"UserID\":" NEAR, "100.64.0.2", 0 },
+        { "Running", "\"UserID\":" ME, "\"UserID\":" ME ",\"Tags\":[\"tag:x\"]", "100.64.0.2", 0 },
+        { "Running", "\"UserID\":" ME ",\"Tags\":[\"tag:x\"]", "\"UserID\":" ME, "100.64.0.2", 0 },
+        { "Running", "\"UserID\":" ME, "\"UserID\":" ME ",\"ShareeNode\":true", "100.64.0.2", 0 },
+        { "Running", "\"ID\":\"a\"", "\"ID\":\"b\"", "100.64.0.2", 0 },
+        { "Running", "\"UserID\":" ME, "\"UserID\":" ME, "100.64.0.3", 0 },
+        { "Stopped", "\"UserID\":" ME, "\"UserID\":" ME, "100.64.0.2", -1 },
+    };
+    for (size_t i = 0; i < sizeof(accounts) / sizeof(accounts[0]); ++i) {
+        char script[1024];
+        snprintf(script, sizeof(script),
+                 "#!/bin/sh\necho '{\"BackendState\":\"%s\",\"Self\":{%s},\"Peer\":{\"k\":{%s,\"TailscaleIPs\":[\"100.64.0.2\",\"fd7a::2\"]}}}'\n",
+                 accounts[i].state, accounts[i].self, accounts[i].peer);
+        CHECK(write_script(tmpdir, "ts_account.sh", script, path, sizeof(path)) == 0);
+        int got = tr_tailscale_same_account_with_bin(path, accounts[i].ip);
+        if (got != accounts[i].want) fprintf(stderr, "account case %zu: got %d\n", i, got);
+        CHECK(got == accounts[i].want);
+        unlink(path);
+    }
+    CHECK(write_script(tmpdir, "ts_slow.sh", "#!/bin/sh\nexec sleep 20\n", path, sizeof(path)) == 0);
+    CHECK(tr_tailscale_same_account_with_bin(path, "100.64.0.2") == -1);
+    unlink(path);
+    CHECK(write_script(tmpdir, "ts_bad.sh", "#!/bin/sh\necho oops\n", path, sizeof(path)) == 0);
+    CHECK(tr_tailscale_same_account_with_bin(path, "100.64.0.2") == -1);
+    unlink(path);
+    CHECK(tr_tailscale_same_account_with_bin(NULL, "100.64.0.2") == -1);
 
     rmdir(tmpdir);
     puts("test_tailscale: all checks passed");

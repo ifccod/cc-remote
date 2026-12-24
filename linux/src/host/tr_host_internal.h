@@ -196,7 +196,7 @@ tr_host_proof_t tr_host_check_proof(tr_host_t *host, const tailhttp_req_t *req);
 bool tr_host_device_is_paired(tr_host_t *host, const char *device_id);
 bool tr_host_sign_answer(tr_host_t *host, const char *session_id, const char *offer, const char *answer,
                          const char *request_nonce, char out[CC_B64_64]);
-void tr_host_write_pairing_status(tr_host_t *host, tr_jb_t *jb, bool direct);
+void tr_host_write_pairing_status(tr_host_t *host, tr_jb_t *jb, bool direct, bool tailnet);
 /* After the passcode was replaced. False if one could not be removed. */
 bool tr_host_forget_devices(tr_host_t *host);
 void tr_host_handle_pairing(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp_req_t *req,

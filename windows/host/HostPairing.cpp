@@ -227,12 +227,13 @@ void signAnswer(HostState& state, const Req& r, Res& res, const std::string& ses
         res.set_header("X-TailRemote-Host-Signature", signature);
 }
 
-void writePairingStatus(HostState& state, MutJsonVal out, bool direct) {
+void writePairingStatus(HostState& state, MutJsonVal out, bool direct, bool tailnet) {
     std::lock_guard lock(state.pairing->mutex);
     const bool ready = state.pairing->core.ready;
     out.set("pairingSupported", ready).set("pairingState", ready ? "ready" : "unavailable");
     if (ready) out.set("pairingHostFingerprint", fingerprint(state.pairing->core.key));
     if (ready && direct) out.set("pairingByPasscode", true);
+    if (ready && tailnet) out.set("pairingByAccount", true);
 }
 
 void closeUnpairedSessions(HostState& state) {
@@ -304,6 +305,13 @@ void registerPairingRoutes(http::Server& srv, bool isDirect, HostState& state) {
         auto body = bodyDoc.root();
         const bool withPasscode = action == "reveal" && body.contains("passcode");
         if (withPasscode && !body["passcode"].isString()) return replyError(res, "Invalid passcode.", 400);
+        const bool withAccount = action == "reveal" && body.contains("account");
+        if (withAccount && (withPasscode || !body.boolean("account", false))) return replyError(res, "Invalid account.", 400);
+        const char* why = "unavailable";
+        if (withAccount && !isDirect && !isLocal(r) && r.pairedDevice.empty()) {
+            const auto same = sameTailscaleAccount(peerIP(r)); // the address comes from tailscaled; asked before any lock is taken
+            why = !same ? "unavailable" : *same ? nullptr : "account";
+        }
         auto doc = MutJsonDoc::object();
         auto out = doc.root();
         int status = 200;
@@ -326,10 +334,10 @@ void registerPairingRoutes(http::Server& srv, bool isDirect, HostState& state) {
             } else if (action == "reveal") {
                 status = cc_pair_reveal(&core, pairNow(), r.segment.c_str(), body.str("nonce").c_str(), &p);
                 out.set("requestID", r.segment).set("revealed", true);
-                if (status == 200 && withPasscode) {
+                if (status == 200 && (withPasscode || withAccount)) {
                     // Tailnet and signed requests never proved the passcode; they must not get to guess it here.
-                    const char* why = !isDirect || !r.pairedDevice.empty() ? "unavailable"
-                                      : !directTokenMatches(body.str("passcode"), state.directCfg.token) ? "passcode" : nullptr;
+                    if (withPasscode && isDirect && r.pairedDevice.empty())
+                        why = directTokenMatches(body.str("passcode"), state.directCfg.token) ? nullptr : "passcode";
                     if (why) {
                         cc_pair_reject(&core, r.segment.c_str());
                     } else {
@@ -354,7 +362,7 @@ void registerPairingRoutes(http::Server& srv, bool isDirect, HostState& state) {
             }
         }
         if (status != 200) return replyError(res, statusMessage(status, action), status);
-        if (withPasscode) tellNext(state.pairing);
+        if (withPasscode || withAccount) tellNext(state.pairing);
         else if (action == "reveal") askNext(state.pairing);
         if (action == "revoke") closeUnpairedSessions(state);
         reply(res, doc);

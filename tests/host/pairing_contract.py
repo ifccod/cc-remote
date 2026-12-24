@@ -175,6 +175,17 @@ def run(base, local, direct, token, offer=None):
         left = [p for p in call(base, 'GET', '/api/pairing', headers=local)[1]['pending'] if p['id'] == rid]
         return s, r.get('trusted'), r.get('reason'), len(left)
 
+    # Same Tailscale account: neither of these came through Tailscale, so neither may use it.
+    check('no account sign-in here', [call(b, 'GET', '/api/status', headers=h)[1].get('pairingByAccount')
+                                      for b, h in ((direct, cookie), (base, local))], [None, None])
+    for to, headers in ((direct, cookie), (base, local)):
+        for body, want in (({'account': True}, (200, False, 'unavailable')), ({'account': False}, (400, None, None)),
+                           ({'account': 'yes'}, (400, None, None)), ({'account': True, 'passcode': token}, (400, None, None))):
+            who = Device()
+            rid = who.request(to, headers)[1]['requestID']
+            s, r, _ = call(to, 'POST', f'/api/pairing/{rid}/reveal', {'nonce': b64(who.nonce), 'timestamp': time.time(), **body}, headers)
+            check(f'account outside Tailscale {sorted(body)}', (s, r.get('trusted'), r.get('reason')), want)
+
     dev = Device('记住我')
     check('wrong passcode', remember(dev, passcode='ZZZZZZ'), (200, False, 'passcode', 0))
     check('empty passcode', remember(dev, passcode=''), (200, False, 'passcode', 0))

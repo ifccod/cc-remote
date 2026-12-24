@@ -102,7 +102,7 @@ Proof checkDeviceProof(HostState& state, const Req& r, Res& res);
 bool isPaired(HostState& state, const std::string& device);
 void signAnswer(HostState& state, const Req& r, Res& res, const std::string& session, const std::string& offer,
                 const std::string& answer);
-void writePairingStatus(HostState& state, MutJsonVal out, bool direct);
+void writePairingStatus(HostState& state, MutJsonVal out, bool direct, bool tailnet);
 // Ends the sessions of devices that are no longer trusted.
 void closeUnpairedSessions(HostState& state);
 // Call after the passcode was replaced. False if a device could not be removed.
