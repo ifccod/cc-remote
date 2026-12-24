@@ -462,6 +462,7 @@ private:
                     throw ViewerError(connection_->error);
                 }
             }
+            connection_->api->checkRevoked();  // 剪贴板等请求被拒时当场断开，不等画面超时
             Session& session = *connection_->session;
             session.poll();
             showCursor();
@@ -505,6 +506,10 @@ private:
         } catch (const RetryableError& e) {
             if (canReconnect()) reconnectLater();
             else disconnect(attempt_ ? "自动重连没有成功。" + std::string(e.what()) : std::string(e.what()));
+            return true;
+        } catch (const RevokedError& e) {
+            focusCode_ = true;
+            disconnect(e.what());
             return true;
         } catch (const std::exception& e) {
             disconnect(std::string(e.what()));

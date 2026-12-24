@@ -124,10 +124,14 @@ const Display& HostInfo::defaultDisplay() const {
 
 HostApi::HostApi(const Endpoint& endpoint) : origin_(endpoint.origin()), clientID_(randomID()), tailnet_(endpoint.tailnet) {}
 
+void HostApi::checkRevoked() const {
+    if (revoked_) throw RevokedError(kRevoked);
+}
+
 HttpResponse HostApi::request(const std::string& method, const std::string& path, const std::string* body,
                               std::map<std::string, std::string> headers, std::string* nonce) {
     // 已被移除就不再带这条记录去问：每次被拒都算一次失败，几次就会被主机限流，重新输口令也连不上。
-    if (pairing_ && pairing_->deviceID == revoked_) throw RevokedError(kRevoked, pairing_->fingerprint());
+    checkRevoked();
     headers["Origin"] = origin_;
     if (body) headers["Content-Type"] = "application/json";
     if (pairing_) {
@@ -157,8 +161,8 @@ HttpResponse HostApi::request(const std::string& method, const std::string& path
     switch (r.status) {
     case 401:
         if (pairing_ && code == "pairing_revoked") {
-            revoked_ = pairing_->deviceID;
-            throw RevokedError(kRevoked, pairing_->fingerprint());
+            revoked_ = true;
+            checkRevoked();
         }
         if (pairing_) throw UnprovenError("没能通过主机的验证。请检查两台电脑的时间，以及主机的“已记住的设备”。");
         if (path == "api/auth") throw ViewerError("口令不对。口令在对方电脑的 CC 远程主窗口里，是 6 位的“访问口令”，不是核对用的数字。");
@@ -214,6 +218,7 @@ HostInfo HostApi::status(const std::string& token) {
     }
     const std::string old = pairing_->fingerprint();
     pairing_.reset();
+    revoked_ = false;
     signIn(token);
     HostInfo host = HostInfo::parse(request("GET", "api/status").body);
     // 地址换成了另一台主机时，它当然不认识这条记录：留着给原来那台用，按新主机继续。

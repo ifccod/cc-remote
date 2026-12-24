@@ -3,6 +3,7 @@
 #include "http.h"
 #include "pairing.h"
 
+#include <atomic>
 #include <chrono>
 #include <set>
 #include <string>
@@ -47,6 +48,7 @@ public:
     void setClipboard(const std::string& text);
 
     bool paired() const { return pairing_.has_value(); }
+    void checkRevoked() const;  // 主机说过已移除本机就抛 RevokedError。任何线程都能调用
     bool canPair() const { return !hostFingerprint_.empty() && !pairing_ && !remembers_; }  // 可以手动记住
     std::string requestPairing();  // 返回要与主机核对的 6 位码
     bool pollPairing();            // 主机已允许时保存配对并返回 true
@@ -69,7 +71,7 @@ private:
     bool tailnet_, passcodeAccepted_ = false;
     bool distrusted_ = false;  // 主机不认本机的记录，又没说清原因：这次不用它，也不另建新的
     bool remembers_ = false, byAccount_ = false;
-    std::string revoked_;  // 主机说已移除的设备编号，不再用它发请求
+    std::atomic<bool> revoked_{false};  // 主机说已移除 pairing_，不再用它发请求
     std::chrono::steady_clock::time_point deadline_{};  // 自动记住时的期限，平时不用
 };
 
