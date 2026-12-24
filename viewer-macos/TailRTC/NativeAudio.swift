@@ -1,5 +1,6 @@
 import AudioToolbox
 import AVFoundation
+import CCNativeRTC
 import Foundation
 import os
 
@@ -81,6 +82,9 @@ final class NativeAudio: @unchecked Sendable {
     private var scheduled = 0
     private var engine: AVAudioEngine?
     private var node: AVAudioPlayerNode?
+    private var observer: NSObjectProtocol?
+    private var generation = 0 // 播放器重建后，旧播放器迟到的回调作废
+    private var retryAt = DispatchTime(uptimeNanoseconds: 0)
     #if NATIVE_RECEIVER_TEST
     struct Probe {
         var frames = 0, buffers = 0
@@ -88,6 +92,9 @@ final class NativeAudio: @unchecked Sendable {
     }
     private let probe = OSAllocatedUnfairLock(initialState: Probe())
     var observed: Probe { probe.withLock { $0 } }
+    // 只在 queue 上用：模拟输出设备消失、恢复，以及检查之后、播放之前引擎才停。
+    var failStart = false, beforePlay: ((AVAudioEngine) -> Void)?
+    func onQueue(_ body: (AVAudioEngine?) -> Void) { queue.sync { body(engine) } }
     #endif
     private var muted = false
     private let onError: () -> Void
@@ -118,18 +125,41 @@ final class NativeAudio: @unchecked Sendable {
         }
     }
 
-    private func start() throws {
+    /// 起不来（例如正在换输出设备）就先不出声，一秒后再试，不影响画面。
+    private func start() -> Bool {
+        if engine != nil { return true }
+        guard DispatchTime.now() >= retryAt else { return false }
         let engine = AVAudioEngine(), node = AVAudioPlayerNode()
-        engine.attach(node)
-        engine.connect(node, to: engine.mainMixerNode, format: Self.format)
-        node.volume = muted ? 0 : 1
         #if NATIVE_RECEIVER_TEST
-        try engine.enableManualRenderingMode(.offline, format: Self.format, maximumFrameCount: 960)
+        try! engine.enableManualRenderingMode(.offline, format: Self.format, maximumFrameCount: 960)
+        let started = !failStart && CCAudioStart(engine, node, Self.format)
+        #else
+        let started = CCAudioStart(engine, node, Self.format)
         #endif
-        try engine.start()
-        self.engine = engine
-        self.node = node
+        guard started else { retryAt = .now() + 1; return false }
+        node.volume = muted ? 0 : 1
+        (self.engine, self.node) = (engine, node)
+        // 插拔耳机、切换输出设备时系统会停掉引擎，要重新建一个。通知里不能直接释放引擎，转到自己的队列。
+        observer = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self, weak engine] _ in
+            self?.queue.async { [weak self, weak engine] in
+                guard let self, let engine, self.engine === engine, !engine.isRunning, !self.gate.withLock({ $0.stopped }) else { return }
+                self.reset()
+                self.pump()
+            }
+        }
+        return true
     }
+
+    private func reset() {
+        generation += 1
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        node?.stop()
+        engine?.stop()
+        (observer, node, engine, scheduled) = (nil, nil, nil, 0)
+    }
+
+    /// 打包后自检：确认正式版里也接得住系统抛的异常。没有接上引擎的播放器一定会抛，不碰声音设备。
+    static func checkCatching() { precondition(!CCAudioPlay(AVAudioPlayerNode()), "接不住声音异常") }
 
     static func silence() -> AVAudioPCMBuffer? {
         let length = AVAudioFrameCount(AudioJitter.samples)
@@ -143,6 +173,7 @@ final class NativeAudio: @unchecked Sendable {
     // Bound outstanding PCM and let actual playback completions drive demand.
     // Underflow schedules nothing. No wall-clock timer fabricates extra packets.
     private func pump() {
+        if let engine, !engine.isRunning { reset() }
         while scheduled < 2, !gate.withLock({ $0.stopped }) {
             var pcm: AVAudioPCMBuffer?
             switch jitter.pop(queuedPCM: scheduled > 0) {
@@ -155,18 +186,17 @@ final class NativeAudio: @unchecked Sendable {
                 if pcm == nil { self.decoder = nil }
             }
             guard let buffer = pcm ?? Self.silence() else { stop(); onError(); return }
-            if engine == nil {
-                do { try start() } catch { stop(); onError(); return }
-            }
-            guard let node, !gate.withLock({ $0.stopped }) else { return }
+            // 没有输出设备时照样取走声音，免得恢复后放出一段旧的。
+            guard start(), let node, !gate.withLock({ $0.stopped }) else { return }
             #if NATIVE_RECEIVER_TEST
             // In tests the engine never opens the sound device. Pull exactly
             // one decoded buffer and check the actual samples after the mixer.
             guard let engine, let out = AVAudioPCMBuffer(pcmFormat: Self.format, frameCapacity: 960) else {
                 preconditionFailure("无法创建离线音频缓冲")
             }
+            beforePlay?(engine)
             node.scheduleBuffer(buffer)
-            if !node.isPlaying { node.play() }
+            guard play(node) else { return }
             let result = try? engine.renderOffline(buffer.frameLength, to: out)
             precondition(result == .success && out.frameLength == buffer.frameLength)
             let samples = UnsafeBufferPointer(start: out.floatChannelData![0], count: Int(out.frameLength))
@@ -180,26 +210,32 @@ final class NativeAudio: @unchecked Sendable {
             }
             #else
             scheduled += 1
+            let current = generation
             node.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
                 self?.queue.async { [weak self] in
-                    guard let self, !self.gate.withLock({ $0.stopped }) else { return }
+                    guard let self, current == self.generation, !self.gate.withLock({ $0.stopped }) else { return }
                     self.scheduled -= 1
                     self.pump()
                 }
             }
-            if !node.isPlaying { node.play() }
+            guard play(node) else { return }
             #endif
         }
+    }
+
+    /// 引擎可能在检查之后才停下，这时不能让应用退出。
+    private func play(_ node: AVAudioPlayerNode) -> Bool {
+        if node.isPlaying || CCAudioPlay(node) { return true }
+        reset()
+        retryAt = .now() + 1
+        return false
     }
 
     func stop() { gate.withLock { $0.stopped = true } }
 
     func finish() {
         queue.sync {
-            node?.stop()
-            engine?.stop()
-            node = nil
-            engine = nil
+            reset()
             decoder = nil
             jitter = AudioJitter()
         }

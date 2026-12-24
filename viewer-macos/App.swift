@@ -68,6 +68,9 @@ import VideoToolbox
     public static func checkLayout() {
         NSApplication.shared.setActivationPolicy(.prohibited)
         HostBook.checkForTesting()
+        #if CC_TAILRTC_VIEWER
+        NativeAudio.checkCatching()
+        #endif
         let app = Viewer()
         let first = app.create(), second = app.create()
         first.checkLayout()

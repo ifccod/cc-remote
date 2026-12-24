@@ -1,4 +1,5 @@
 module CCNativeRTC {
     header "../../tailrtc/include/tailrtc_client.h"
+    header "AudioPlayer.h"
     export *
 }

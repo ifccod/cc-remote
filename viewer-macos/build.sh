@@ -39,6 +39,7 @@ if [[ $native == 1 ]]; then
         clang -target arm64-apple-macosx13.0 -std=gnu11 -Wall -Wextra -Werror -Oz -DTAILRTC_IPV4_ONLY=1 \
             -Itailrtc/include -Itailrtc/src -I"$prefix/include" -c "tailrtc/src/$unit.c" -o "$work/$unit.o"
     done
+    clang -target arm64-apple-macosx13.0 -fobjc-arc -Wall -Wextra -Werror -Oz -c viewer-macos/TailRTC/AudioPlayer.m -o "$work/AudioPlayer.o"
 else
     mkdir "$work/download" "$work/sdk"
     zip=${WEBRTC_ZIP:-"$out/webRTC-M158.zip"}
@@ -110,7 +111,7 @@ if [[ $mode == --test ]]; then
     # 测延迟时按发布模式优化控制端，避免调试版逐字节扫描开销影响 WebRTC 的渲染时序。
     if [[ ${CC_BENCHMARK:-0} == 1 ]]; then common+=(-Osize); fi
     if [[ $native == 1 ]]; then
-        client_objects=("$work/tailrtc_client.o" "$work/tailrtc_client_os.o" "$work/video_depacketizer.o")
+        client_objects=("$work/tailrtc_client.o" "$work/tailrtc_client_os.o" "$work/video_depacketizer.o" "$work/AudioPlayer.o")
         tls=("$prefix"/lib/lib{mbedtls,mbedx509,mbedcrypto}.a)
         modules=(-I "$b" -I "$b/CTailRTC.build" -I "$b/VirtualDisplay.build" -I "$b/Modules")
         for test in HTTPSignaling Gestures; do

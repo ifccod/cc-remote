@@ -427,6 +427,50 @@ import Foundation
         print("Opus 500/500 包，立体声与静音通过，首包实测 \(first) 帧，总 PCM \(samples) 帧")
     }
 
+    /// 播放途中输出设备变化：引擎被系统停掉、一时起不来、刚检查完就停，都不能退出，恢复后要继续出声。
+    static func audioRecovery() {
+        guard let encoder = AudioToolboxOpusEncoder() else { preconditionFailure("音频编码器初始化失败") }
+        let audio = NativeAudio { preconditionFailure("声音出错不能断开连接") }
+        var n = 0
+        /// 送 10 包，返回新放出的块数。
+        func feed() -> Int {
+            let before = audio.observed.buffers
+            for _ in 0..<10 {
+                stereo(n).withUnsafeBufferPointer { data in
+                    encoder.pushPCM(data) { audio.push($0, count: $1, sequence: UInt16(n), timestamp: UInt32(n * 960)) }
+                }
+                n += 1
+                audio.onQueue { _ in }
+            }
+            return audio.observed.buffers - before
+        }
+        precondition(feed() >= 8 && audio.observed.audible)
+        audio.onQueue { $0!.stop() }
+        precondition(feed() >= 8, "引擎停掉后没有重建")
+
+        var old: ObjectIdentifier?
+        audio.onQueue { engine in
+            old = ObjectIdentifier(engine!)
+            engine!.stop()
+            NotificationCenter.default.post(name: .AVAudioEngineConfigurationChange, object: engine!)
+        }
+        audio.onQueue { _ in }
+        audio.onQueue { precondition($0 == nil || ObjectIdentifier($0!) != old, "收到设备变化通知后没有丢掉旧引擎") }
+        precondition(feed() >= 8)
+
+        audio.onQueue { audio.beforePlay = { $0.stop() }; $0!.stop() }
+        precondition(feed() == 0, "播放前引擎停了，却当作放出了声音")
+        audio.onQueue { _ in audio.beforePlay = nil; audio.failStart = true }
+        Thread.sleep(forTimeInterval: 1.1)
+        precondition(feed() == 0)
+        audio.onQueue { _ in audio.failStart = false }
+        Thread.sleep(forTimeInterval: 1.1)
+        precondition(feed() >= 8, "输出设备恢复后没有继续出声")
+        audio.stop()
+        audio.finish()
+        print("播放途中引擎停掉、起不来、播放前停掉都不退出，恢复后继续出声")
+    }
+
     @MainActor static func wait(_ state: () -> String = { "" }, _ condition: () -> Bool) async throws {
         let clock = ContinuousClock()
         let until = clock.now + .seconds(5)
@@ -511,6 +555,7 @@ import Foundation
         videoAdmission()
         jitter()
         audio()
+        audioRecovery()
         try await simultaneous()
         try await NativeImpairment.startupSignals()
         try await NativeImpairment.multipleWindows()

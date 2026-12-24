@@ -28,7 +28,8 @@ build_flags=(
 )
 if [[ "$configuration" == "release" ]]; then
     export TAILRTC_DTLS_SERVER_ONLY=$((1 - native))
-    build_flags+=(-Xswiftc -DTAILREMOTE_RELEASE_APP -Xswiftc -Osize -Xswiftc -whole-module-optimization -Xswiftc -Xfrontend -Xswiftc -enable-single-module-llvm-emission -Xswiftc -Xfrontend -Xswiftc -disable-reflection-metadata -Xswiftc -enforce-exclusivity=unchecked -Xcc -Oz -Xcc -flto=thin -Xcc -ffunction-sections -Xcc -fdata-sections -Xcc -fno-unwind-tables -Xcc -fno-asynchronous-unwind-tables -Xlinker -dead_strip -Xlinker -dead_strip_dylibs -Xlinker -no_exported_symbols -Xlinker -no_function_starts -Xlinker -no_compact_unwind -Xlinker -merge_zero_fill_sections)
+    # 不要加 -no_compact_unwind：没有展开信息，AudioPlayer.m 里的 @catch 会失效，声音设备一变应用就退出。
+    build_flags+=(-Xswiftc -DTAILREMOTE_RELEASE_APP -Xswiftc -Osize -Xswiftc -whole-module-optimization -Xswiftc -Xfrontend -Xswiftc -enable-single-module-llvm-emission -Xswiftc -Xfrontend -Xswiftc -disable-reflection-metadata -Xswiftc -enforce-exclusivity=unchecked -Xcc -Oz -Xcc -flto=thin -Xcc -ffunction-sections -Xcc -fdata-sections -Xcc -fno-unwind-tables -Xcc -fno-asynchronous-unwind-tables -Xlinker -dead_strip -Xlinker -dead_strip_dylibs -Xlinker -no_exported_symbols -Xlinker -no_function_starts -Xlinker -merge_zero_fill_sections)
     if [[ "$ui_test" == "1" ]]; then
         build_flags+=(-Xswiftc -DTAILREMOTE_UI_TEST)
     fi
@@ -79,7 +80,7 @@ if [[ -n "${CC_VIEWER_DIR:-}" ]]; then
     if [[ $native == 1 ]]; then
         build_flags+=(-Xswiftc -DCC_TAILRTC_VIEWER -Xswiftc -I -Xswiftc "$PWD/../viewer-macos/TailRTC"
             -Xlinker "$CC_VIEWER_DIR/tailrtc_client.o" -Xlinker "$CC_VIEWER_DIR/tailrtc_client_os.o"
-            -Xlinker "$CC_VIEWER_DIR/video_depacketizer.o")
+            -Xlinker "$CC_VIEWER_DIR/video_depacketizer.o" -Xlinker "$CC_VIEWER_DIR/AudioPlayer.o")
     else
         build_flags+=(-Xswiftc -F -Xswiftc "$CC_WEBRTC_SDK" -Xlinker -F -Xlinker "$CC_WEBRTC_SDK"
             -Xlinker -framework -Xlinker WebRTC -Xlinker -rpath -Xlinker '@executable_path/../Frameworks')
