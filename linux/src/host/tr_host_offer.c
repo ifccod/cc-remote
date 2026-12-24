@@ -329,7 +329,7 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
     s->audio_enabled = want_audio;
     s->host = host;
     s->created_ms = tr_host_now_ms();
-    pthread_mutex_init(&s->media_mu, NULL);
+    tr_host_init_media_lock(s);
     atomic_init(&s->force_idr, true);
     atomic_init(&s->connected, false);
     atomic_init(&s->pacer_active, false);

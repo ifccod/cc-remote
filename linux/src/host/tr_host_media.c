@@ -21,6 +21,15 @@ static float read_le_f32(const uint8_t *p) {
     return f;
 }
 
+void tr_host_init_media_lock(tr_session_t *s) {
+    /* Recursive: a frame that cannot be sent asks for a keyframe on the thread that is encoding it. */
+    pthread_mutexattr_t attr;
+    pthread_mutexattr_init(&attr);
+    pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
+    pthread_mutex_init(&s->media_mu, &attr);
+    pthread_mutexattr_destroy(&attr);
+}
+
 static void on_encoded_packet(const tr_encoded_pkt_t *pkt, void *userdata) {
     tr_session_t *s = (tr_session_t *)userdata;
     if (!s || !s->rtc || !pkt || !pkt->data || pkt->size == 0) return;
@@ -154,10 +163,14 @@ static void on_rtc_disconnected(void *userdata) {
     tr_host_sync_sleep_inhibit(s->host);
 }
 
+/* A still screen has no next frame to turn into a keyframe, so ask for the last one again. */
 static void on_rtc_request_keyframe(void *userdata) {
     tr_session_t *s = (tr_session_t *)userdata;
     if (!s) return;
     atomic_store(&s->force_idr, true);
+    pthread_mutex_lock(&s->media_mu);
+    if (s->cap) tr_capture_request_settle(s->cap);
+    pthread_mutex_unlock(&s->media_mu);
 }
 
 static void on_rtc_target_bitrate(void *userdata, uint32_t bitrate_bps) {
@@ -301,10 +314,7 @@ static void on_rtc_datachannel_message(void *userdata, const uint8_t *data, size
 
     /* Plain text control messages */
     if (len == 16 && memcmp(data, "request-keyframe", 16) == 0) {
-        atomic_store(&s->force_idr, true);
-        pthread_mutex_lock(&s->media_mu);
-        if (s->cap) tr_capture_request_settle(s->cap);
-        pthread_mutex_unlock(&s->media_mu);
+        on_rtc_request_keyframe(s);
         return;
     }
     if (len == 11 && memcmp(data, "video-ready", 11) == 0) {

@@ -251,6 +251,13 @@ if(BUILD_TESTING)
   target_compile_options(test_cc_pairing PRIVATE -Wall -Wextra -Werror)
   add_test(NAME test_cc_pairing COMMAND test_cc_pairing)
 
+  add_executable(test_host_keyframe tests/test_host_keyframe.c src/tr_json.c)
+  target_include_directories(test_host_keyframe PRIVATE include src "${TR_SHARED_DIR}" ../tailrtc/include)
+  target_compile_definitions(test_host_keyframe PRIVATE _GNU_SOURCE)
+  target_compile_options(test_host_keyframe PRIVATE -Wall -Wextra -Werror -Wno-unused-parameter $<$<C_COMPILER_ID:GNU>:-Wno-format-truncation>)
+  target_link_libraries(test_host_keyframe PRIVATE pthread m)
+  add_test(NAME test_host_keyframe COMMAND test_host_keyframe)
+
   add_executable(test_transfer_pacer tests/test_transfer_pacer.c)
   add_test(NAME test_transfer_pacer COMMAND test_transfer_pacer)
 
