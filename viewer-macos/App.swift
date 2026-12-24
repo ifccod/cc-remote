@@ -1854,6 +1854,13 @@ import VideoToolbox
             guard let self, let peer, self.receiver === peer else { return }
             self.failed(error)
         }
+        // 剪贴板等请求被拒时当场断开，不等画面超时。
+        api.onRevoked = { [weak self, weak peer] in
+            DispatchQueue.main.async {
+                guard let self, let peer, self.receiver === peer, self.live else { return }
+                self.failed(ViewerError.revoked.message)
+            }
+        }
         peer.onCursor = { [weak self] name in self?.desktop.remoteCursor = name }
         peer.onInputSourceUnavailable = { [weak self, weak peer] in
             guard let self, let peer, self.receiver === peer else { return }
@@ -1881,6 +1888,7 @@ import VideoToolbox
     private func failed(_ message: String) {
         if moving { lostWhileMoving = true } // 换线路时主机会先放掉旧会话
         else if message == Receiver.replaced { giveUp(ViewerError(message)) }
+        else if message == ViewerError.revoked.message { giveUp(.revoked) }
         else if live && trusted { reconnect() }
         else if lostAt != nil { _ = dropRoute(); reconnect() }
         else { lose(ViewerError(message), route: true) }

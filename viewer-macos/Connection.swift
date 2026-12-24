@@ -14,6 +14,7 @@ struct ViewerError: LocalizedError {
     let transient: Bool
     init(_ message: String, code: String? = nil, transient: Bool = false) { self.message = message; self.code = code; self.transient = transient }
     var errorDescription: String? { message }
+    static let revoked = ViewerError("主机不再记得这台 Mac：可能已被移除，或这个地址换成了别的设备。确认是你要连的电脑，再输入它的口令。", code: "pairing_revoked")
 }
 
 struct Endpoint {
@@ -315,6 +316,8 @@ final class HostAPI {
     private var pendingClientNonce: Data?
     private var passcodeAccepted = false
     private var distrusted = false // 主机不认本机的记录，这次连接不用它
+    private var revokedDevice: String? // 主机说已移除的设备编号
+    var onRevoked: (() -> Void)? // 在发请求的线程里调用
     /// 用口令登录就会被主机记住，不用另外配对。
     private(set) var remembers = false
     private var byAccount = false // 走 Tailscale，主机可以按账号记住本机，不用口令
@@ -371,6 +374,9 @@ final class HostAPI {
         } else {
             bodyData = nil
         }
+        // 已被移除就不再带这条记录去问：每次被拒都算一次失败，几次就会被主机限流，重新输口令也连不上。
+        let signer = pairing?.deviceID
+        if let signer, signer == revokedDevice { throw ViewerError.revoked }
         if let pairing, let headers = ViewerPairingKeychain.signedHeaders(pairing, method: req.httpMethod ?? "GET", path: "/" + path, body: bodyData ?? Data()) {
             for (name, value) in headers { req.setValue(value, forHTTPHeaderField: name) }
         }
@@ -405,7 +411,9 @@ final class HostAPI {
         case 401:
             let code = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["code"] as? String
             if code == "pairing_revoked" {
-                throw ViewerError("主机不再记得这台 Mac：可能已被移除，或这个地址换成了别的设备。确认是你要连的电脑，再输入它的口令。", code: code)
+                revokedDevice = signer
+                onRevoked?()
+                throw ViewerError.revoked
             }
             if code == "pairing_invalid" || (path != "api/auth" && requestNonce != nil) {
                 throw ViewerError("设备配对验证失败。请检查两台电脑的时间和主机的「已记住的设备」。", code: "pairing_invalid")
@@ -986,6 +994,8 @@ final class Receiver: NSObject {
     func receiveText(_ text: String) {
         if text == "input-source-unavailable" {
             DispatchQueue.main.async { [weak self] in if self?.closed == false { self?.onInputSourceUnavailable?() } }
+        } else if text == "pairing-revoked" {
+            DispatchQueue.main.async { [weak self] in self?.fail(ViewerError.revoked.message) }
         } else if ["session-replaced", "direction-switched"].contains(text) {
             DispatchQueue.main.async { [weak self] in self?.fail(Self.replaced) }
         } else if let cursor = Self.event(text, "cursor-shape", "cursor") {

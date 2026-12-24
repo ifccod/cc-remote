@@ -192,6 +192,14 @@ private final class PairingHost: URLProtocol {
         _ = try await back.load("")
         precondition(back.isTrusted, "重新记住后没有记下新地址")
         denial = revoked
+        // 连着时被移除：只被拒一次，之后的请求不再发出去。
+        var told = 0
+        back.onRevoked = { told += 1 }
+        calls = []
+        for _ in 0..<3 {
+            do { _ = try await back.request("api/x"); preconditionFailure("被移除了还放行") } catch let error as ViewerError { precondition(error.code == "pairing_revoked") }
+        }
+        precondition(calls == ["/api/x"] && told == 1, "被移除后还在发请求")
         do {
             _ = try await at("http://new.pairing.invalid:7444").load("")
             preconditionFailure("局域网里没有口令，应当停下")
