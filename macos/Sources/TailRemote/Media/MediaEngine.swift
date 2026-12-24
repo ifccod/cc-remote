@@ -496,7 +496,11 @@ final class MediaEngine {
         let ids = sessions.compactMap { id, session in
             Self.sessionMatchesPairing(session.pairingDeviceID, revokedDeviceID: pairingDeviceID) ? id : nil
         }
-        for id in ids { close(sessionID: id) }
+        for id in ids {
+            // 不说一声，控制端的画面会一直停着，等媒体超时才知道。
+            sessions[id]?.sendMessage("pairing-revoked")
+            close(sessionID: id)
+        }
     }
 
     func setControllerHost(_ host: String, sessionID: String) { sessions[sessionID]?.controllerHost = host }

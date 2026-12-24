@@ -362,7 +362,11 @@ static void close_device_sessions(tr_host_t *host, const char *device_id) {
     }
     pthread_mutex_unlock(&host->mu);
     if (count > 0) tr_host_sync_sleep_inhibit(host);
-    for (int i = 0; i < count; ++i) tr_host_teardown_session_resources(to_close[i]);
+    for (int i = 0; i < count; ++i) {
+        /* Otherwise the viewer sees a frozen picture until its media times out. */
+        if (to_close[i]->rtc) tailrtc_send_datachannel(to_close[i]->rtc, "pairing-revoked", 15);
+        tr_host_teardown_session_resources(to_close[i]);
+    }
     if (need_wake) tr_host_wake_reaper(host);
 }
 

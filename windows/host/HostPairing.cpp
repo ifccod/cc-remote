@@ -238,15 +238,19 @@ void writePairingStatus(HostState& state, MutJsonVal out, bool direct, bool tail
 
 void closeUnpairedSessions(HostState& state) {
     std::vector<std::shared_ptr<Session>> closed; // released outside the lock
-    std::lock_guard lock(state.mutex);
-    for (auto it = state.sessions.begin(); it != state.sessions.end();) {
-        if (!it->second.pairedDevice.empty() && !isPaired(state, it->second.pairedDevice)) {
-            closed.push_back(std::move(it->second.session));
-            it = state.sessions.erase(it);
-        } else {
-            ++it;
+    {
+        std::lock_guard lock(state.mutex);
+        for (auto it = state.sessions.begin(); it != state.sessions.end();) {
+            if (!it->second.pairedDevice.empty() && !isPaired(state, it->second.pairedDevice)) {
+                closed.push_back(std::move(it->second.session));
+                it = state.sessions.erase(it);
+            } else {
+                ++it;
+            }
         }
     }
+    // Otherwise the viewer sees a frozen picture until its media times out.
+    for (const auto& s : closed) s->sendMessage("pairing-revoked");
 }
 
 bool forgetDevices(HostState& state) {
