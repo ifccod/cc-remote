@@ -69,6 +69,7 @@ private:
     bool tailnet_, passcodeAccepted_ = false;
     bool distrusted_ = false;  // 主机不认本机的记录，又没说清原因：这次不用它，也不另建新的
     bool remembers_ = false, byAccount_ = false;
+    std::string revoked_;  // 主机说已移除的设备编号，不再用它发请求
     std::chrono::steady_clock::time_point deadline_{};  // 自动记住时的期限，平时不用
 };
 

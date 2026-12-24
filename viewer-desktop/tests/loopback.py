@@ -83,6 +83,8 @@ class Identity:
         self.hang = False         # 记住了，但应答丢失
         self.vague = False        # 拒绝时不说原因
         self.reveals = []         # 收到的自动记住请求
+        self.leave = False        # 协商完就把设备移除
+        self.rejected = 0         # 拒绝过几次签名请求
 
     def names(self):
         return {"hostPublicKey": b64(self.key), "hostFingerprint": sha(self.key)}
@@ -175,6 +177,7 @@ class Host:
                     host.proofs += 1
                     self.nonce = proof[1]
                     if not proof[0]:
+                        host.identity.rejected += 1
                         self.reply(401, {} if host.identity.vague else {"code": "pairing_revoked"})
                     return proof[0]
                 if host.tailnet or self.headers.get("Cookie") == f"session={host.cookie}":
@@ -202,6 +205,8 @@ class Host:
                         extra["X-TailRemote-Host-Signature"] = host.identity.sign("mock_1-A", body["sdp"], answer, self.nonce)
                     if tamper in ("answer", "nul"):
                         answer += ("\0" if tamper == "nul" else "") + "a=x-injected\r\n"
+                    if host.identity and host.identity.leave:
+                        host.identity.devices = {}
                     self.reply(200, {"sessionID": "mock_1-A", "sdp": answer}, **extra)
                 elif self.path == "/api/clipboard" and self.allowed():
                     host.clip = body["text"] + "!"
@@ -433,7 +438,13 @@ def remembering(media, program, state):
     host.identity.devices = {}
     r, sent = connected(CODE)
     assert r["paired"] and host.logins == 1, (r, "移除后输一次口令没有重新记住")
-    print("被移除后停下，不自动记回；重新输一次口令就恢复")
+    host.identity.leave, host.identity.rejected = True, 0
+    r, sent = run()
+    assert "不再记得" in r["error"] and host.identity.rejected == 1, (r, host.identity.rejected, "被移除后还在发请求")
+    host.identity.leave = False
+    r, sent = connected(CODE)
+    assert r["paired"], r
+    print("被移除后停下，不自动记回；重新输一次口令就恢复；连着时被移除，也只被拒一次")
 
     first = host.identity
     host.identity = fresh().identity

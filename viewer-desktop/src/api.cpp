@@ -37,6 +37,7 @@ bool validSession(const std::string& id) {
 }
 
 const char* const kIdentityChanged = "主机身份与上次不一致，可能是主机重装了 CC 远程，也可能有设备在冒充它。请先到主机上核对，确认没有问题再忘记旧记录。";
+const char* const kRevoked = "主机不再记得这台电脑：可能已被移除，或这个地址换成了别的设备。确认是你要连的电脑，再输入它的口令。";
 
 json object(const HttpResponse& r) {
     json j = json::parse(r.body, nullptr, false);
@@ -125,6 +126,8 @@ HostApi::HostApi(const Endpoint& endpoint) : origin_(endpoint.origin()), clientI
 
 HttpResponse HostApi::request(const std::string& method, const std::string& path, const std::string* body,
                               std::map<std::string, std::string> headers, std::string* nonce) {
+    // 已被移除就不再带这条记录去问：每次被拒都算一次失败，几次就会被主机限流，重新输口令也连不上。
+    if (pairing_ && pairing_->deviceID == revoked_) throw RevokedError(kRevoked, pairing_->fingerprint());
     headers["Origin"] = origin_;
     if (body) headers["Content-Type"] = "application/json";
     if (pairing_) {
@@ -153,9 +156,10 @@ HttpResponse HostApi::request(const std::string& method, const std::string& path
     const std::string code = j.is_object() ? field<std::string>(j, "code", "") : "";
     switch (r.status) {
     case 401:
-        if (pairing_ && code == "pairing_revoked")
-            throw RevokedError("主机不再记得这台电脑：可能已被移除，或这个地址换成了别的设备。确认是你要连的电脑，再输入它的口令。",
-                               pairing_->fingerprint());
+        if (pairing_ && code == "pairing_revoked") {
+            revoked_ = pairing_->deviceID;
+            throw RevokedError(kRevoked, pairing_->fingerprint());
+        }
         if (pairing_) throw UnprovenError("没能通过主机的验证。请检查两台电脑的时间，以及主机的“已记住的设备”。");
         if (path == "api/auth") throw ViewerError("口令不对。口令在对方电脑的 CC 远程主窗口里，是 6 位的“访问口令”，不是核对用的数字。");
         if (tailnet_) throw ViewerError("Tailscale 身份验证失败，请检查登录状态和设备访问权限。");
