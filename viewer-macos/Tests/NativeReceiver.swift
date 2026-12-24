@@ -427,10 +427,11 @@ import Foundation
         print("Opus 500/500 包，立体声与静音通过，首包实测 \(first) 帧，总 PCM \(samples) 帧")
     }
 
-    @MainActor static func wait(_ condition: () -> Bool) async throws {
+    @MainActor static func wait(_ state: () -> String = { "" }, _ condition: () -> Bool) async throws {
         let clock = ContinuousClock()
         let until = clock.now + .seconds(5)
         while !condition() {
+            if clock.now >= until { print("本机回环超时", state()); fflush(stdout) } // 崩溃前先写出来
             precondition(clock.now < until, "本机回环超时")
             try await Task.sleep(nanoseconds: 5_000_000)
         }
@@ -443,6 +444,11 @@ import Foundation
             let viewers = [Receiver(), Receiver()]
             defer { for viewer in viewers { viewer.close() }; for sender in senders { sender.close() } }
             var cursors = ["", ""], failures = 0
+            func state(_ step: String) -> () -> String {
+                { "第 \(round + 1) 轮，\(step)：" + viewers.map { v in
+                    "通道\(v.inputOpen ? "已开" : "未开") 已关闭=\(v.closed) 收到音频包=\(v.transport?.stats().audio_packets_received ?? 0) 播放块=\(v.transport?.audioProbe?.observed.buffers ?? 0)"
+                }.joined(separator: "；") + "；光标=\(cursors) 失败=\(failures)" }
+            }
             for i in viewers.indices {
                 let viewer = viewers[i]
                 let audio = round == 0 && i == 1
@@ -460,12 +466,12 @@ import Foundation
                     preconditionFailure("不应接受第二次协商")
                 } catch is ViewerError {}
             }
-            try await wait { viewers.allSatisfy { $0.inputOpen } }
+            try await wait(state("等通道打开")) { viewers.allSatisfy { $0.inputOpen } }
             precondition(viewers.allSatisfy { !$0.ready }, "未解码首帧就进入可控状态")
             for i in viewers.indices {
                 precondition(senders[i].sendDataChannelText(#"{"type":"cursor-shape","cursor":"text"}"#))
             }
-            try await wait { cursors == ["text", "text"] }
+            try await wait(state("等两边光标")) { cursors == ["text", "text"] }
             let first = round % 2, survivor = 1 - first
             let done = viewers[first].transport!.finished
             viewers[first].close()
@@ -473,7 +479,7 @@ import Foundation
             precondition(done.wait(timeout: .now() + 2) == .success)
             precondition(!viewers[first].inputOpen && !viewers[first].ready)
             precondition(senders[survivor].sendDataChannelText(#"{"type":"cursor-shape","cursor":"grab"}"#))
-            try await wait { cursors[survivor] == "grab" }
+            try await wait(state("等留下的一边光标")) { cursors[survivor] == "grab" }
             precondition(cursors[first] == "text" && failures == 0)
             if round == 0 {
                 guard let audio = viewers[survivor].transport?.audioProbe else { preconditionFailure() }
@@ -482,7 +488,7 @@ import Foundation
                     stereo(n).withUnsafeBufferPointer { senders[survivor].pushAudioPCM($0, hostTime: 0) }
                     try await Task.sleep(nanoseconds: 20_000_000)
                 }
-                try await wait { audio.observed.buffers == 24 }
+                try await wait(state("等音频收齐")) { audio.observed.buffers == 24 }
                 let observed = audio.observed
                 precondition(observed.audible && observed.mutedBuffers > 0 && observed.frames > 23 * 960)
                 precondition(viewers[survivor].transport?.stats().audio_packets_received == 24 && failures == 0)
