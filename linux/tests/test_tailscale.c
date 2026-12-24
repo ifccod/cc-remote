@@ -162,6 +162,15 @@ int main(void) {
     unlink(path);
     CHECK(tr_tailscale_same_account_with_bin(NULL, "100.64.0.2") == -1);
 
+    char plain[8][64], ordered[8][64];
+    size_t n = tr_tailscale_local_ipv4s(plain, 7, NULL);
+    CHECK(tr_tailscale_local_ipv4s(ordered, 8, "203.0.113.7") == n + 1);
+    CHECK(strcmp(ordered[0], "203.0.113.7") == 0 && (n == 0 || strcmp(ordered[1], plain[0]) == 0));
+    if (n > 0) { /* already one of ours: moved to the front, not listed twice */
+        CHECK(tr_tailscale_local_ipv4s(ordered, 7, plain[n - 1]) == n);
+        CHECK(strcmp(ordered[0], plain[n - 1]) == 0);
+    }
+
     rmdir(tmpdir);
     puts("test_tailscale: all checks passed");
     return 0;

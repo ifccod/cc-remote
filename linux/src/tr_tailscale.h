@@ -59,8 +59,9 @@ int tr_tailscale_serve_stop(uint16_t https_port);
 bool tr_tailscale_peer_network_path(const tr_ts_status_t *st, const char *peer_ip,
                                     char *out, size_t out_cap);
 
-/* Collect local IPv4 addresses (non-loopback) for Direct Network fallback. Returns count written. */
-size_t tr_tailscale_local_ipv4s(char out[][64], size_t max_out);
+/* Collect local IPv4 addresses (non-loopback) for Direct Network fallback, `first` (may be NULL) before the rest.
+ * Returns count written. */
+size_t tr_tailscale_local_ipv4s(char out[][64], size_t max_out, const char *first);
 
 #ifdef __cplusplus
 }

@@ -57,6 +57,8 @@ bool tailhttp_query_param(const tailhttp_req_t *req, const char *key, char *out,
 bool tailhttp_cookie(const tailhttp_req_t *req, const char *name, char *out, size_t out_cap);
 bool tailhttp_percent_decode(const char *src, char *dst, size_t dst_cap);
 
+/* The address of this machine that the client connected to; left empty for loopback and IPv6. */
+void tailhttp_local_ipv4(const tailhttp_conn_t *conn, char *out, size_t cap);
 int tailhttp_stream_body(tailhttp_conn_t *conn, tailhttp_body_chunk_cb cb, void *userdata);
 
 int tailhttp_send_bytes(tailhttp_conn_t *conn, int status, const char *content_type,

@@ -387,12 +387,13 @@ bool tr_tailscale_peer_network_path(const tr_ts_status_t *st, const char *peer_i
     return false;
 }
 
-size_t tr_tailscale_local_ipv4s(char out[][64], size_t max_out) {
+size_t tr_tailscale_local_ipv4s(char out[][64], size_t max_out, const char *first) {
     if (!out || max_out == 0) return 0;
-    struct ifaddrs *ifaddr = NULL;
-    if (getifaddrs(&ifaddr) != 0 || !ifaddr) return 0;
-
     size_t count = 0;
+    if (first && first[0]) snprintf(out[count++], 64, "%s", first);
+    struct ifaddrs *ifaddr = NULL;
+    if (getifaddrs(&ifaddr) != 0 || !ifaddr) return count;
+
     for (struct ifaddrs *ifa = ifaddr; ifa && count < max_out; ifa = ifa->ifa_next) {
         if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_INET) continue;
         if ((ifa->ifa_flags & IFF_UP) == 0 || (ifa->ifa_flags & IFF_LOOPBACK) != 0) continue;

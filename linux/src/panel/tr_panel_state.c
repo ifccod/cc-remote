@@ -444,7 +444,7 @@ void tr_panel_refresh_live_state(tr_panel_state_t *st, uint16_t host_port, bool 
     }
 
     /* Collect local non-loopback IPv4 interfaces for Direct Network (LAN / VPN) */
-    st->direct_addr_count = tr_tailscale_local_ipv4s(st->direct_addrs, 8);
+    st->direct_addr_count = tr_tailscale_local_ipv4s(st->direct_addrs, 8, NULL);
     if (st->direct_addr_index >= st->direct_addr_count) {
         st->direct_addr_index = 0;
     }

@@ -289,7 +289,11 @@ void tr_host_handle_offer(tr_host_t *host, tailhttp_conn_t *conn, const tailhttp
         host_ips[ip_count] = ip_storage[ip_count];
         ip_count++;
     } else {
-        size_t n = tr_tailscale_local_ipv4s(ip_storage, 7);
+        /* The first address gets the highest priority, so start with the one this viewer reached us on.
+         * Otherwise a LAN viewer may end up on the Tailscale address. */
+        char reached[64] = {0};
+        if (is_direct_req) tailhttp_local_ipv4(conn, reached, sizeof(reached));
+        size_t n = tr_tailscale_local_ipv4s(ip_storage, 7, reached);
         for (size_t i = 0; i < n; ++i) {
             host_ips[ip_count] = ip_storage[i];
             ip_count++;

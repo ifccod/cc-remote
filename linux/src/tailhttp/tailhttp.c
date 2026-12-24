@@ -140,6 +140,15 @@ static void *conn_worker(void *arg) {
     return NULL;
 }
 
+void tailhttp_local_ipv4(const tailhttp_conn_t *conn, char *out, size_t cap) {
+    struct sockaddr_in addr;
+    socklen_t len = sizeof(addr);
+    if (cap > 0) out[0] = '\0';
+    if (getsockname(conn->fd, (struct sockaddr *)&addr, &len) != 0 || addr.sin_family != AF_INET) return;
+    if ((ntohl(addr.sin_addr.s_addr) >> 24) == 127) return;
+    if (!inet_ntop(AF_INET, &addr.sin_addr, out, (socklen_t)cap) && cap > 0) out[0] = '\0';
+}
+
 static void *accept_loop(void *arg) {
     tailhttp_server_t *srv = (tailhttp_server_t *)arg;
     struct pollfd pfds[2];
