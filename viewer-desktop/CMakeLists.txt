@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 project(cc_viewer_desktop C CXX)
 
-set(CC_VERSION "3.2.4-beta.2" CACHE STRING "版本号")
+set(CC_VERSION "3.5.0-beta.1" CACHE STRING "版本号")
 option(CC_BUILD_APP "编译界面程序" ON)
 option(CC_BUILD_TESTS "编译测试程序" ON)
 option(CC_SANITIZE "开启 ASan 和 UBSan" OFF)
