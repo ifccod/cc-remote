@@ -845,8 +845,23 @@ static void run_m3_audio_renegotiation_and_dc_scenario(void)
     tailrtc_get_stats(rtc, &st);
     CHECK(st.audio_packets_sent == 2u);
 
-    tailrtc_sctp_destroy(peer_sctp);
+    /* Part D: a host says why right before it closes; what is already queued still has to go out. */
+    CHECK(tailrtc_send_datachannel(rtc, "bye", 3) == 0);
     tailrtc_destroy(rtc);
+    psctx.msg_count = 0;
+    while (test_poll_read(peer_sock, 100)) {
+        uint8_t rx[2048];
+        ssize_t n = tailrtc_recvfrom(peer_sock, rx, sizeof(rx), 0, NULL, NULL);
+        if (n <= 0 || tailrtc_demux_packet(rx, (size_t)n) != TAILRTC_PKT_DTLS) continue;
+        if (tailrtc_dtls_feed_packet(peer_dtls, rx, (size_t)n, &peer_keys) != 2) continue;
+        int rlen;
+        while ((rlen = tailrtc_dtls_read_app_data(peer_dtls, rx, sizeof(rx))) > 0)
+            CHECK(tailrtc_sctp_feed_packet(peer_sctp, rx, (size_t)rlen, tailrtc_now_ms()) == 0);
+    }
+    CHECK(psctx.msg_count == 1);
+    CHECK(strcmp(psctx.last_msg, "bye") == 0);
+
+    tailrtc_sctp_destroy(peer_sctp);
     tailrtc_srtp_destroy(peer_srtp);
     tailrtc_dtls_destroy(peer_dtls);
     tailrtc_sock_close(peer_sock);

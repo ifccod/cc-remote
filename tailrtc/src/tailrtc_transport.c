@@ -795,6 +795,12 @@ static void *io_thread_main(void *arg)
         }
     }
 
+    /* A message sent right before closing says why, so it goes out once. ponytail: not retransmitted if lost. */
+    if (rtc->sctp && rtc->dtls && atomic_load_explicit(&rtc->dtls_connected, memory_order_acquire) &&
+        tailrtc_dtls_flush_tx(rtc->dtls) >= 0) {
+        tailrtc_sctp_tick(rtc->sctp, tailrtc_now_ms());
+    }
+
     if (atomic_load_explicit(&rtc->destroy_deferred, memory_order_acquire)) {
         tailrtc_free_resources(rtc);
     }
