@@ -535,16 +535,25 @@ import Foundation
             precondition(cursors[first] == "text" && failures == 0)
             if round == 0 {
                 guard let audio = viewers[survivor].transport?.audioProbe else { preconditionFailure() }
+                // 两包间隔超过 100 毫秒，主机会按“声音断过”跳时间戳，接收端重建解码器，每次少 120 帧。
+                var stalls = 0, last = DispatchTime.now().uptimeNanoseconds
                 for n in 0..<24 {
                     if n == 8 || n == 16 { viewers[survivor].muted.toggle() }
-                    stereo(n).withUnsafeBufferPointer { senders[survivor].pushAudioPCM($0, hostTime: 0) }
+                    let pcm = stereo(n), before = DispatchTime.now().uptimeNanoseconds
+                    pcm.withUnsafeBufferPointer { senders[survivor].pushAudioPCM($0, hostTime: 0) }
+                    if n > 0, DispatchTime.now().uptimeNanoseconds - last > 100_000_000 { stalls += 1 }
+                    last = before
                     // 头两包触发音频引擎启动，机器忙时要几百毫秒；期间积压超过 8 包会按设计丢掉，所以等它启动完再继续。
                     if n == 1 { try await wait(state("等音频引擎启动")) { audio.observed.buffers == 2 } }
                     try await Task.sleep(nanoseconds: 20_000_000)
                 }
                 try await wait(state("等音频收齐")) { audio.observed.buffers == 24 }
                 let observed = audio.observed
-                precondition(observed.audible && observed.mutedBuffers > 0 && observed.frames > 23 * 960)
+                let expected = 24 * 960 - 120 * (1 + stalls)
+                if !observed.audible || observed.mutedBuffers == 0 || observed.frames < expected {
+                    print("真实编码声音没通过：有声=\(observed.audible) 静音块=\(observed.mutedBuffers) 帧=\(observed.frames)/\(expected) 卡顿=\(stalls)")
+                    preconditionFailure()
+                }
                 precondition(viewers[survivor].transport?.stats().audio_packets_received == 24 && failures == 0)
                 print("真实主机编码至接收端离线渲染 24/24 包，静音切换通过")
             }
