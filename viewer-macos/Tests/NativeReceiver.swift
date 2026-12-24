@@ -468,8 +468,11 @@ import Foundation
             }
             try await wait(state("等通道打开")) { viewers.allSatisfy { $0.inputOpen } }
             precondition(viewers.allSatisfy { !$0.ready }, "未解码首帧就进入可控状态")
-            for i in viewers.indices {
-                precondition(senders[i].sendDataChannelText(#"{"type":"cursor-shape","cursor":"text"}"#))
+            // 控制端发出“打开通道”就算打开，主机收到后才能发，会晚一点。
+            var sent = [false, false]
+            try await wait(state("等主机能发消息")) {
+                for i in viewers.indices where !sent[i] { sent[i] = senders[i].sendDataChannelText(#"{"type":"cursor-shape","cursor":"text"}"#) }
+                return sent == [true, true]
             }
             try await wait(state("等两边光标")) { cursors == ["text", "text"] }
             let first = round % 2, survivor = 1 - first
@@ -486,6 +489,8 @@ import Foundation
                 for n in 0..<24 {
                     if n == 8 || n == 16 { viewers[survivor].muted.toggle() }
                     stereo(n).withUnsafeBufferPointer { senders[survivor].pushAudioPCM($0, hostTime: 0) }
+                    // 头两包触发音频引擎启动，机器忙时要几百毫秒；期间积压超过 8 包会按设计丢掉，所以等它启动完再继续。
+                    if n == 1 { try await wait(state("等音频引擎启动")) { audio.observed.buffers == 2 } }
                     try await Task.sleep(nanoseconds: 20_000_000)
                 }
                 try await wait(state("等音频收齐")) { audio.observed.buffers == 24 }
@@ -502,6 +507,7 @@ import Foundation
     }
 
     @MainActor static func main() async throws {
+        setvbuf(stdout, nil, _IOLBF, 0) // 输出到文件时也逐行写出，崩溃后能看出停在哪
         videoAdmission()
         jitter()
         audio()
