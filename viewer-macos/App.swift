@@ -421,6 +421,19 @@ import VideoToolbox
         precondition(qualities.count == 4 && qualities[1].state == .on && qualities.last?.action == #selector(settings), "画质菜单不完整")
         precondition(Self.health(rtt: 16, loss: 0).0 == "网络良好" && Self.health(rtt: 150, loss: 0).0 == "网络一般"
             && Self.health(rtt: 20, loss: 6).0 == "网络较差" && Self.health(rtt: nil, loss: nil).0 == "正在检测网络", "网络状态判断错误")
+        // 刚打开时还没有数据，之后文字变长，两边都不能被切掉。
+        viewer.buildStats()
+        viewer.signalingOrigin = URL(string: "https://mac.test.ts.net:7443")
+        viewer.fillStats()
+        let stats = viewer.statsPopover.contentViewController!.view
+        stats.setFrameSize(viewer.statsPopover.contentSize)
+        stats.layoutSubtreeIfNeeded()
+        precondition((viewer.statsValues + [viewer.statsNote]).allSatisfy {
+            let box = $0.convert($0.bounds, to: stats)
+            return box.minX >= 12 && box.maxX <= stats.bounds.maxX - 12 && box.width >= $0.fittingSize.width - 1 && stats.bounds.contains(box)
+        } && viewer.statsValues[1].stringValue == "Tailscale HTTPS", "网络详情的文字被切掉")
+        viewer.signalingOrigin = nil
+        viewer.statsPopover.contentViewController = nil
         precondition(viewer.desktop.toolbar === viewer.chrome && viewer.bar.isDescendant(of: viewer.chrome.surface), "浮条外壳未接入画面")
         if let effect = viewer.chrome.surface as? NSVisualEffectView {
             precondition(effect.material == .hudWindow && effect.blendingMode == .withinWindow && effect.state == .active && effect.maskImage != nil, "浮条材质错误")
@@ -1140,16 +1153,32 @@ import VideoToolbox
         }
         net.contentTintColor = color
         smoother.isHidden = color == .systemGreen || link == nil || currentSettings.quality == .smooth
-        guard statsPopover.isShown else { return }
+        if statsPopover.isShown { fillStats() }
+    }
+
+    private func fillStats() {
         for (label, row) in zip(statsValues, statsRows()) { label.stringValue = row.1 }
         statsNote.stringValue = link?.path == "Tailscale 隧道" && hostStats?.tailscale == nil
             ? "媒体经过 Tailscale，无法判断底层是直连还是 DERP 中继。"
             : "每秒刷新，重连后重新采样。不显示真实 IP 和设备域名。"
+        // 弹窗不会跟着内容变大，不改的话文字会被两边切掉。
+        if let view = statsPopover.contentViewController?.view { statsPopover.contentSize = view.fittingSize }
     }
 
     @objc private func showStats(_ sender: NSButton) {
         guard receiver?.ready == true else { return }
         if statsPopover.isShown { statsPopover.performClose(nil); return }
+        buildStats()
+        statsPopover.delegate = self
+        statsPopover.appearance = chrome.appearance
+        statsPopover.behavior = .transient
+        let above = chrome.frame.midY < desktop.bounds.midY
+        statsPopover.show(relativeTo: sender.bounds, of: sender, preferredEdge: above != sender.isFlipped ? .maxY : .minY)
+        renderStats()
+        sampleHostStats()
+    }
+
+    private func buildStats() {
         let rows = statsRows()
         statsValues = rows.map { _ in
             let value = NSTextField(labelWithString: "")
@@ -1176,13 +1205,7 @@ import VideoToolbox
         let controller = NSViewController()
         controller.view = stack
         statsPopover.contentViewController = controller
-        statsPopover.delegate = self
-        statsPopover.appearance = chrome.appearance
-        statsPopover.behavior = .transient
-        let above = chrome.frame.midY < desktop.bounds.midY
-        statsPopover.show(relativeTo: sender.bounds, of: sender, preferredEdge: above != sender.isFlipped ? .maxY : .minY)
-        renderStats()
-        sampleHostStats()
+        fillStats()
     }
 
     func popoverDidClose(_ notification: Notification) {
@@ -1531,9 +1554,9 @@ import VideoToolbox
         guard canMove, let book else { return [] }
         return (HostBook.host(book)?.origins ?? []).filter { Routes.rank($0) == 0 && usable($0) }
     }
-    /// 正在操作、开着弹窗或用着虚拟屏时不换。
+    /// 正在操作、开着对话框或用着虚拟屏时不换。
     private var canMove: Bool {
-        live && !smart && !following && receiver?.ready == true && desktop.input.idle && window.attachedSheet == nil && !statsPopover.isShown && pairingTask == nil
+        live && !smart && !following && receiver?.ready == true && desktop.input.idle && window.attachedSheet == nil && pairingTask == nil
     }
 
     /// 先在局域网地址上协商并核对主机签名，都对了才放掉旧线路；冒充的设备打断不了现在的画面。
