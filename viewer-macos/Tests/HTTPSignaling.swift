@@ -132,7 +132,7 @@ private final class PairingHost: URLProtocol {
         case "/api/auth": out = ["ok": true]
         case "/api/status":
             out = ["platform": "darwin", "displays": [["id": "d1", "name": "Mock", "pixelWidth": 1920, "pixelHeight": 1080]],
-                   "pairingSupported": true, "pairingByPasscode": true, "pairingHostFingerprint": print]
+                   "pairingSupported": true, "pairingByPasscode": true, "pairingByAccount": true, "pairingHostFingerprint": print]
         case "/api/pairing/request":
             Self.device = json["deviceID"] as! String
             out = ["requestID": "r1", "hostPublicKey": raw.base64EncodedString(), "hostFingerprint": print, "hostNonce": Data(count: 32).base64EncodedString()]
@@ -212,6 +212,38 @@ private final class PairingHost: URLProtocol {
         let after = at("https://\(tailnet):7443")
         _ = try await after.load("")
         precondition(!gone.isTrusted && !after.isTrusted, "已被移除的记录没有删掉")
+        // 走 Tailscale、同一个账号：不用口令就记住，也不发口令。
+        func viaTailnet(_ answer: String, fresh: Bool = true) async throws -> (HostAPI, String?) {
+            (reply, calls, reveal) = (answer, [], [:])
+            if fresh { key = Curve25519.Signing.PrivateKey() }
+            let api = at("https://\(tailnet):7443")
+            _ = try await api.load("")
+            return (api, await api.remember(passcode: "", deviceName: "测试"))
+        }
+        let (mate, quiet2) = try await viaTailnet(yes)
+        precondition(mate.isTrusted && quiet2 == nil && reveal["account"] as? Bool == true && reveal["passcode"] == nil && !calls.contains("/api/auth"), "同一个账号没有自动记住")
+        // 自己点过“忘记”、被主机移除过的，都不能再自动记回来；输一次口令才恢复。
+        mate.forgetPairing()
+        let (again, _) = try await viaTailnet(yes, fresh: false)
+        precondition(!again.isTrusted && !calls.contains("/api/pairing/request"), "忘记后一连又记回来了")
+        let typed = at("http://new.pairing.invalid:7444")
+        _ = try await typed.load("ABC234")
+        _ = await typed.remember(passcode: "ABC234", deviceName: "测试")
+        precondition(typed.isTrusted && !HostAPI.accountOff(typed.identity!), "重新输口令后没有恢复")
+        denial = revoked
+        let removed = at("https://\(tailnet):7443")
+        _ = try await removed.load("")
+        denial = nil
+        let (still, _) = try await viaTailnet(yes, fresh: false)
+        precondition(!removed.isTrusted && !still.isTrusted && !calls.contains("/api/pairing/request"), "被主机移除后一连又记回来了")
+        let (guest, silent) = try await viaTailnet(#"{"revealed":true,"trusted":false,"reason":"account"}"#)
+        precondition(!guest.isTrusted && silent == nil && calls.contains("/api/pairing/request"), "别的账号应当安静地照常连接")
+        // 局域网地址即使自称支持也不用账号方式。
+        (calls, key) = ([], Curve25519.Signing.PrivateKey())
+        let near0 = at("http://new.pairing.invalid:7444")
+        _ = try await near0.load("")
+        _ = await near0.remember(passcode: "", deviceName: "测试")
+        precondition(!near0.isTrusted && !calls.contains("/api/pairing/request"), "局域网地址用了账号方式")
         // 自动选的地址：不是那台主机就不用，也不删已有的配对。
         let (home, _) = try await run(yes)
         let mine = home.identity!, spare = URL(string: "http://spare.pairing.invalid:7444")!
@@ -245,7 +277,7 @@ private final class PairingHost: URLProtocol {
         }
         let near = await pick(0.2), slow = await pick(5), away = await pick(0.1, false), only = await pick(1, tailUp: false), none2 = await pick(0, false, tailUp: false)
         precondition(near.0 == lan && slow.0 == tail && (0.5...2).contains(slow.1) && away.0 == tail && away.1 < 0.5 && only.0 == lan && none2.0 == nil, "选线路错误")
-        print("用口令登录后自动记住：成功、拒绝、应答丢失、被移除后换地址都通过；自动选地址时核对身份、不删配对，局域网优先")
+        print("用口令登录后自动记住：成功、拒绝、应答丢失、被移除后换地址都通过；同一 Tailscale 账号自动记住，忘记或被移除后不记回；自动选地址时核对身份、不删配对，局域网优先")
     }
 }
 

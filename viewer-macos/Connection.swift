@@ -170,7 +170,7 @@ struct Host: Decodable {
     }
     let codecs: [String]?
     let sameDevice, screenRecording, accessibility: Bool?
-    let pairingSupported, pairingByPasscode: Bool?
+    let pairingSupported, pairingByPasscode, pairingByAccount: Bool?
     let pairingHostFingerprint: String?
     let inputFeatures: [String]?
 
@@ -317,9 +317,19 @@ final class HostAPI {
     private var distrusted = false // 主机不认本机的记录，这次连接不用它
     /// 用口令登录就会被主机记住，不用另外配对。
     private(set) var remembers = false
+    private var byAccount = false // 走 Tailscale，主机可以按账号记住本机，不用口令
     private(set) var inputFeatures: Set<String> = []
     let expected: String? // 自动选的地址必须是这台主机，而且只用已存的配对登录，不发口令
     var identity: String? { hostFingerprint }
+    /// 被主机移除过，或用户自己点过“忘记”的主机，不再按 Tailscale 账号自动记住，否则一连又记回来。
+    /// 重新输口令或在主机上允许后清掉。
+    private static let accountOffKey = "CCRemoteViewer.accountPairingOff"
+    static func accountOff(_ fingerprint: String) -> Bool { UserDefaults.standard.stringArray(forKey: accountOffKey)?.contains(fingerprint) == true }
+    private static func setAccountOff(_ fingerprint: String, _ off: Bool) {
+        guard accountOff(fingerprint) != off else { return }
+        let rest = (UserDefaults.standard.stringArray(forKey: accountOffKey) ?? []).filter { $0 != fingerprint }
+        UserDefaults.standard.set(off ? rest + [fingerprint] : rest, forKey: accountOffKey)
+    }
     static func remembers(_ fingerprint: String) -> Bool { ViewerPairingKeychain.load(hostFingerprint: fingerprint)?.trusted == true }
 
     init(_ origin: URL, expecting fingerprint: String? = nil, configuration: URLSessionConfiguration = .ephemeral) {
@@ -465,6 +475,7 @@ final class HostAPI {
             var mappings = UserDefaults.standard.dictionary(forKey: "CCRemoteViewer.hostFingerprintByOrigin") as? [String: String] ?? [:]
             mappings[origin.absoluteString] = fingerprint
             UserDefaults.standard.set(mappings, forKey: "CCRemoteViewer.hostFingerprintByOrigin")
+            byAccount = isTailnet && host.pairingSupported == true && host.pairingByAccount == true && !distrusted && !Self.accountOff(fingerprint)
         }
         guard host.sameDevice != true else { throw ViewerError("请在另一台 Mac 上连接这台主机。") }
         guard host.screenRecording != false else { throw ViewerError("请先在主机授权屏幕录制。") }
@@ -478,7 +489,9 @@ final class HostAPI {
     private func status(hasPassword: Bool) async throws -> Data {
         do {
             return try await request("api/status")
-        } catch let error as ViewerError where expected == nil && error.code == "pairing_revoked" && (hasPassword || isTailnet) {
+        } catch let error as ViewerError where error.code == "pairing_revoked" {
+            if let hostFingerprint { Self.setAccountOff(hostFingerprint, true) }
+            guard expected == nil, hasPassword || isTailnet else { throw error }
             forgetPairing()
         } catch let error as ViewerError where expected == nil && error.code == "pairing_invalid" && isTailnet {
             // 主机没说清是移除了还是时间不对，只是这次不用，不删记录。
@@ -487,16 +500,17 @@ final class HostAPI {
         return try await request("api/status")
     }
 
-    /// 刚用口令登录的，让主机记住本机，以后不用口令。要在 offer 之前，offer 才会核对主机签名。
+    /// 刚用口令登录的，或走 Tailscale 而且是同一个账号的，让主机记住本机，以后不用口令。要在 offer 之前，offer 才会核对主机签名。
     /// 最多 3 秒，没记住也照常连接；返回值是需要告诉用户的原因。口令只发给这次登录的地址，用完即丢。
     func remember(passcode: String, deviceName: String) async -> String? {
-        guard remembers, !isTrusted, !passcode.isEmpty else { return nil }
+        guard !isTrusted, passcode.isEmpty ? byAccount : remembers else { return nil }
+        let proof: [String: Any] = passcode.isEmpty ? ["account": true] : ["passcode": passcode]
         pairing = nil // 每次用新的设备编号和密钥
         defer { if !isTrusted { pairing = nil } }
-        let asked = Task { try await requestPairing(deviceName: deviceName, passcode: passcode)["reason"] as? String }
+        let asked = Task { try await requestPairing(deviceName: deviceName, proof: proof)["reason"] as? String }
         switch await Self.within(2, asked) {
         case .some("clock"): return "主机没有记住这台 Mac：两边的时间相差太多，请校准时间。这次可以照常使用。"
-        case .some("storage"): return "主机没能保存这台 Mac，下次连接还要输口令。请在主机上检查钥匙串授权。"
+        case .some("storage"): return "主机没能保存这台 Mac\(passcode.isEmpty ? "，这次可以照常使用" : "，下次连接还要输口令")。请在主机上检查钥匙串授权。"
         case .some: return nil
         case nil: break
         }
@@ -506,14 +520,19 @@ final class HostAPI {
     }
 
     private static func within<T: Sendable>(_ seconds: Double, _ work: Task<T, Error>) async -> T? {
-        let timer = Task { try await Task.sleep(nanoseconds: UInt64(seconds * 1e9)); work.cancel() }
-        defer { timer.cancel() }
-        return await withTaskCancellationHandler { try? await work.value } onCancel: { work.cancel() }
+        // Tailscale 的请求由 curl 执行，取消不了，所以到时间就不再等它。
+        defer { work.cancel() }
+        let first = AsyncStream<T?> { out in
+            Task { out.yield(try? await work.value); out.finish() }
+            Task { try? await Task.sleep(nanoseconds: UInt64(seconds * 1e9)); out.yield(nil); out.finish() }
+        }
+        for await value in first { return value }
+        return nil
     }
 
     /// Creates a controller identity and asks the host for a local confirmation.
-    /// 带口令时由主机直接决定是否记住，不出核对码。
-    func requestPairing(deviceName: String, passcode: String? = nil) async throws -> [String: Any] {
+    /// proof 带口令或 Tailscale 账号时，由主机直接决定是否记住，不出核对码。
+    func requestPairing(deviceName: String, proof: [String: Any]? = nil) async throws -> [String: Any] {
         if pairing == nil { pairing = ViewerPairingKeychain.create(hostFingerprint: hostFingerprint ?? "pending") }
         guard let pairing, let raw = Data(base64Encoded: pairing.privateKey), let key = try? Curve25519.Signing.PrivateKey(rawRepresentation: raw) else { throw ViewerError("无法创建配对身份。") }
         let clientPublicKey = key.publicKey.rawRepresentation.base64EncodedString()
@@ -523,6 +542,7 @@ final class HostAPI {
         pendingClientNonce = clientNonce
         let commitment = ViewerPairingKeychain.pairingCommitment(clientPublicKey: clientPublicKey, clientNonce: clientNonce)
         let data = try await request("api/pairing/request", ["deviceID": pairing.deviceID, "name": String(deviceName.prefix(80)), "publicKey": clientPublicKey, "commitment": commitment])
+        try Task.checkCancellation() // 已经不等了，迟到的应答不能再改动这次连接
         guard var result = try JSONSerialization.jsonObject(with: data) as? [String: Any], let fingerprint = result["hostFingerprint"] as? String, !fingerprint.isEmpty else { throw ViewerError("主机配对响应无效。") }
         guard let hostPublicKey = result["hostPublicKey"] as? String,
               let hostKeyData = Data(base64Encoded: hostPublicKey), hostKeyData.count == 32,
@@ -537,18 +557,20 @@ final class HostAPI {
         var updated = pairing
         updated.hostFingerprint = fingerprint
         updated.hostPublicKey = hostPublicKey
-        if passcode == nil { try ViewerPairingKeychain.save(updated) }
+        if proof == nil { try ViewerPairingKeychain.save(updated) }
         self.pairing = updated
         self.hostFingerprint = fingerprint
-        if let passcode {
+        if let proof {
             guard fingerprint == expected else { throw ViewerError(hostIdentityChanged) }
-            let reply = try await request("api/pairing/\(requestID)/reveal", ["nonce": clientNonce.base64EncodedString(), "passcode": passcode,
-                                                                              "timestamp": Int(Date().timeIntervalSince1970)])
+            let body: [String: Any] = ["nonce": clientNonce.base64EncodedString(), "timestamp": Int(Date().timeIntervalSince1970)]
+            let reply = try await request("api/pairing/\(requestID)/reveal", body.merging(proof) { $1 })
+            try Task.checkCancellation()
             pendingClientNonce = nil
             let json = try JSONSerialization.jsonObject(with: reply) as? [String: Any]
             guard json?["trusted"] as? Bool == true else { return ["reason": json?["reason"] as? String ?? ""] }
             updated.trusted = true
             try ViewerPairingKeychain.save(updated)
+            Self.setAccountOff(fingerprint, false)
             self.pairing = updated
             return ["reason": ""]
         }
@@ -563,6 +585,7 @@ final class HostAPI {
     func pairingStatus() async throws -> [String: Any] {
         let extra: [String: String] = pairing.map { ["X-TailRemote-Pairing-Device-ID": $0.deviceID] } ?? [:]
         let data = try await request("api/pairing", extraHeaders: extra)
+        try Task.checkCancellation()
         guard var result = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw ViewerError("主机配对状态无效。") }
         guard let hostPublicKey = result["hostPublicKey"] as? String,
               let hostKeyData = Data(base64Encoded: hostPublicKey), hostKeyData.count == 32,
@@ -579,6 +602,7 @@ final class HostAPI {
             pairing.hostFingerprint = hostFingerprint
             self.hostFingerprint = hostFingerprint
             try ViewerPairingKeychain.save(pairing)
+            Self.setAccountOff(hostFingerprint, false)
             self.pairing = pairing
             result["trusted"] = true
         }
@@ -618,6 +642,7 @@ final class HostAPI {
         guard ViewerPairingFreeze.whileThawed({
             if let hostFingerprint { ViewerPairingKeychain.remove(hostFingerprint: hostFingerprint) }
         }) else { return }
+        if let hostFingerprint { Self.setAccountOff(hostFingerprint, true) }
         var mappings = UserDefaults.standard.dictionary(forKey: "CCRemoteViewer.hostFingerprintByOrigin") as? [String: String] ?? [:]
         mappings.removeValue(forKey: origin.absoluteString)
         UserDefaults.standard.set(mappings, forKey: "CCRemoteViewer.hostFingerprintByOrigin")
