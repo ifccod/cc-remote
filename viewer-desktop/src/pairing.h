@@ -26,7 +26,7 @@ struct PairingError : ViewerError {
 
 // 主机明确说已不认得本机。输入它的口令可以继续。
 struct RevokedError : ViewerError {
-    using ViewerError::ViewerError;
+    RevokedError() : ViewerError("主机不再记得这台电脑：可能已被移除，或这个地址换成了别的设备。确认是你要连的电脑，再输入它的口令。") {}
 };
 
 // 存放配对私钥的文件：Windows 用 DPAPI 加密，Linux 为仅本人可读。

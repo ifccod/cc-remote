@@ -37,8 +37,6 @@ bool validSession(const std::string& id) {
 }
 
 const char* const kIdentityChanged = "主机身份与上次不一致，可能是主机重装了 CC 远程，也可能有设备在冒充它。请先到主机上核对，确认没有问题再忘记旧记录。";
-const char* const kRevoked = "主机不再记得这台电脑：可能已被移除，或这个地址换成了别的设备。确认是你要连的电脑，再输入它的口令。";
-
 json object(const HttpResponse& r) {
     json j = json::parse(r.body, nullptr, false);
     if (!j.is_object()) throw ViewerError("主机响应无效。");
@@ -125,7 +123,7 @@ const Display& HostInfo::defaultDisplay() const {
 HostApi::HostApi(const Endpoint& endpoint) : origin_(endpoint.origin()), clientID_(randomID()), tailnet_(endpoint.tailnet) {}
 
 void HostApi::checkRevoked() const {
-    if (revoked_) throw RevokedError(kRevoked);
+    if (revoked_) throw RevokedError();
 }
 
 HttpResponse HostApi::request(const std::string& method, const std::string& path, const std::string* body,

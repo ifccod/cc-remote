@@ -268,8 +268,8 @@ class Host:
         for line in child.stdout:
             messages.append(line.decode().strip()[2:])
 
-    def hang_up(self):
-        self.child.stdin.write(b"Q")
+    def hang_up(self, how=b"Q"):
+        self.child.stdin.write(how)
         self.child.stdin.flush()
 
     def stop_media(self):
@@ -568,6 +568,15 @@ def main():
     r = result(p)
     assert "连接已断开" in r["error"], r
     print(f"主机主动断开后 {time.monotonic() - began:.1f} 秒提示断开")
+
+    p = probe(program, host, 100000, 60)
+    time.sleep(3)
+    host.hang_up(b"R")
+    began = time.monotonic()
+    r = result(p)
+    took = time.monotonic() - began
+    assert "不再记得" in r["error"] and took < 3, (r, took)
+    print(f"主机通知已移除后 {took:.1f} 秒提示重新输口令")
     host.close()
     home.cleanup()
     print("控制端回环测试通过")

@@ -1,6 +1,6 @@
 #include "session.h"
 
-#include "endpoint.h"
+#include "pairing.h"
 
 #include <nlohmann/json.hpp>
 
@@ -89,6 +89,7 @@ void Session::poll() {
         if (e == "!disconnected") throw RetryableError("连接已断开，请重新连接。");
         if (e == "!input-lost") throw RetryableError("输入通道中断，请重新连接。");
         if (e == "session-replaced" || e == "direction-switched") throw ViewerError("主机已切换会话。");
+        if (e == "pairing-revoked") throw RevokedError();
         if (e == "!open mouse") mouseOpen_ = true;
         if (e[0] == '{') {
             const nlohmann::json j = nlohmann::json::parse(e, nullptr, false);

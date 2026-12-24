@@ -69,7 +69,13 @@ int main(int argc, char** argv) {
     answer.resize(answer.find('\0'));
     line(std::string{(char)(answer.size() >> 8), (char)answer.size()} + answer);
 
-    std::thread input([] { for (int c; (c = std::getchar()) != EOF && c != 'Q';) {} quit = true; });
+    // Q：直接断开。R：先通知本机已被移除，再断开。
+    std::thread input([host] {
+        int c;
+        while ((c = std::getchar()) != EOF && c != 'Q' && c != 'R') {}
+        if (c == 'R') tailrtc_send_datachannel(host, "pairing-revoked", 15);
+        quit = true;
+    });
     std::thread sound([host] {
         TailOpusEncoder* encoder = tailopus_create(48000, 2, 96000);
         auto due = std::chrono::steady_clock::now();
