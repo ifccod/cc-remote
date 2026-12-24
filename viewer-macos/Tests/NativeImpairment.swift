@@ -305,7 +305,8 @@ import Foundation
 
     static func bandwidth() async throws {
         var profile = UDPImpairmentProxy.Profile(oneWayDelayMs: 10, jitterMs: 1, forwardBandwidthMbps: 20)
-        let run = try NativeImpairment(profile: profile, seed: 0xBEEF_0006)
+        // 30 帧只需要约 2.4 Mbps，离 2 Mbps 太近，放开限速后看不出回升；40 帧约 3.2 Mbps。
+        let run = try NativeImpairment(profile: profile, seed: 0xBEEF_0006, fps: 40)
         defer { run.close() }
         try await run.connect()
         let a = try await run.phase(settle: 4, measure: 8)
@@ -320,13 +321,25 @@ import Foundation
                          cap, p.minBps / 1e6, p.maxBps / 1e6, p.offered, p.received, p.fps, p.longestFreeze))
         }
         fflush(stdout)
-        precondition(a.maxBps > 2_500_000 && b.minBps < min(2_000_000, a.maxBps * 0.75))
-        precondition(c.maxBps > max(2_000_000, b.minBps * 1.25))
-        for metric in [\Phase.offered, \Phase.received] {
-            let high = a[keyPath: metric], low = b[keyPath: metric], up = c[keyPath: metric]
-            precondition(high > 2 && low < min(2.2, high * 0.85) && up > max(2, low * 1.25))
+        // 优化编译时断言不带说明，先写出没过的每一条。
+        var passed = !run.failed
+        if run.failed { print("带宽测试没通过：途中断开") }
+        func check(_ name: String, _ value: Double, _ ok: (Double, Double) -> Bool, _ limit: Double) {
+            if !ok(value, limit) { print("带宽测试没通过：\(name)，实际 \(value)，门槛 \(limit)"); passed = false }
         }
-        precondition(a.fps >= 15 && b.fps >= 10 && c.fps >= 10)
-        precondition(a.longestFreeze <= 2 && b.longestFreeze <= 3 && c.longestFreeze <= 3 && !run.failed)
+        check("20 Mbps 估计最高", a.maxBps, >, 2_500_000)
+        check("2 Mbps 估计最低", b.minBps, <, min(2_000_000, a.maxBps * 0.75))
+        check("10 Mbps 估计最高", c.maxBps, >, max(2_000_000, b.minBps * 1.25))
+        for (name, metric) in [("发送", \Phase.offered), ("接收", \Phase.received)] {
+            let high = a[keyPath: metric], low = b[keyPath: metric], up = c[keyPath: metric]
+            check("20 Mbps \(name)", high, >, 2)
+            check("2 Mbps \(name)", low, <, min(2.2, high * 0.85))
+            check("10 Mbps \(name)", up, >, max(2, low * 1.25))
+        }
+        for (cap, p, fps, freeze) in [(20, a, 15.0, 2), (2, b, 10, 3), (10, c, 10, 3)] {
+            check("\(cap) Mbps 帧率", p.fps, >=, fps)
+            check("\(cap) Mbps 连续停顿", Double(p.longestFreeze), <=, Double(freeze))
+        }
+        precondition(passed)
     }
 }
