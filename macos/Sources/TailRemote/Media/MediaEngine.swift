@@ -800,7 +800,8 @@ private final class ActiveSession {
         sendMessage("direction-switched")
     }
 
-    func sendMessage(_ text: String) {
+    @discardableResult
+    func sendMessage(_ text: String) -> Bool {
         transport.sendDataChannelText(text)
     }
 
@@ -838,9 +839,9 @@ private final class ActiveSession {
         cursorTask = Task { @MainActor [weak self] in
             while let self, !Task.isCancelled, !self.closed {
                 let shape = MediaEngine.currentCursorShape()
-                if shape != self.lastCursorShape {
+                // 刚连上时数据通道还没打开，没发出去的下次再发。
+                if shape != self.lastCursorShape, self.sendMessage("{\"type\":\"cursor-shape\",\"cursor\":\"\(shape)\"}") {
                     self.lastCursorShape = shape
-                    self.sendMessage("{\"type\":\"cursor-shape\",\"cursor\":\"\(shape)\"}")
                 }
                 try? await Task.sleep(for: .milliseconds(75))
             }
