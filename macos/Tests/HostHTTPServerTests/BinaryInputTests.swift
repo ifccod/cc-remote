@@ -1007,4 +1007,15 @@ final class BinaryInputTests: XCTestCase {
             XCTAssertEqual(posted[1].getIntegerValueField(.keyboardEventKeycode), expected)
         }
     }
+
+    func testTextChunksKeepOrderAndNeverSplitCharacters() {
+        func chunks(_ text: String) -> [String] { PlatformInputSession.textChunks(text).map { String(decoding: $0, as: UTF16.self) } }
+        XCTAssertEqual(chunks(""), [])
+        XCTAssertEqual(chunks(String(repeating: "字", count: 45)).map(\.count), [20, 20, 5])
+        XCTAssertEqual(chunks("一二\n三\t四"), ["一二", "\n", "三", "\t", "四"])
+        let mixed = String(repeating: "中👨‍👩‍👧‍👦👍🏽e\u{301}", count: 20)
+        XCTAssertEqual(chunks(mixed).joined(), mixed)
+        XCTAssertEqual(chunks(mixed).map(\.count).reduce(0, +), mixed.count, "组合字符被拆开")
+        XCTAssertTrue(PlatformInputSession.textChunks(mixed).allSatisfy { $0.count <= 20 })
+    }
 }

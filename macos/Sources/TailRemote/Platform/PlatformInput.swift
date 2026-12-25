@@ -348,8 +348,7 @@ final class PlatformInputSession: NSObject, @unchecked Sendable {
 
         case "text":
             guard let text = message["text"] as? String else { return }
-            for character in text {
-                let units = Array(String(character).utf16)
+            for units in Self.textChunks(text) {
                 for down in [true, false] {
                     guard let event = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down) else { return }
                     event.flags = []
@@ -703,6 +702,22 @@ final class PlatformInputSession: NSObject, @unchecked Sendable {
     private func point(from message: [String: Any]) -> CGPoint? {
         guard let x = message["x"] as? Double, let y = message["y"] as? Double else { return nil }
         return point(normalizedX: x, normalizedY: y)
+    }
+
+    /// 几个字合成一个按键事件，每个最多 20 个 UTF-16 单位（系统上限），不拆开组合字符。
+    /// 逐字发时事件太多，对方应用一卡，系统就会丢掉一部分。换行、制表等控制字符仍单独发。
+    static func textChunks(_ text: String) -> [[UInt16]] {
+        var chunks = [[UInt16]](), alone = true
+        for character in text {
+            let units = Array(character.utf16), control = units[0] < 0x20
+            if alone || control || chunks[chunks.count - 1].count + units.count > 20 {
+                chunks.append(units)
+            } else {
+                chunks[chunks.count - 1] += units
+            }
+            alone = control
+        }
+        return chunks
     }
 
     private func wheelDelta(_ webDelta: Double, remainder: inout Double) -> (value: Int32, exact: Double) {
