@@ -444,22 +444,36 @@ import CryptoKit
         // 临时内容和密码始终不传。
         calls = []
         func mark(_ text: String, _ type: String) { pb.clearContents(); pb.setString(text, forType: .string); pb.setString("", forType: .init(type)) }
-        mark("语音文字", "org.nspasteboard.TransientType"); sync.push(); await sync.waitForSync()
-        precondition(calls.isEmpty)
-        precondition(sync.settle(pasting: true) == nil)
+        remote = (25, "主机上的旧内容", nil)
+        mark("语音文字", "org.nspasteboard.TransientType"); sync.push(); sync.pull(); await sync.waitForSync()
+        precondition(calls.isEmpty && pb.string(forType: .string) == "语音文字", "只是路过画面，旧内容不能盖掉本机刚复制的")
+        let transient = await sync.settle(pasting: true)?.value
+        precondition(transient?.contains("临时") == true, "临时内容没传，不能贴出主机的旧内容")
         mark("密码", "org.nspasteboard.ConcealedType")
-        precondition(sync.settle(pasting: true) == nil)
+        let secret = await sync.settle(pasting: true)?.value
         pb.clearContents(); pb.setData(png, forType: .png); pb.setData(Data(), forType: .init("org.nspasteboard.ConcealedType"))
-        precondition(sync.settle(pasting: true) == nil && calls.isEmpty)
+        let hidden = await sync.settle(pasting: true)?.value
+        precondition(secret?.contains("敏感") == true && hidden?.contains("敏感") == true && calls.isEmpty)
+        remote.change = 26
+        let menu = await sync.settle(pasting: true)?.value
+        precondition(menu == nil && calls.isEmpty, "在远端用菜单复制了新内容，应当能粘贴")
+        remote.change = 25
+        sync.pull(); await sync.waitForSync()
+        precondition(pb.data(forType: .png) == png)
+        remote = (26, "主机新复制", nil); sync.pull(); await sync.waitForSync()
+        precondition(pb.string(forType: .string) == "主机新复制", "主机有新复制时仍要取回")
         // 访达里复制的是文件，不当图片；打不开的图说明没传到。
         pb.clearContents(); pb.setString("file:///tmp/a.png", forType: .fileURL); pb.setData(png, forType: .png)
-        precondition(sync.settle(pasting: true) == nil && ClipboardImage.source(pb) == nil)
+        let file = await sync.settle(pasting: true)?.value
+        precondition(file == nil && ClipboardImage.source(pb) == nil)
         copy(Data("坏图片".utf8))
         let broken = await sync.settle(pasting: true)?.value
         precondition(broken?.contains("打不开") == true && calls.isEmpty)
         // 传不了的那一份：再粘贴仍提示，不挡住取回远端内容。
         let again = await sync.settle(pasting: true)?.value
         precondition(again?.contains("打不开") == true && calls.isEmpty)
+        sync.pull(); await sync.waitForSync()
+        precondition(pb.data(forType: .png) == Data("坏图片".utf8), "传不了的内容也不能被旧内容盖掉")
         remote = (30, "传不了也能取回", nil); sync.push(); sync.pull(); await sync.waitForSync()
         precondition(calls.isEmpty && pb.string(forType: .string) == "传不了也能取回")
         pb.clearContents(); pb.setString(String(repeating: "a", count: ClipboardSync.maxBytes + 1), forType: .string)
