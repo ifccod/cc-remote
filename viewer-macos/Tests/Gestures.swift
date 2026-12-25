@@ -15,7 +15,7 @@ import AppKit
         let desktop = Desktop(frame: .zero)
         let input = desktop.input
         input.inputFeatures = ["wheel-phase", "rotate", "smart-zoom"]
-        var frames = [Data]()
+        var frames = [Data](), moving = false
         var observedScrollHover = false
         var observedScrollBoundaryReliable = false
         input.send = { data, hover in
@@ -24,7 +24,7 @@ import AppKit
                 if data[3] == 1 { observedScrollBoundaryReliable = !hover }
                 if data[3] == 8 || data[4] == 3 { precondition(!hover) }
             }
-            precondition(!hover || data.first == 4 || data.first == 7)
+            precondition(!hover || data.first == 4 || data.first == 7 || moving && data.first == 1)
             frames.append(data)
         }
         let point = CGPoint(x: 0.25, y: 0.75)
@@ -300,7 +300,7 @@ import AppKit
         }
         precondition(press(47) && sent() == "好<Period>", "按键前要先发出已说的字")
         desktop.insertText("一\n二", replacementRange: none)
-        precondition(sent() == "一<Enter>二")
+        precondition(frames.contains(Data([5, 1, 0, 5] + "Enter".utf8)) && sent() == "一<ShiftLeft><Enter>二", "听写换行要发 ⇧回车")
         desktop.insertText(String(repeating: "字", count: 250), replacementRange: none)
         precondition(frames.count == 3 && sent().count == 250)
         let voice = CGEvent(keyboardEventSource: localSource, virtualKey: 0, keyDown: true)!
@@ -310,19 +310,34 @@ import AppKit
         input.release(); frames.removeAll()
 
         // 粘贴要等剪贴板传完，期间的按键排队；没传到就不粘贴。
+        var states = [String]()
+        let bar = NSView(frame: CGRect(x: 0, y: 170, width: 5, height: 5))
+        desktop.toolbarDocked = false
+        desktop.toolbar = bar
+        desktop.captureChanged = { states.append($0) }
+        moving = true
         for ok in [true, false] {
-            let gate = AsyncStream<Bool>.makeStream()
-            desktop.clipboardKey = { pasting in pasting ? Task { for await value in gate.stream { return value }; return false } : nil }
+            let gate = AsyncStream<String?>.makeStream()
+            desktop.clipboardKey = { pasting in pasting ? Task { for await value in gate.stream { return value }; return "断了" } : nil }
             precondition(press(9, .maskCommand) && input.holding && press(36) && frames.isEmpty)
-            gate.continuation.yield(ok)
+            if ok { // 等得久要露出浮条说明，传完恢复
+                RunLoop.main.run(until: Date() + 0.6)
+                desktop.mouseMoved(with: move)
+                precondition(states.last == "正在传剪贴板…" && !bar.isHidden && frames.isEmpty)
+            }
+            gate.continuation.yield(ok ? nil : "没传到")
             let until = Date() + 2
             while input.holding, Date() < until { RunLoop.main.run(until: Date() + 0.01) }
+            desktop.mouseMoved(with: move)
+            frames.removeAll { $0.first == 1 }
+            precondition(ok ? states.last?.hasPrefix("远程控制") == true && bar.isHidden : states.last == "没传到" && !bar.isHidden)
             precondition(!input.holding && sent() == (ok ? "<KeyV><Enter>" : "<Enter>"))
             input.release(); frames.removeAll()
         }
+        moving = false
         // 等待中移出画面：排队的全部作废，迟到的结果也不能再发，按键都松开。
-        let late = AsyncStream<Bool>.makeStream()
-        desktop.clipboardKey = { _ in Task { for await value in late.stream { return value }; return false } }
+        let late = AsyncStream<String?>.makeStream()
+        desktop.clipboardKey = { _ in Task { for await value in late.stream { return value }; return "断了" } }
         input.key(55, down: true, mods: 8)
         frames.removeAll()
         precondition(press(9, .maskCommand) && press(36) && frames.isEmpty)
@@ -332,7 +347,7 @@ import AppKit
         let ups = frames.map { String(decoding: $0.dropFirst(4), as: UTF8.self) }
         precondition(!input.holding && frames.allSatisfy { $0.first == 6 } && ups.contains("MetaLeft") && !ups.contains("KeyV"), "等待时松开的 ⌘ 没有发到主机")
         frames.removeAll()
-        late.continuation.yield(true)
+        late.continuation.yield(nil)
         RunLoop.main.run(until: Date() + 0.05)
         precondition(frames.isEmpty)
         desktop.mouseEntered(with: down)

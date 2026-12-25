@@ -10,15 +10,18 @@ enum ClipboardImage {
 
     /// 只认直接复制的图片（截图、网页或聊天里的图）。带文字的按文字处理；访达里复制的是文件，不在这里读。
     static func source(_ pb: NSPasteboard) -> Data? {
+        guard let type = type(in: pb), let data = pb.data(forType: type), !data.isEmpty else { return nil }
+        return data
+    }
+
+    /// 只看类型和标记，不读图片内容。
+    static func type(in pb: NSPasteboard) -> NSPasteboard.PasteboardType? {
         let types = pb.types ?? []
         guard !types.contains(.init("org.nspasteboard.ConcealedType")), !types.contains(.init("org.nspasteboard.TransientType")),
               !types.contains(.fileURL) else { return nil }
         // 网页图片可能顺带一个网址，不算文字。
         if let text = pb.string(forType: .string), !text.isEmpty, text != pb.string(forType: .URL) { return nil }
-        for type in [NSPasteboard.PasteboardType.png, .init("public.jpeg"), .tiff] where types.contains(type) {
-            if let data = pb.data(forType: type), !data.isEmpty { return data }
-        }
-        return nil
+        return [.png, .init("public.jpeg"), .tiff].first(where: types.contains)
     }
 
     /// 转成可以发送的 PNG 或 JPEG。大图要几百毫秒，不要在主线程调用。

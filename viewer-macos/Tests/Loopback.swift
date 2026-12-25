@@ -105,7 +105,7 @@ import CryptoKit
             let png = rep.representation(using: .png, properties: [:])!
             here.clearContents(); here.setData(png, forType: .png)
             let sent = await clips.settle(pasting: true)?.value
-            precondition(sent == true && there.data(forType: .png) == png, "图片没有传到主机")
+            precondition(sent == nil && there.data(forType: .png) == png, "图片没有传到主机")
             there.clearContents(); there.setData(rep.tiffRepresentation!, forType: .tiff)
             clips.pull(); await clips.waitForSync()
             let got = here.data(forType: .png)
@@ -430,12 +430,12 @@ import CryptoKit
         // 画面里复制新内容再粘贴；传不过去要说没传到，下次重试。
         calls = []; copy(png)
         let first = await sync.settle(pasting: true)?.value
-        precondition(first == true && remote.image == png && sync.settle(pasting: true) == nil)
+        precondition(first == nil && remote.image == png && sync.settle(pasting: true) == nil)
         fail = true; copy(other)
         let failed = await sync.settle(pasting: true)?.value
         fail = false
         let retried = await sync.settle(pasting: true)?.value
-        precondition(failed == false && retried == true && remote.image == other)
+        precondition(failed?.contains("重新粘贴") == true && retried == nil && remote.image == other)
         // 在远端按了复制：本机较早的内容不再覆盖它，移出时取回远端的。
         copy(png); precondition(sync.settle(pasting: false) == nil && sync.settle(pasting: true) == nil)
         remote = (20, "远端新复制", nil); sync.pull(); await sync.waitForSync()
@@ -456,7 +456,16 @@ import CryptoKit
         precondition(sync.settle(pasting: true) == nil && ClipboardImage.source(pb) == nil)
         copy(Data("坏图片".utf8))
         let broken = await sync.settle(pasting: true)?.value
-        precondition(broken == false && sync.tooBig && calls.isEmpty)
+        precondition(broken?.contains("打不开") == true && calls.isEmpty)
+        // 传不了的那一份：再粘贴仍提示，不挡住取回远端内容。
+        let again = await sync.settle(pasting: true)?.value
+        precondition(again?.contains("打不开") == true && calls.isEmpty)
+        remote = (30, "传不了也能取回", nil); sync.push(); sync.pull(); await sync.waitForSync()
+        precondition(calls.isEmpty && pb.string(forType: .string) == "传不了也能取回")
+        pb.clearContents(); pb.setString(String(repeating: "a", count: ClipboardSync.maxBytes + 1), forType: .string)
+        let long = await sync.settle(pasting: true)?.value
+        precondition(long?.contains("太大") == true && calls.isEmpty, "太长的文字不能贴出远端旧内容")
+        precondition(sync.settle(pasting: false) == nil && sync.settle(pasting: true) == nil, "在远端复制后可以正常粘贴")
         sync.stop()
 
         calls = []; copy(png)

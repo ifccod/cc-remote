@@ -585,7 +585,7 @@ final class HostController {
             return [:] as [String: String]
         case ("GET", "/api/clipboard") where req.query["image"] == nil:
             return ["text": transfer.clipboardText(), "change": transfer.pasteboard.changeCount,
-                    "image": ClipboardImage.source(transfer.pasteboard) != nil]
+                    "image": ClipboardImage.type(in: transfer.pasteboard) != nil]
         default:
             return nil
         }

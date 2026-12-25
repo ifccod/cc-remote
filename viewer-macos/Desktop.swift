@@ -5,8 +5,9 @@ final class Desktop: NSView, NSTextInputClient {
     let input = RemoteInput()
     var captureChanged: ((String) -> Void)?
     var controlChanged: ((Bool) -> Void)?
-    /// 画面里按了 ⌘X、⌘C、⌘V（参数为是否粘贴），返回要先等的剪贴板传输。
-    var clipboardKey: ((Bool) -> Task<Bool, Never>?)?
+    /// 画面里按了 ⌘X、⌘C、⌘V（参数为是否粘贴），返回要先等的剪贴板传输，结果是没传到的原因。
+    var clipboardKey: ((Bool) -> Task<String?, Never>?)?
+    private var noticeID = 0, noticing = false
     var toolbar: NSView?
     /// 画面上的提示卡片，鼠标在上面时不控制远端。
     weak var tip: NSView?
@@ -210,7 +211,28 @@ final class Desktop: NSView, NSTextInputClient {
         controlChanged?(true)
         Self.cursor(remoteCursor).set()
         if systemKeys && AXIsProcessTrusted() { installTap() }
-        captureChanged?(tap != nil ? "远程控制 · 系统快捷键" : "远程控制 · 窗口快捷键")
+        captureChanged?(controlText)
+    }
+    private var controlText: String { tap != nil ? "远程控制 · 系统快捷键" : "远程控制 · 窗口快捷键" }
+
+    /// 接管时浮条是藏着的，剪贴板有事要说就先露出来；nil 表示说完了。
+    private func notice(_ text: String?) {
+        guard controlling, noticing || text != nil else { return }
+        noticing = text != nil
+        noticeID += 1
+        captureChanged?(text ?? controlText)
+        if let window { showToolbar(at: convert(window.mouseLocationOutsideOfEventStream, from: nil)) }
+    }
+    private func showToolbar(at p: CGPoint) {
+        guard let toolbar else { return }
+        toolbar.isHidden = controlling && !noticing && !Self.revealsToolbar(at: p, toolbar: toolbar.frame, in: bounds, docked: toolbarDocked)
+    }
+    private func finishPaste(_ id: Int, failure: String?) {
+        guard input.resume(id, paste: failure == nil) else { return }
+        notice(failure)
+        let shown = noticeID
+        guard failure != nil else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in if self?.noticeID == shown { self?.notice(nil) } }
     }
 
     func releaseControl(pause: Bool = false) {
@@ -219,11 +241,12 @@ final class Desktop: NSView, NSTextInputClient {
         if controlling { NSCursor.arrow.set() }
         endText()
         controlling = false
+        noticing = false
         if was { controlChanged?(false) }
         if let tap { CFMachPortInvalidate(tap); self.tap = nil }
         let dropped = input.abandon()
         input.release()
-        captureChanged?(dropped ? "已离开画面，刚才的粘贴没有完成" : paused ? "本机控制 · 点击画面恢复" : active && !autoCapture ? "本机控制 · 点击画面接管" : "本机控制")
+        captureChanged?(dropped ? "本机已接管，刚才的粘贴没有完成" : paused ? "本机控制 · 点击画面恢复" : active && !autoCapture ? "本机控制 · 点击画面接管" : "本机控制")
     }
 
     func handleLocalKey(_ event: NSEvent) -> Bool {
@@ -251,9 +274,17 @@ final class Desktop: NSView, NSTextInputClient {
             if flags == .command, [7, 8, 9].contains(event.keyCode), !event.isARepeat, !input.holding,
                let sent = clipboardKey?(event.keyCode == 9) {
                 let id = input.hold()
-                Task { [input] in input.resume(id, paste: await sent.value) }
+                Task { [weak self] in
+                    let failure = await sent.value
+                    self?.finishPaste(id, failure: failure)
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                    if self?.input.holding(id) == true { self?.notice("正在传剪贴板…") }
+                }
                 // 最多等 30 秒，到时按没传到处理。
-                DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak input] in input?.resume(id, paste: false) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in
+                    self?.finishPaste(id, failure: "剪贴板没有传到对方，请重新粘贴")
+                }
             }
         }
         return input.keyboard(event)
@@ -365,9 +396,7 @@ final class Desktop: NSView, NSTextInputClient {
     override func mouseExited(with event: NSEvent) { releaseControl() }
     override func mouseMoved(with event: NSEvent) {
         let local = convert(event.locationInWindow, from: nil)
-        if let toolbar {
-            toolbar.isHidden = controlling && !Self.revealsToolbar(at: local, toolbar: toolbar.frame, in: bounds, docked: toolbarDocked)
-        }
+        showToolbar(at: local)
         // AppKit 会在跨越子视图时把光标重置为箭头，接管期间每次移动重新设置。
         if controlling {
             let overBar = toolbar.map { !$0.isHidden && $0.frame.contains(local) } == true

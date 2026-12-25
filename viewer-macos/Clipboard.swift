@@ -18,7 +18,7 @@ import AppKit
     private var next: (change: Int, content: Content)?
     private enum Content { case text(String), image(Data) }
     private let images: Bool // 主机能收发图片
-    private(set) var tooBig = false // 最近一张图压缩后仍超过上限
+    private var refused: Int? // 太大或打不开、传不了的那一次复制，不再重试，也不挡住取回远端内容
     private var lastRemoteChange: Int? // 主机剪贴板上这一次的内容已经在本机
 
     convenience init(api: HostAPI, pasteboard: NSPasteboard = .general) {
@@ -34,23 +34,28 @@ import AppKit
     }
 
     // 密码管理器标记的敏感或临时内容不离开本机。
-    static func shareableText(_ pb: NSPasteboard) -> String? {
+    private static func openText(_ pb: NSPasteboard) -> String? {
         let types = pb.types ?? []
         guard !types.contains(NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")),
               !types.contains(NSPasteboard.PasteboardType("org.nspasteboard.TransientType")),
-              let text = pb.string(forType: .string), !text.isEmpty, text.utf8.count <= maxBytes else { return nil }
+              let text = pb.string(forType: .string), !text.isEmpty else { return nil }
         return text
     }
+    static func shareableText(_ pb: NSPasteboard) -> String? {
+        openText(pb).flatMap { $0.utf8.count <= maxBytes ? $0 : nil }
+    }
 
-    /// 画面里按了剪切、复制或粘贴：有内容没传完就返回要等的任务，结果是本机最新内容是否已到主机。
-    func settle(pasting: Bool) -> Task<Bool, Never>? {
-        // 在远端复制后，以远端的内容为准，本机更早的内容不再覆盖它。
-        if pasting { push() } else { pushedChange = pasteboard.changeCount }
-        guard let uploader else { return nil }
+    /// 画面里按了剪切、复制或粘贴：要先等传输就返回任务，结果是没传到的原因，传到了为 nil。
+    func settle(pasting: Bool) -> Task<String?, Never>? {
         let change = pasteboard.changeCount
+        // 在远端复制后，以远端的内容为准，本机更早的内容不再覆盖它。
+        if pasting { push() } else { (pushedChange, refused) = (change, nil) }
+        if uploader == nil, refused != change { return nil }
+        let upload = uploader
         return Task { [weak self] in
-            await uploader.value
-            return (self?.pushedChange ?? -1) >= change
+            await upload?.value
+            guard let self, self.pushedChange < change else { return nil }
+            return self.refused == change ? "剪贴板内容太大或打不开，没有粘贴" : "剪贴板没有传到对方，请重新粘贴"
         }
     }
 
@@ -58,13 +63,13 @@ import AppKit
         Self.pending?.cancelPull()
         guard enabled else { return }
         let change = pasteboard.changeCount
-        guard change != pushedChange, change != uploading, change != next?.change else { return }
+        guard change != pushedChange, change != refused, change != uploading, change != next?.change else { return }
         // 敏感、空或超限内容不上传，也不阻止之后的拉取。
         let content: Content
         if let text = Self.shareableText(pasteboard) { content = .text(text) }
         else if images, let data = ClipboardImage.source(pasteboard) { content = .image(data) }
         else {
-            pushedChange = change
+            if Self.openText(pasteboard) != nil { refused = change } else { pushedChange = change }
             next = nil
             return
         }
@@ -84,7 +89,7 @@ import AppKit
                 if let body, !Task.isCancelled { reply = try? await request("api/clipboard", body) }
                 guard let self, !Task.isCancelled else { return }
                 self.uploading = nil
-                self.tooBig = body == nil
+                if body == nil { self.refused = job.change }
                 if let reply {
                     // 上传期间剪贴板又变化时只记到本次内容，新内容仍待上传。
                     self.pushedChange = max(self.pushedChange, job.change)
@@ -114,7 +119,7 @@ import AppKit
             await upload?.value
             // 给远端应用一点时间完成 ⌘C 写入。
             try? await Task.sleep(nanoseconds: 150_000_000)
-            guard !Task.isCancelled, self?.pasteboard.changeCount == change, self?.pushedChange == change,
+            guard !Task.isCancelled, self?.pasteboard.changeCount == change, self?.pushedChange == change || self?.refused == change,
                   let data = try? await request("api/clipboard", nil),
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let text = json["text"] as? String, !Task.isCancelled else { return }

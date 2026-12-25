@@ -1950,13 +1950,8 @@ import VideoToolbox
             if on { clipboard.push(enabled: enabled) } else if enabled { clipboard.pull() }
         }
         desktop.clipboardKey = { [weak self] pasting in
-            guard let self, self.clipboardBox.state == .on, let sent = self.clipboard?.settle(pasting: pasting) else { return nil }
-            guard pasting else { return sent }
-            return Task { @MainActor [weak self] in
-                let ok = await sent.value
-                if !ok, self?.live == true { self?.setState(self?.clipboard?.tooBig == true ? "图片太大或打不开，没有传到对方" : "剪贴板没有传到对方，请重新粘贴") }
-                return ok
-            }
+            guard let self, self.clipboardBox.state == .on else { return nil }
+            return self.clipboard?.settle(pasting: pasting)
         }
         applyInputPreferences()
         desktop.layoutSubtreeIfNeeded()

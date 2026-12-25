@@ -60,19 +60,22 @@ final class RemoteInput {
         return true
     }
     /// 没传到就去掉排队的 ⌘V，免得贴出主机上的旧内容。
-    func resume(_ id: Int, paste: Bool) {
-        guard id == holdID, let queue = held else { return }
+    @discardableResult
+    func resume(_ id: Int, paste: Bool) -> Bool {
+        guard id == holdID, let queue = held else { return false }
         held = nil
         let v = Data("KeyV".utf8)
         for data in queue where paste || !(data.first == 5 && data[1] & 8 != 0 && data.dropFirst(4) == v) { wire(data, false) }
+        return true
     }
+    func holding(_ id: Int) -> Bool { held != nil && id == holdID }
 
     /// 语音听写等直接送来的文字。Linux 主机还不收这种消息。
     var acceptsText = true
     func text(_ text: String) {
         guard acceptsText else { return }
         for (i, line) in text.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
-            if i > 0 { tap(36) }
+            if i > 0 { newline() }
             var rest = line[...]
             while !rest.isEmpty {
                 let part = rest.prefix(100)
@@ -80,6 +83,14 @@ final class RemoteInput {
                 if let data = try? JSONSerialization.data(withJSONObject: ["type": "text", "text": String(part)]) { send(data, false) }
             }
         }
+    }
+    /// 发 ⇧回车：聊天软件里单独的回车会把说到一半的话发出去。终端里仍可能执行。
+    private func newline() {
+        let held = keys.contains(56) || keys.contains(60)
+        if !held { key(56, down: true, mods: 1) }
+        key(36, down: true, mods: 1)
+        key(36, down: false, mods: 1)
+        if !held { key(56, down: false, mods: 0) }
     }
     func tap(_ code: UInt16) {
         key(code, down: true, mods: 0)
