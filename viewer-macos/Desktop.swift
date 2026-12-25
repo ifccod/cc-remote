@@ -1,10 +1,12 @@
 import AppKit
 import AVFoundation
 
-final class Desktop: NSView {
+final class Desktop: NSView, NSTextInputClient {
     let input = RemoteInput()
     var captureChanged: ((String) -> Void)?
     var controlChanged: ((Bool) -> Void)?
+    /// 画面里按了 ⌘X、⌘C、⌘V（参数为是否粘贴），返回要先等的剪贴板传输。
+    var clipboardKey: ((Bool) -> Task<Bool, Never>?)?
     var toolbar: NSView?
     /// 画面上的提示卡片，鼠标在上面时不控制远端。
     weak var tip: NSView?
@@ -204,6 +206,7 @@ final class Desktop: NSView {
         guard !controlling, clicked || !requiresClick, inside else { return }
         paused = false
         controlling = true
+        if window?.firstResponder !== self { window?.makeFirstResponder(self) } // 听写只送给当前焦点
         controlChanged?(true)
         Self.cursor(remoteCursor).set()
         if systemKeys && AXIsProcessTrusted() { installTap() }
@@ -214,11 +217,13 @@ final class Desktop: NSView {
         if pause { paused = true }
         let was = controlling
         if controlling { NSCursor.arrow.set() }
+        endText()
         controlling = false
         if was { controlChanged?(false) }
         if let tap { CFMachPortInvalidate(tap); self.tap = nil }
+        let dropped = input.abandon()
         input.release()
-        captureChanged?(paused ? "本机控制 · 点击画面恢复" : active && !autoCapture ? "本机控制 · 点击画面接管" : "本机控制")
+        captureChanged?(dropped ? "已离开画面，刚才的粘贴没有完成" : paused ? "本机控制 · 点击画面恢复" : active && !autoCapture ? "本机控制 · 点击画面接管" : "本机控制")
     }
 
     func handleLocalKey(_ event: NSEvent) -> Bool {
@@ -239,8 +244,80 @@ final class Desktop: NSView {
             releaseControl(pause: true)
             return true
         }
+        if let text = Self.typed(event) { insertText(text, replacementRange: Self.nowhere); return true }
+        if event.type == .keyDown {
+            endText()
+            let flags = event.modifierFlags.intersection([.command, .control, .option])
+            if flags == .command, [7, 8, 9].contains(event.keyCode), !event.isARepeat, !input.holding,
+               let sent = clipboardKey?(event.keyCode == 9) {
+                let id = input.hold()
+                Task { [input] in input.resume(id, paste: await sent.value) }
+                // 最多等 30 秒，到时按没传到处理。
+                DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak input] in input?.resume(id, paste: false) }
+            }
+        }
         return input.keyboard(event)
     }
+
+    // MARK: 语音听写
+
+    private static let nowhere = NSRange(location: NSNotFound, length: 0)
+    private var marked = "" // 听写还没确定的文字，先不发
+    private var spoken = "" // 这一段已经发出的文字，供听写回头修改
+    /// 按键、点击或离开画面时这一段结束，已经说出的字照样发出去。
+    private func endText() {
+        if !marked.isEmpty {
+            unmarkText()
+            inputContext?.discardMarkedText()
+        }
+        spoken = ""
+    }
+
+    /// 有的语音工具用模拟按键直接送文字：由别的程序发出，键码恒为 0（A 键），文字另带。
+    static func typed(_ event: NSEvent) -> String? {
+        guard event.type == .keyDown, event.keyCode == 0, event.modifierFlags.intersection([.command, .control]).isEmpty,
+              let source = event.cgEvent, source.getIntegerValueField(.eventSourceUnixProcessID) != 0,
+              let text = event.characters, !text.isEmpty, text.lowercased() != "a" else { return nil }
+        return text
+    }
+
+    private static func plain(_ string: Any) -> String { (string as? NSAttributedString)?.string ?? string as? String ?? "" }
+
+    func insertText(_ string: Any, replacementRange range: NSRange) {
+        marked = ""
+        guard controlling else { return }
+        let text = Self.plain(string), old = spoken as NSString
+        var new = spoken + text
+        if range.location != NSNotFound, NSMaxRange(range) <= old.length { new = old.replacingCharacters(in: range, with: text) }
+        // 听写会改前面说过的字：退格到第一处不同，再重发后面的。
+        let keep = zip(spoken, new).prefix { $0 == $1 }.count
+        for _ in 0..<(spoken.count - keep) { input.tap(51) }
+        input.text(String(new.dropFirst(keep)))
+        spoken = new
+    }
+    func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange range: NSRange) {
+        guard controlling else { marked = ""; return }
+        if range.location != NSNotFound, range.length > 0, NSMaxRange(range) <= spoken.utf16.count { insertText("", replacementRange: range) }
+        marked = Self.plain(string)
+    }
+    func unmarkText() { if !marked.isEmpty { insertText(marked, replacementRange: Self.nowhere) } }
+    func hasMarkedText() -> Bool { !marked.isEmpty }
+    func markedRange() -> NSRange { marked.isEmpty ? Self.nowhere : NSRange(location: spoken.utf16.count, length: marked.utf16.count) }
+    func selectedRange() -> NSRange { NSRange(location: (spoken + marked).utf16.count, length: 0) }
+    func attributedSubstring(forProposedRange range: NSRange, actualRange: NSRangePointer?) -> NSAttributedString? {
+        let text = (spoken + marked) as NSString
+        guard range.location != NSNotFound, range.location <= text.length else { return nil }
+        let part = NSRange(location: range.location, length: min(range.length, text.length - range.location))
+        actualRange?.pointee = part
+        return NSAttributedString(string: text.substring(with: part))
+    }
+    func validAttributesForMarkedText() -> [NSAttributedString.Key] { [] }
+    func characterIndex(for point: NSPoint) -> Int { NSNotFound }
+    /// 听写的麦克风图标显示在鼠标旁边。
+    func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
+        NSRect(origin: NSEvent.mouseLocation, size: CGSize(width: 1, height: 18))
+    }
+    override func doCommand(by selector: Selector) {}
 
     private func installTap() {
         let mask = [CGEventType.keyDown, .keyUp, .flagsChanged].reduce(CGEventMask(0)) { $0 | (1 << $1.rawValue) }
@@ -302,6 +379,7 @@ final class Desktop: NSView {
     override func rightMouseDragged(with event: NSEvent) { mouseMoved(with: event) }
     override func otherMouseDragged(with event: NSEvent) { mouseMoved(with: event) }
     private func click(_ event: NSEvent, down: Bool) {
+        if down { endText() }
         if down && requiresClick {
             if event.buttonNumber == 0 { enter(clicked: true) }
             return

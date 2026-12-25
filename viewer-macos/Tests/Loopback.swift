@@ -93,6 +93,29 @@ import CryptoKit
         let second = HostAPI(origin)
         _ = try await second.load("")
         precondition(second.isTrusted, "记住后仍要口令")
+        // 图片剪贴板走真主机和设备签名，两端都用私有剪贴板。
+        let here = NSPasteboard(name: .init("cc-remote-test-\(UUID().uuidString)")), there = NSPasteboard(name: .init("cc-remote-test-\(UUID().uuidString)"))
+        defer { here.releaseGlobally(); there.releaseGlobally() }
+        mac.transfer.pasteboard = there
+        let clips = ClipboardSync(api: second, pasteboard: here)
+        for size in [16, 1600] { // 后一张约 7.7 MB，接近上限
+            let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: size, pixelsHigh: size, bitsPerSample: 8, samplesPerPixel: 3,
+                                       hasAlpha: false, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: size * 3, bitsPerPixel: 24)!
+            arc4random_buf(rep.bitmapData!, size * size * 3)
+            let png = rep.representation(using: .png, properties: [:])!
+            here.clearContents(); here.setData(png, forType: .png)
+            let sent = await clips.settle(pasting: true)?.value
+            precondition(sent == true && there.data(forType: .png) == png, "图片没有传到主机")
+            there.clearContents(); there.setData(rep.tiffRepresentation!, forType: .tiff)
+            clips.pull(); await clips.waitForSync()
+            let got = here.data(forType: .png)
+            precondition(got != nil && got != png && NSBitmapImageRep(data: got!)?.pixelsWide == size, "没有取回主机的图片")
+        }
+        there.clearContents(); there.setString("纯文字", forType: .string)
+        clips.pull(); await clips.waitForSync()
+        precondition(here.string(forType: .string) == "纯文字")
+        clips.stop()
+        print("图片剪贴板经真主机和设备签名往返通过，含接近上限的大图")
         precondition(mac.revokePairing(deviceID: mac.pairedDevices[0].id))
         do {
             _ = try await HostAPI(origin).load("")
@@ -364,6 +387,86 @@ import CryptoKit
         precondition(writes == [1, 2], "已取消的迟到结果不能覆盖新统计")
     }
 
+    /// 图片剪贴板：只用私有剪贴板和合成图片。
+    @MainActor static func clipboardImages(_ pb: NSPasteboard) async throws {
+        func picture(_ width: Int, noise: Bool = false) -> NSBitmapImageRep {
+            let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: width, bitsPerSample: 8, samplesPerPixel: 3,
+                                       hasAlpha: false, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: width * 3, bitsPerPixel: 24)!
+            if noise { arc4random_buf(rep.bitmapData!, width * width * 3) } else { memset(rep.bitmapData!, 90, width * width * 3) }
+            return rep
+        }
+        let png = picture(20).representation(using: .png, properties: [:])!, other = picture(30).representation(using: .png, properties: [:])!
+        precondition(ClipboardImage.encode(png) == png)
+        precondition(ClipboardImage.encode(picture(20).tiffRepresentation!)?.starts(with: [0x89, 0x50]) == true, "TIFF 应转成 PNG")
+        let big = ClipboardImage.encode(picture(2000, noise: true).tiffRepresentation!)
+        precondition(big?.starts(with: [0xFF, 0xD8]) == true && big!.count <= ClipboardImage.maxBytes, "太大的图应改用 JPEG")
+        precondition(ClipboardImage.encode(Data("不是图片".utf8)) == nil)
+
+        var remote = (change: 1, text: "", image: Data?.none), calls = [String](), fail = false
+        func make(_ images: Bool) -> ClipboardSync {
+            ClipboardSync(pasteboard: pb, images: images) { path, body in
+                if fail { throw URLError(.timedOut) }
+                if let body {
+                    calls.append(body["image"] == nil ? "写文字" : "写图片")
+                    remote = (remote.change + 1, body["text"] as? String ?? "", (body["image"] as? String).flatMap { Data(base64Encoded: $0) })
+                    return try JSONSerialization.data(withJSONObject: ["change": remote.change])
+                }
+                if path == "api/clipboard?image=1" {
+                    calls.append("读图片")
+                    return try JSONSerialization.data(withJSONObject: ["image": remote.image!.base64EncodedString(), "change": remote.change])
+                }
+                return try JSONSerialization.data(withJSONObject: ["text": remote.text, "change": remote.change, "image": remote.image != nil])
+            }
+        }
+        func copy(_ data: Data) { pb.clearContents(); pb.setData(data, forType: .png) }
+        let sync = make(true)
+        copy(png); sync.push(); sync.pull(); await sync.waitForSync()
+        precondition(calls == ["写图片"] && remote.image == png, "自己刚传过去的图不用再取回来")
+        remote = (9, "", other); sync.push(); sync.pull(); await sync.waitForSync()
+        precondition(calls == ["写图片", "读图片"] && pb.data(forType: .png) == other, "远端复制的图片没有取回")
+        sync.push(); sync.pull(); await sync.waitForSync()
+        precondition(calls.count == 2, "同一张图不能来回传")
+
+        // 画面里复制新内容再粘贴；传不过去要说没传到，下次重试。
+        calls = []; copy(png)
+        let first = await sync.settle(pasting: true)?.value
+        precondition(first == true && remote.image == png && sync.settle(pasting: true) == nil)
+        fail = true; copy(other)
+        let failed = await sync.settle(pasting: true)?.value
+        fail = false
+        let retried = await sync.settle(pasting: true)?.value
+        precondition(failed == false && retried == true && remote.image == other)
+        // 在远端按了复制：本机较早的内容不再覆盖它，移出时取回远端的。
+        copy(png); precondition(sync.settle(pasting: false) == nil && sync.settle(pasting: true) == nil)
+        remote = (20, "远端新复制", nil); sync.pull(); await sync.waitForSync()
+        precondition(pb.string(forType: .string) == "远端新复制")
+
+        // 临时内容和密码始终不传。
+        calls = []
+        func mark(_ text: String, _ type: String) { pb.clearContents(); pb.setString(text, forType: .string); pb.setString("", forType: .init(type)) }
+        mark("语音文字", "org.nspasteboard.TransientType"); sync.push(); await sync.waitForSync()
+        precondition(calls.isEmpty)
+        precondition(sync.settle(pasting: true) == nil)
+        mark("密码", "org.nspasteboard.ConcealedType")
+        precondition(sync.settle(pasting: true) == nil)
+        pb.clearContents(); pb.setData(png, forType: .png); pb.setData(Data(), forType: .init("org.nspasteboard.ConcealedType"))
+        precondition(sync.settle(pasting: true) == nil && calls.isEmpty)
+        // 访达里复制的是文件，不当图片；打不开的图说明没传到。
+        pb.clearContents(); pb.setString("file:///tmp/a.png", forType: .fileURL); pb.setData(png, forType: .png)
+        precondition(sync.settle(pasting: true) == nil && ClipboardImage.source(pb) == nil)
+        copy(Data("坏图片".utf8))
+        let broken = await sync.settle(pasting: true)?.value
+        precondition(broken == false && sync.tooBig && calls.isEmpty)
+        sync.stop()
+
+        calls = []; copy(png)
+        let old = make(false)
+        old.push(); await old.waitForSync()
+        precondition(calls.isEmpty && old.settle(pasting: true) == nil, "旧主机不收图片，不能发过去")
+        old.stop()
+        print("图片剪贴板双向、粘贴等待、失败重试、敏感标记、坏图片和旧主机通过")
+    }
+
     @MainActor static func main() async throws {
         try await checkDirectLinks()
         try await checkRemembering()
@@ -463,6 +566,7 @@ import CryptoKit
         sync.push(); await sync.waitForSync()
         precondition(calls.isEmpty, "停止后的待传内容和敏感内容不能上传")
         sync.stop()
+        try await clipboardImages(pb)
         var signedRequest = URLRequest(url: URL(string: "https://host.example.ts.net:7443/api/status")!)
         signedRequest.httpMethod = "GET"
         signedRequest.setValue("https://host.example.ts.net:7443", forHTTPHeaderField: "Origin")

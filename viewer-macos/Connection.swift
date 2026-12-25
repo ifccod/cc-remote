@@ -352,7 +352,7 @@ final class HostAPI {
 
     @discardableResult
     func requestWithResponse(_ path: String, _ body: [String: Any]? = nil, delete: Bool = false,
-                             extraHeaders: [String: String] = [:]) async throws -> (data: Data, headers: [String: String], requestNonce: String?) {
+                             extraHeaders: [String: String] = [:], timeout: TimeInterval = 12) async throws -> (data: Data, headers: [String: String], requestNonce: String?) {
         let requestURL: URL
         if path.contains("?") {
             guard let url = URL(string: origin.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/" + path) else {
@@ -362,7 +362,7 @@ final class HostAPI {
         } else {
             requestURL = origin.appendingPathComponent(path)
         }
-        var req = URLRequest(url: requestURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 12)
+        var req = URLRequest(url: requestURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
         req.httpMethod = delete ? "DELETE" : body == nil ? "GET" : "POST"
         req.setValue(origin.absoluteString, forHTTPHeaderField: "Origin")
         if !pairingLoaded { pairingLoaded = true }
@@ -445,8 +445,8 @@ final class HostAPI {
 
     @discardableResult
     func request(_ path: String, _ body: [String: Any]? = nil, delete: Bool = false,
-                 extraHeaders: [String: String] = [:]) async throws -> Data {
-        try await requestWithResponse(path, body, delete: delete, extraHeaders: extraHeaders).data
+                 extraHeaders: [String: String] = [:], timeout: TimeInterval = 12) async throws -> Data {
+        try await requestWithResponse(path, body, delete: delete, extraHeaders: extraHeaders, timeout: timeout).data
     }
 
     func load(_ token: String) async throws -> Host {

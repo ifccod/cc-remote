@@ -274,6 +274,77 @@ import AppKit
         desktop.mouseEntered(with: down)
         click()
         precondition(frames.map { $0[0] } == [2, 3])
+        frames.removeAll()
+
+        // 语音听写：确定的文字才发，改前面的字时先退格，不在画面里就不发。
+        let none = NSRange(location: NSNotFound, length: 0)
+        func sent() -> String {
+            defer { frames.removeAll() }
+            return frames.map { data in
+                if data.first == 5 { return "<" + String(decoding: data.dropFirst(4), as: UTF8.self) + ">" }
+                return (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["text"] as? String ?? ""
+            }.joined()
+        }
+        desktop.setMarkedText("你好", selectedRange: none, replacementRange: none)
+        precondition(desktop.hasMarkedText() && desktop.markedRange() == NSRange(location: 0, length: 2) && frames.isEmpty)
+        desktop.insertText("你好世界", replacementRange: none)
+        precondition(sent() == "你好世界" && !desktop.hasMarkedText())
+        desktop.insertText("十届👍", replacementRange: NSRange(location: 2, length: 2))
+        precondition(sent() == "<Backspace><Backspace>十届👍", "听写改字应先退格")
+        desktop.setMarkedText("好", selectedRange: none, replacementRange: NSRange(location: 4, length: 2))
+        precondition(sent() == "<Backspace>")
+        func press(_ code: CGKeyCode, _ flags: CGEventFlags = []) -> Bool {
+            let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .init(rawValue: UInt(flags.rawValue)), timestamp: 0,
+                                     windowNumber: window.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: code)!
+            return desktop.handleLocalKey(e)
+        }
+        precondition(press(47) && sent() == "好<Period>", "按键前要先发出已说的字")
+        desktop.insertText("一\n二", replacementRange: none)
+        precondition(sent() == "一<Enter>二")
+        desktop.insertText(String(repeating: "字", count: 250), replacementRange: none)
+        precondition(frames.count == 3 && sent().count == 250)
+        let voice = CGEvent(keyboardEventSource: localSource, virtualKey: 0, keyDown: true)!
+        voice.keyboardSetUnicodeString(stringLength: 2, unicodeString: Array("语音".utf16))
+        voice.setIntegerValueField(.eventSourceUnixProcessID, value: 1)
+        precondition(Desktop.typed(NSEvent(cgEvent: voice)!) == "语音" && Desktop.typed(NSEvent(cgEvent: letter)!) == nil)
+        input.release(); frames.removeAll()
+
+        // 粘贴要等剪贴板传完，期间的按键排队；没传到就不粘贴。
+        for ok in [true, false] {
+            let gate = AsyncStream<Bool>.makeStream()
+            desktop.clipboardKey = { pasting in pasting ? Task { for await value in gate.stream { return value }; return false } : nil }
+            precondition(press(9, .maskCommand) && input.holding && press(36) && frames.isEmpty)
+            gate.continuation.yield(ok)
+            let until = Date() + 2
+            while input.holding, Date() < until { RunLoop.main.run(until: Date() + 0.01) }
+            precondition(!input.holding && sent() == (ok ? "<KeyV><Enter>" : "<Enter>"))
+            input.release(); frames.removeAll()
+        }
+        // 等待中移出画面：排队的全部作废，迟到的结果也不能再发，按键都松开。
+        let late = AsyncStream<Bool>.makeStream()
+        desktop.clipboardKey = { _ in Task { for await value in late.stream { return value }; return false } }
+        input.key(55, down: true, mods: 8)
+        frames.removeAll()
+        precondition(press(9, .maskCommand) && press(36) && frames.isEmpty)
+        input.key(9, down: false, mods: 8); input.key(55, down: false, mods: 0)
+        precondition(frames.isEmpty)
+        desktop.mouseExited(with: down)
+        let ups = frames.map { String(decoding: $0.dropFirst(4), as: UTF8.self) }
+        precondition(!input.holding && frames.allSatisfy { $0.first == 6 } && ups.contains("MetaLeft") && !ups.contains("KeyV"), "等待时松开的 ⌘ 没有发到主机")
+        frames.removeAll()
+        late.continuation.yield(true)
+        RunLoop.main.run(until: Date() + 0.05)
+        precondition(frames.isEmpty)
+        desktop.mouseEntered(with: down)
+        desktop.clipboardKey = nil
+        precondition(press(9, .maskCommand) && sent() == "<KeyV>")
+        input.release(); frames.removeAll()
+        desktop.setMarkedText("说到一半", selectedRange: none, replacementRange: none)
+        desktop.mouseExited(with: down)
+        precondition(sent() == "说到一半")
+        desktop.insertText("画面外", replacementRange: none)
+        precondition(frames.isEmpty, "鼠标在画面外时不能发文字")
+        print("语音文字、改字、换行、粘贴等待和画面外不发送通过")
         desktop.stop()
         print("手势模拟通过，含双指缩放、旋转、双击、五项桌面指令、首次点击接管及移出松键")
     }

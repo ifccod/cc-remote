@@ -49,8 +49,8 @@ public enum Tailnet {
             throw ViewerError("Tailscale 地址无效，请粘贴主机复制的 HTTPS 链接。")
         }
         // macOS 的系统 curl 支持按请求指定解析结果。禁用用户配置和代理，不跟随重定向。
-        var args = ["-q", "--silent", "--noproxy", "*", "--proto", "=https", "--connect-timeout", "6", "--max-time", String(min(12, Int(request.timeoutInterval))),
-                    "--max-filesize", "4194304", "--resolve", "\(host):\(url.port ?? 443):\(address)",
+        var args = ["-q", "--silent", "--noproxy", "*", "--proto", "=https", "--connect-timeout", "6", "--max-time", String(min(30, Int(request.timeoutInterval))),
+                    "--max-filesize", "12582912", "--resolve", "\(host):\(url.port ?? 443):\(address)",
                     "--request", method, "--header", "Origin: \(origin)", "--include", "--write-out", "%{http_code}"]
         for (name, value) in request.allHTTPHeaderFields ?? [:]
             where name.lowercased().hasPrefix("x-tailremote-") &&
@@ -63,7 +63,7 @@ public enum Tailnet {
 
     static func request(_ request: URLRequest, address: String) throws -> (Data, Int, [String: String]) {
         let args = try curlArguments(request, address: address)
-        let data = try run("/usr/bin/curl", args, input: request.httpBody)
+        let data = try run("/usr/bin/curl", args, input: request.httpBody, limit: min(30, request.timeoutInterval) + 2)
         guard data.count >= 3, let code = Int(String(decoding: data.suffix(3), as: UTF8.self)) else { throw ViewerError("Tailscale 主机响应无效。") }
         let framed = Data(data.dropLast(3))
         let separator = Data("\r\n\r\n".utf8)
@@ -77,7 +77,7 @@ public enum Tailnet {
         return (Data(framed[range.upperBound...]), code, headers)
     }
 
-    private static func run(_ executable: String, _ arguments: [String], input: Data? = nil) throws -> Data {
+    private static func run(_ executable: String, _ arguments: [String], input: Data? = nil, limit: TimeInterval = 4) throws -> Data {
         try Task.checkCancellation()
         let task = Process(), output = Pipe(), body = Pipe()
         task.executableURL = URL(fileURLWithPath: executable)
@@ -88,7 +88,7 @@ public enum Tailnet {
         if input == nil { task.standardInput = FileHandle.nullDevice } else { task.standardInput = body }
         try task.run()
         let timeout = DispatchWorkItem { if task.isRunning { task.terminate() } }
-        DispatchQueue.global().asyncAfter(deadline: .now() + (executable == "/usr/bin/curl" ? 14 : 4), execute: timeout)
+        DispatchQueue.global().asyncAfter(deadline: .now() + limit, execute: timeout)
         defer { timeout.cancel() }
         if let input {
             DispatchQueue.global().async {

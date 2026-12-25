@@ -583,8 +583,9 @@ final class HostController {
             try authorizeSessionAccess(req, sessionID: sessionID)
             media.close(sessionID: sessionID)
             return [:] as [String: String]
-        case ("GET", "/api/clipboard"):
-            return ["text": transfer.clipboardText()]
+        case ("GET", "/api/clipboard") where req.query["image"] == nil:
+            return ["text": transfer.clipboardText(), "change": transfer.pasteboard.changeCount,
+                    "image": ClipboardImage.source(transfer.pasteboard) != nil]
         default:
             return nil
         }
@@ -606,7 +607,7 @@ final class HostController {
             "connections": media.sessionCount, "sessions": sessions,
             "displays": displays.list(), "supportsTemporaryDisplay": true,
             "codecs": media.supportedCodecs, "localSettings": req.local,
-            "inputFeatures": ["wheel-phase", "rotate", "smart-zoom", "gesture-binary", RemoteInputSource.canToggle ? "input-source" : "caps-lock"],
+            "inputFeatures": ["wheel-phase", "rotate", "smart-zoom", "gesture-binary", ClipboardImage.feature, RemoteInputSource.canToggle ? "input-source" : "caps-lock"],
             "pairingSupported": pairing.ready,
             "pairingState": pairing.status,
             "update": AppUpdater.shared.remoteStatusPayload(),
@@ -890,11 +891,18 @@ final class HostController {
     @inline(never)
     private func handleClipboardPost(_ req: HostRequest) async throws -> Any {
         let payload = try JSONObject.decode(req.body)
+        if let image = payload["image"] as? String {
+            guard let data = Data(base64Encoded: image), ClipboardImage.write(data, to: transfer.pasteboard) else {
+                throw PlatformError("Invalid clipboard image.", status: 400)
+            }
+            transfer.ignoreCurrentClipboard()
+            return ["change": transfer.pasteboard.changeCount]
+        }
         let html = payload["html"] as? String
         let text = payload["text"] as? String
         if html != nil || text != nil {
             try transfer.setClipboardContent(text: text, html: html)
-            return [:] as [String: String]
+            return ["change": transfer.pasteboard.changeCount]
         }
         guard let files = payload["files"] as? [String] else {
             throw PlatformError("Expected clipboard text, html, or files.", status: 400)
@@ -1093,6 +1101,13 @@ final class HostController {
                 response = try await handleDropTarget(req)
             case ("POST", "/api/clipboard"):
                 response = try await handleClipboardPost(req)
+            case ("GET", "/api/clipboard"):
+                let change = transfer.pasteboard.changeCount
+                guard let source = ClipboardImage.source(transfer.pasteboard),
+                      let image = await Task.detached(operation: { ClipboardImage.encode(source) }).value else {
+                    throw PlatformError("No clipboard image.", status: 404)
+                }
+                response = ["image": image.base64EncodedString(), "change": change]
             case ("POST", "/api/displays"), ("POST", "/api/displays/temporary"):
                 response = try await handleDisplaysPost(req)
             case ("DELETE", let p) where p.hasPrefix("/api/displays/"):

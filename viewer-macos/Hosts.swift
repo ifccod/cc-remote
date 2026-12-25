@@ -280,7 +280,7 @@ public enum InputPref: String, CaseIterable {
         case .systemKeys: return "接管系统快捷键"
         case .gestures: return "转发双指手势"
         case .autoCapture: return "鼠标移入画面自动接管"
-        case .clipboard: return "同步剪贴板文本"
+        case .clipboard: return "同步剪贴板"
         }
     }
     public var help: String {

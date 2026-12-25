@@ -122,6 +122,52 @@ final class PlatformTransferTests: SettingsIsolatedTestCase {
         XCTAssertTrue(events.isEmpty)
     }
 
+    func testClipboardImageRoundTripViaController() async throws {
+        let controller = HostController()
+        let pb = NSPasteboard(name: .init("cc-remote-test-\(UUID().uuidString)"))
+        defer { pb.releaseGlobally() }
+        controller.transfer.pasteboard = pb
+        var events: [String] = []
+        controller.transfer.onClipboardEvent = { events.append($0) }
+        func send(_ body: [String: Any]?, query: [String: String] = [:]) async throws -> (Int, [String: Any]) {
+            let data = try body.map { try JSONSerialization.data(withJSONObject: $0) } ?? Data()
+            let res = await controller.handle(HostRequest(method: body == nil ? "GET" : "POST", path: "/api/clipboard", body: data, local: true,
+                                                          direct: false, directToken: nil, clientIP: "127.0.0.1", hostHeader: "127.0.0.1", query: query))
+            return (res.status, try JSONSerialization.jsonObject(with: res.body) as? [String: Any] ?? [:])
+        }
+        let rep = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 8, pixelsHigh: 8, bitsPerSample: 8, samplesPerPixel: 4,
+                                                 hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        let png = try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+
+        let written = try await send(["image": png.base64EncodedString()])
+        XCTAssertEqual(written.0, 200)
+        XCTAssertEqual(written.1["change"] as? Int, pb.changeCount)
+        XCTAssertEqual(pb.data(forType: .png), png)
+        XCTAssertNotNil(NSImage(pasteboard: pb))
+        controller.transfer.pollPasteboard()
+        XCTAssertTrue(events.isEmpty)
+
+        let summary = try await send(nil)
+        XCTAssertEqual(summary.1["image"] as? Bool, true)
+        XCTAssertEqual(summary.1["text"] as? String, "")
+        let read = try await send(nil, query: ["image": "1"])
+        XCTAssertEqual((read.1["image"] as? String).flatMap { Data(base64Encoded: $0) }, png)
+
+        // 不是图片的内容不能写进剪贴板，也不能清掉原来的。
+        for bad in ["%%%", Data("plain".utf8).base64EncodedString()] {
+            let refused = try await send(["image": bad])
+            XCTAssertEqual(refused.0, 400)
+        }
+        XCTAssertEqual(pb.data(forType: .png), png)
+
+        // 标为敏感的图片不外传。
+        pb.setData(Data(), forType: .init("org.nspasteboard.ConcealedType"))
+        let hidden = try await send(nil)
+        XCTAssertEqual(hidden.1["image"] as? Bool, false)
+        let refused = try await send(nil, query: ["image": "1"])
+        XCTAssertEqual(refused.0, 404)
+    }
+
     func testPollEmitsMultiFileClipboardBatchAndSkipsDirsAndEmptyFiles() throws {
         let tmp = FileManager.default.temporaryDirectory
             .appendingPathComponent("tailremote-multi-\(UUID().uuidString)", isDirectory: true)

@@ -136,7 +136,7 @@ import VideoToolbox
     private let systemKeys = NSButton(checkboxWithTitle: "接管系统快捷键（需辅助功能权限）", target: nil, action: nil)
     private let gestures = NSButton(checkboxWithTitle: "转发双指手势", target: nil, action: nil)
     private let autoCapture = NSButton(checkboxWithTitle: "鼠标移入画面自动接管", target: nil, action: nil)
-    private let clipboardBox = NSButton(checkboxWithTitle: "同步剪贴板文本", target: nil, action: nil)
+    private let clipboardBox = NSButton(checkboxWithTitle: "同步剪贴板", target: nil, action: nil)
     private var clipboard: ClipboardSync?
 
     private static let inputHint = "切换远程桌面、打开调度中心或显示桌面，请点浮条「桌面操作」。三指和四指手势留给本机。按 ⌃⌥Esc 可释放键鼠。"
@@ -1875,6 +1875,7 @@ import VideoToolbox
         receiver = peer
         desktop.input.inputFeatures = api.inputFeatures
         desktop.input.macOSHost = host.platform == "macos" || host.platform == "darwin"
+        desktop.input.acceptsText = host.platform != "linux"
         desktop.input.send = { [weak peer] data, hover in peer?.send(data, hover: hover) }
         peer.display(on: desktop)
         peer.onFailure = { [weak self, weak peer] error in
@@ -1947,6 +1948,15 @@ import VideoToolbox
             guard let self, let clipboard = self.clipboard else { return }
             let enabled = self.clipboardBox.state == .on
             if on { clipboard.push(enabled: enabled) } else if enabled { clipboard.pull() }
+        }
+        desktop.clipboardKey = { [weak self] pasting in
+            guard let self, self.clipboardBox.state == .on, let sent = self.clipboard?.settle(pasting: pasting) else { return nil }
+            guard pasting else { return sent }
+            return Task { @MainActor [weak self] in
+                let ok = await sent.value
+                if !ok, self?.live == true { self?.setState(self?.clipboard?.tooBig == true ? "图片太大或打不开，没有传到对方" : "剪贴板没有传到对方，请重新粘贴") }
+                return ok
+            }
         }
         applyInputPreferences()
         desktop.layoutSubtreeIfNeeded()

@@ -72,6 +72,9 @@ final class PlatformTransfer {
         return text
     }
 
+    /// 刚由控制端写入的内容，不再当作本机新复制的通知回去。
+    func ignoreCurrentClipboard() { lastChangeCount = pasteboard.changeCount }
+
     func setClipboardText(_ text: String) throws {
         try setClipboardContent(text: text, html: nil)
     }

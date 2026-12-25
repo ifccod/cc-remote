@@ -29,8 +29,61 @@ enum RemoteAction: String, CaseIterable {
 final class RemoteInput {
     static let languageKeyCode: UInt16 = 57
     var send: (Data, Bool) -> Void {
-        get { { [weak self] in self?.lastUse = ProcessInfo.processInfo.systemUptime; self?.wire($0, $1) } }
-        set { wire = newValue }
+        get {
+            { [weak self] data, hover in
+                guard let self else { return }
+                self.lastUse = ProcessInfo.processInfo.systemUptime
+                if self.held == nil { self.wire(data, hover) } else if !hover, self.held!.count < 500 || data.first == 3 || data.first == 6 { self.held!.append(data) } // 排满后只留松开
+            }
+        }
+        set { wire = newValue; held = nil }
+    }
+    private var held: [Data]?
+    private var holdID = 0
+    var holding: Bool { held != nil }
+    /// 粘贴前等剪贴板传完：期间的按键和点击先排队，顺序不变。
+    func hold() -> Int {
+        held = []
+        holdID += 1
+        return holdID
+    }
+    /// 离开画面时不再等，排队的操作作废。返回是否真有作废的。
+    /// 等待之前就按下的键，它的松开还要发，否则会一直按在主机上。
+    func abandon() -> Bool {
+        guard let queue = held else { return false }
+        held = nil
+        var pressed = Set<Data>()
+        for data in queue where [2, 3, 5, 6].contains(data.first) {
+            let mouse = data[0] < 4, id = mouse ? Data([data[2]]) : Data(data.dropFirst(4))
+            if data[0] == 2 || data[0] == 5 { pressed.insert(id) } else if pressed.remove(id) == nil { wire(data, false) }
+        }
+        return true
+    }
+    /// 没传到就去掉排队的 ⌘V，免得贴出主机上的旧内容。
+    func resume(_ id: Int, paste: Bool) {
+        guard id == holdID, let queue = held else { return }
+        held = nil
+        let v = Data("KeyV".utf8)
+        for data in queue where paste || !(data.first == 5 && data[1] & 8 != 0 && data.dropFirst(4) == v) { wire(data, false) }
+    }
+
+    /// 语音听写等直接送来的文字。Linux 主机还不收这种消息。
+    var acceptsText = true
+    func text(_ text: String) {
+        guard acceptsText else { return }
+        for (i, line) in text.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
+            if i > 0 { tap(36) }
+            var rest = line[...]
+            while !rest.isEmpty {
+                let part = rest.prefix(100)
+                rest = rest.dropFirst(100)
+                if let data = try? JSONSerialization.data(withJSONObject: ["type": "text", "text": String(part)]) { send(data, false) }
+            }
+        }
+    }
+    func tap(_ code: UInt16) {
+        key(code, down: true, mods: 0)
+        key(code, down: false, mods: 0)
     }
     private var wire: (Data, Bool) -> Void = { _, _ in }
     /// Capabilities advertised by the host. An empty set means an older host.
