@@ -2,7 +2,7 @@
 set -euo pipefail
 
 fail() { printf '%s\n' "$*" >&2; exit 1; }
-usage() { printf '用法：%s [--publish] [--extras <目录>] [--notes-file] <发布说明文件>\n默认仅在本地打包。--extras 目录里放同版本的 Windows、Linux 安装包，一并发布。\n' "$0"; }
+usage() { printf '用法：%s [--publish] [--extras <目录>] [--notes-file] <发布说明文件>\n默认仅在本地打包。--extras 目录里放同版本的 Windows、Linux 安装包，一并发布。\n更新弹窗用同名的 .short.txt 短说明，最多 200 字纯文本。\n' "$0"; }
 publish=false
 notes=
 extras=
@@ -19,6 +19,20 @@ while (( $# )); do
 done
 [[ -f "$notes" && -s "$notes" ]] || { usage >&2; exit 1; }
 [[ "$notes" == /* ]] || notes="$PWD/$notes"
+# 旧版更新弹窗不能滚动，说明太长会把“更新”按钮挤出屏幕，所以不能拿完整说明顶替。
+short="${notes%.*}.short.txt"
+[[ -f "$short" ]] || fail "缺少更新弹窗的短说明 $short"
+python3 -I - "$short" <<'PY' || exit 1
+import sys
+from pathlib import Path
+text = Path(sys.argv[1]).read_text(encoding='utf-8').strip()
+if not text:
+    sys.exit('短说明不能为空')
+if len(text) > 200 or len(text.splitlines()) > 12:
+    sys.exit(f'短说明有 {len(text)} 字、{len(text.splitlines())} 行，最多 200 字、12 行')
+if '**' in text:
+    sys.exit('短说明不能用 Markdown 粗体')
+PY
 cd "$(dirname "$0")/.."
 
 repo=ifccod/cc-remote
@@ -62,6 +76,7 @@ mkdir -p .build
 work=$(mktemp -d "$PWD/.build/.lanremote.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 cp "$notes" "$work/notes.md"
+cp "$short" "$work/short.txt"
 : > "$work/packages"
 if [[ -n "$extras" ]]; then
     for file in "$extras"/*; do
@@ -99,9 +114,7 @@ verify_app "$work/check/CC远程.app"
 import json, sys
 from pathlib import Path
 version, base = sys.argv[1:]
-notes = Path('notes.md').read_text(encoding='utf-8').strip()
-if not notes:
-    sys.exit('发布说明不能为空')
+notes = Path('short.txt').read_text(encoding='utf-8').strip()
 (digest, name), (xz_digest, xz_name), *extras = [line.split() for line in Path('SHA256SUMS').read_text().splitlines()]
 url = f'{base}/{name}'
 # 2.4.0 优先读取改名前的地址，GitHub 会重定向到新仓库。

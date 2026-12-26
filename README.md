@@ -91,7 +91,7 @@ bash viewer-macos/build.sh --test
 
 ## 从本机发布
 
-签名机保管私钥，不向 GitHub 上传证书或钥匙串。每次先同步 `macos/Packaging/Info.plist` 中的 `CFBundleShortVersionString` 和 `CFBundleVersion`，更新发布说明，重新构建一体版并运行上述测试。同一份签名应用提供两种格式，`CCRemote-版本号-arm64.zip` 兼容旧版，`CCRemote-版本号-arm64.tar.xz` 用于支持新格式的客户端在 macOS 14.8 及以上优先下载。XZ 下载失败，或摘要正确但解压失败时回退到 ZIP；摘要、身份、版本或签名不符时停止安装。另附 `SHA256SUMS` 和 `latest.json`。签名机可用 `brew install advancecomp xz` 启用增强压缩，缺少工具时使用系统压缩。以下命令默认仅打包，显式 `--publish` 会检查 origin 与 main、创建草稿、核对附件后设为最新正式版。发布前确保工作树干净，HEAD 已推送到 Fork 的 main，且版本标签不存在。
+签名机保管私钥，不向 GitHub 上传证书或钥匙串。每次先同步 `macos/Packaging/Info.plist` 中的 `CFBundleShortVersionString` 和 `CFBundleVersion`，更新发布说明 `docs/cc-remote-版本号.md`，另写一份给更新弹窗用的短说明 `docs/cc-remote-版本号.short.txt`（最多 200 字、12 行，不用粗体），重新构建一体版并运行上述测试。同一份签名应用提供两种格式，`CCRemote-版本号-arm64.zip` 兼容旧版，`CCRemote-版本号-arm64.tar.xz` 用于支持新格式的客户端在 macOS 14.8 及以上优先下载。XZ 下载失败，或摘要正确但解压失败时回退到 ZIP；摘要、身份、版本或签名不符时停止安装。另附 `SHA256SUMS` 和 `latest.json`。签名机可用 `brew install advancecomp xz` 启用增强压缩，缺少工具时使用系统压缩。以下命令默认仅打包，显式 `--publish` 会检查 origin 与 main、创建草稿、核对附件后设为最新正式版。发布前确保工作树干净，HEAD 已推送到 Fork 的 main，且版本标签不存在。
 
 ```sh
 version=$(plutil -extract CFBundleShortVersionString raw -o - macos/Packaging/Info.plist)

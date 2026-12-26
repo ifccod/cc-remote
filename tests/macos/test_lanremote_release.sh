@@ -11,6 +11,7 @@ ditto macos/.build/LanRemote.app "$work/macos/.build/LanRemote.app"
 cd "$work"
 export HOME="$work" PATH="$work/bin:/usr/bin:/bin"
 printf '离线测试 "版本"\n\n第二行。\n' > 'notes file.md'
+printf '弹窗 "短说明"\n' > 'notes file.short.txt'
 cat > bin/git <<'SH'
 #!/bin/bash
 case "$*" in
@@ -79,7 +80,7 @@ run
 import hashlib, json, pathlib, zipfile
 p = pathlib.Path
 m = json.loads(p('latest.json').read_text())
-assert m['version'] == '9.8.7' and m['notes'] == p('../../notes file.md').read_text().strip()
+assert m['version'] == '9.8.7' and m['notes'] == p('../../notes file.short.txt').read_text().strip()
 name = 'CCRemote-9.8.7-arm64.zip'
 xz = 'CCRemote-9.8.7-arm64.tar.xz'
 assert {f.name for f in p('.').iterdir()} == {name, xz, 'SHA256SUMS', 'latest.json'}
@@ -120,6 +121,13 @@ PY
 )
 printf old > extras/tailremote_9.8.6-ubuntu24.04_amd64.deb
 reject '不认识的安装包' --extras extras
+mv 'notes file.short.txt' good.txt
+reject '缺少更新弹窗的短说明'
+: > 'notes file.short.txt'; reject '短说明不能为空'
+printf '字%.0s' {1..201} > 'notes file.short.txt'; reject '短说明有 201 字'
+printf '字\n%.0s' {1..13} > 'notes file.short.txt'; reject '13 行'
+printf '**粗体**' > 'notes file.short.txt'; reject '不能用 Markdown 粗体'
+mv good.txt 'notes file.short.txt'
 scenario=mismatch; reject '版本为 9.8.6' --publish
 scenario=dirty; reject '工作树不干净' --publish
 scenario=behind; reject 'HEAD 与 origin/main 不一致' --publish
