@@ -351,6 +351,27 @@ final class UpdaterMenuTests: SettingsIsolatedTestCase {
         }
     }
 
+    @MainActor
+    func testLongNotesKeepUpdateButtonsOnScreen() throws {
+        func alert(_ notes: String) -> NSAlert {
+            let alert = AppUpdater.availableAlert(UpdateRelease(version: "9.9.9", notes: notes, urls: [], sha256: ""))
+            alert.layout()
+            return alert
+        }
+        let long = alert(String(repeating: "- **很长的更新说明。** 说明再长，按钮也要看得见。\n", count: 200))
+        XCTAssertLessThan(long.window.frame.height, 500)
+        let scroll = try XCTUnwrap(long.accessoryView as? NSScrollView)
+        let text = try XCTUnwrap(scroll.documentView as? NSTextView)
+        XCTAssertGreaterThan(text.frame.height, scroll.frame.height, "说明要能滚动")
+        XCTAssertFalse(text.string.contains("**"))
+        for button in long.buttons {
+            let frame = button.convert(button.bounds, to: nil)
+            XCTAssertTrue(NSRect(origin: .zero, size: long.window.frame.size).contains(frame))
+        }
+        XCTAssertLessThan(alert("一行说明").window.frame.height, long.window.frame.height)
+        XCTAssertNil(alert("").accessoryView)
+    }
+
     func testMenuUpdateAvailableStartsInstallAndShowsProgress() async throws {
         let version = "99.0.0"
         let manifestURL = AppUpdater.manifestURL
@@ -384,7 +405,8 @@ final class UpdaterMenuTests: SettingsIsolatedTestCase {
         XCTAssertEqual(alert.messageText, AppLanguage.t("update.availableTitle", ["version": version]))
         // The updater deliberately warns that installing will restart the app and
         // disconnect the current session, so the alert includes the safety notice.
-        XCTAssertEqual(alert.informativeText, "Test release notes\n\n更新将重启应用并断开当前连接。")
+        XCTAssertEqual(alert.informativeText, "更新将重启应用并断开当前连接。")
+        XCTAssertEqual(((alert.accessoryView as? NSScrollView)?.documentView as? NSTextView)?.string, "Test release notes")
         XCTAssertEqual(alert.buttons.map(\.title), [AppLanguage.t("update.now"), AppLanguage.t("update.later")])
         XCTAssertEqual(updater.availableRelease?.version, version)
 

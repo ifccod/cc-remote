@@ -464,17 +464,38 @@ final class AppUpdater {
 
     // MARK: - Alerts
 
-    @inline(never)
-    func presentAvailableUpdate(_ release: UpdateRelease) {
-        guard updatesEnabled else { return }
+    /// 说明再长也只在限高的区域里滚动，不能把按钮挤出屏幕。
+    static func availableAlert(_ release: UpdateRelease) -> NSAlert {
         let alert = NSAlert()
         alert.alertStyle = .informational
         alert.messageText = AppLanguage.t("update.availableTitle", ["version": release.version])
-        alert.informativeText = release.notes + "\n\n更新将重启应用并断开当前连接。"
-        let updateButton = alert.addButton(withTitle: AppLanguage.t("update.now"))
-        updateButton.keyEquivalent = ""
-        let laterButton = alert.addButton(withTitle: AppLanguage.t("update.later"))
-        laterButton.keyEquivalent = "\r"
+        alert.informativeText = "更新将重启应用并断开当前连接。"
+        if !release.notes.isEmpty {
+            let scroll = NSTextView.scrollableTextView()
+            scroll.frame = NSRect(x: 0, y: 0, width: 360, height: 220)
+            scroll.drawsBackground = false
+            if let text = scroll.documentView as? NSTextView {
+                text.isEditable = false
+                text.drawsBackground = false
+                text.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+                text.textColor = .labelColor
+                text.string = release.notes.replacingOccurrences(of: "**", with: "")
+                if let container = text.textContainer, let layout = text.layoutManager {
+                    layout.ensureLayout(for: container)
+                    scroll.frame.size.height = min(220, ceil(layout.usedRect(for: container).height) + 4)
+                }
+            }
+            alert.accessoryView = scroll
+        }
+        alert.addButton(withTitle: AppLanguage.t("update.now")).keyEquivalent = ""
+        alert.addButton(withTitle: AppLanguage.t("update.later")).keyEquivalent = "\r"
+        return alert
+    }
+
+    @inline(never)
+    func presentAvailableUpdate(_ release: UpdateRelease) {
+        guard updatesEnabled else { return }
+        let alert = Self.availableAlert(release)
         NonModalAlert.present(alert, tag: "update-available", onResponse: { [weak self] response in
             guard response == .alertFirstButtonReturn, let self,
                   case .available(let current) = self.state, current == release else { return }
