@@ -29,7 +29,7 @@ func check(_ ok: Bool, _ what: String) { print(ok ? "通过" : "失败", what); 
 
 let args = CommandLine.arguments
 if args[1] == "install" { print(MicDriver.script(source: URL(fileURLWithPath: args[2]), certificate: args[3])); exit(0) }
-if args[1] == "certificate" { print((try? MicDriver.certificate()).map { $0 ?? "临时签名" } ?? "读不到"); exit(0) }
+if args[1] == "certificate" { do { print(try MicDriver.certificate() ?? "临时签名") } catch { print("读不到") }; exit(0) }
 if args[1] == "uninstall" { print(MicDriver.script(source: nil, certificate: nil)); exit(0) }
 let want = args[1] == "present"
 let limit = Date() + 20
