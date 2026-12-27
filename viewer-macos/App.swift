@@ -423,7 +423,9 @@ import VideoToolbox
         precondition(viewer.muteButton?.action == #selector(toggleMute(_:)), "浮条缺少静音按钮")
         precondition(viewer.micButton?.action == #selector(toggleMic(_:)) && Self.micSupport(["mic"]) == .ready
             && Self.micSupport(["mic-setup"]) == .needsSetup && Self.micSupport(["wheel-phase"]) == .unsupported, "麦克风按钮或能力判断错误")
+        #if LOOPBACK_TEST
         viewer.checkMicGate()
+        #endif
         let qualities = viewer.qualityMenu().items.filter { !$0.isSeparatorItem }
         precondition(qualities.count == 4 && qualities[1].state == .on && qualities.last?.action == #selector(settings), "画质菜单不完整")
         precondition(Self.health(rtt: 16, loss: 0).0 == "网络良好" && Self.health(rtt: 150, loss: 0).0 == "网络一般"

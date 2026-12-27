@@ -33,12 +33,12 @@ enum MicDriver {
     /// source 为 nil 时移除；certificate 是本应用签名证书的 SHA-1，本地临时签名的调试版没有。
     static func script(source: URL?, certificate: String?) -> String {
         let dir = "/Library/Audio/Plug-Ins/HAL", target = "\(dir)/CCRemoteMic.driver", temporary = "\(dir)/.CCRemoteMic.new"
-        var lines = ["set -eu", "PATH=/usr/bin:/bin:/usr/sbin:/sbin", "rm -rf \(temporary)"]
+        var lines = ["set -eu", "PATH=/usr/bin:/bin:/usr/sbin:/sbin", "chflags -R nouchg,noschg \(temporary) 2>/dev/null || true", "rm -rf \(temporary)"]
         if let source {
             var requirement = "identifier \"com.ifccod.lanremote.mic\""
             if let certificate { requirement += " and certificate leaf = H\"\(certificate)\"" }
             lines += ["mkdir -p \(dir)", "trap 'rm -rf \(temporary)' EXIT", "mkdir -m 700 \(temporary)",
-                      "ditto --noqtn --norsrc --noextattr \(quoted(source.path)) \(temporary)/d",
+                      "ditto --noqtn --norsrc --noextattr \(quoted(source.path)) \(temporary)/d", "chflags -R nouchg \(temporary)/d",
                       "chown -R root:wheel \(temporary)/d", "chmod -R u=rwX,go=rX \(temporary)/d",
                       "codesign --verify --strict -R=\(quoted(requirement)) \(temporary)/d",
                       "rm -rf \(target)", "mv \(temporary)/d \(target)"]
@@ -50,13 +50,15 @@ enum MicDriver {
         return lines.joined(separator: "\n")
     }
 
-    /// 本应用签名证书的 SHA-1，和 codesign 要求里的写法一致。
-    private static var certificate: String? {
+    /// 本应用签名证书的 SHA-1，和 codesign 要求里的写法一致。只有临时签名的调试版可以没有，读不到就不装。
+    static func certificate() throws -> String? {
         var me: SecCode?, onDisk: SecStaticCode?, info: CFDictionary?
-        guard SecCodeCopySelf([], &me) == errSecSuccess, let me,
+        guard SecCodeCopySelf([], &me) == errSecSuccess, let me, SecCodeCheckValidity(me, [], nil) == errSecSuccess,
               SecCodeCopyStaticCode(me, [], &onDisk) == errSecSuccess, let onDisk,
               SecCodeCopySigningInformation(onDisk, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
-              let leaf = ((info as? [String: Any])?[kSecCodeInfoCertificates as String] as? [SecCertificate])?.first else { return nil }
+              let info = info as? [String: Any], let flags = info[kSecCodeInfoFlags as String] as? UInt32 else { throw Failure.failed("codesign") }
+        if flags & 0x2 != 0 { return nil } // kSecCodeSignatureAdhoc
+        guard let leaf = (info[kSecCodeInfoCertificates as String] as? [SecCertificate])?.first else { throw Failure.failed("codesign") }
         return Insecure.SHA1.hash(data: SecCertificateCopyData(leaf) as Data).map { String(format: "%02x", $0) }.joined()
     }
 
@@ -65,7 +67,7 @@ enum MicDriver {
     /// 弹出系统的管理员密码框，装好或移除后等设备出现或消失。
     static func change(install: Bool, prompt: String) async throws {
         if install, bundled == nil { throw Failure.failed("CCRemoteMic.driver") }
-        let command = script(source: install ? bundled : nil, certificate: certificate)
+        let command = try script(source: install ? bundled : nil, certificate: install ? certificate() : nil)
         try await Task.detached {
             let process = Process(), errors = Pipe()
             process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")

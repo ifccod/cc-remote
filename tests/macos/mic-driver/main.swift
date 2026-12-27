@@ -1,5 +1,5 @@
 // 在测试机上检查虚拟麦克风，和 MicDriver.swift 一起编译。
-// 用法：present | absent | install 驱动路径 证书SHA1 | uninstall（后两个只打印要用 sudo 执行的脚本）
+// 用法：present | absent | install 驱动路径 证书SHA1 | uninstall（只打印要用 sudo 执行的脚本）| certificate
 import CoreAudio
 import Foundation
 
@@ -29,6 +29,7 @@ func check(_ ok: Bool, _ what: String) { print(ok ? "通过" : "失败", what); 
 
 let args = CommandLine.arguments
 if args[1] == "install" { print(MicDriver.script(source: URL(fileURLWithPath: args[2]), certificate: args[3])); exit(0) }
+if args[1] == "certificate" { print((try? MicDriver.certificate()).map { $0 ?? "临时签名" } ?? "读不到"); exit(0) }
 if args[1] == "uninstall" { print(MicDriver.script(source: nil, certificate: nil)); exit(0) }
 let want = args[1] == "present"
 let limit = Date() + 20
