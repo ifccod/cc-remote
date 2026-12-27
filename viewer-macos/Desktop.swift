@@ -229,9 +229,12 @@ final class Desktop: NSView, NSTextInputClient {
     }
     private func finishPaste(_ id: Int, failure: String?) {
         guard input.resume(id, paste: failure == nil) else { return }
-        notice(failure)
+        if let failure { flash(failure) } else { notice(nil) }
+    }
+    /// 接管时露出浮条说一句话，几秒后收起。
+    func flash(_ text: String) {
+        notice(text)
         let shown = noticeID
-        guard failure != nil else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in if self?.noticeID == shown { self?.notice(nil) } }
     }
 

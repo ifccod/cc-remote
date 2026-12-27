@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import VideoToolbox
 
 @MainActor public final class Viewer: NSObject {
@@ -138,13 +139,15 @@ import VideoToolbox
     private let autoCapture = NSButton(checkboxWithTitle: "鼠标移入画面自动接管", target: nil, action: nil)
     private let clipboardBox = NSButton(checkboxWithTitle: "同步剪贴板", target: nil, action: nil)
     private var clipboard: ClipboardSync?
+    private lazy var mic = Microphone()
+    private var micOn = false, micStop: DispatchWorkItem?
 
     private static let inputHint = "切换远程桌面、打开调度中心或显示桌面，请点浮条「桌面操作」。三指和四指手势留给本机。按 ⌃⌥Esc 可释放键鼠。"
     private let status = NSTextField(wrappingLabelWithString: "点“连接”后，可在浮条调整显示器和画质。拖动左侧把手可移动浮条。")
     private let state = NSTextField(labelWithString: "本机控制")
     private lazy var net = Self.toolbarButton("circle.fill", help: "网络详情", target: self, action: #selector(showStats(_:)))
     private lazy var connect = NSButton(title: "连接", target: self, action: #selector(begin))
-    private weak var muteButton: NSButton?, qualityButton: NSButton?
+    private weak var muteButton: NSButton?, micButton: NSButton?, qualityButton: NSButton?
 
     // 按用途分组，组间用分隔线：桌面、显示器和画质 | 会话 | 断开。网络状态在最前面，单独放。
     // 释放键鼠、裁剪铺满、刷新、配对、连接设置、新建标签页收进「更多」，减少浮条对远程画面的遮挡。
@@ -153,6 +156,7 @@ import VideoToolbox
          ("display", "显示器", #selector(switchDisplay(_:))),
          ("slider.horizontal.3", "画质", #selector(switchQuality(_:)))],
         [("speaker.wave.2.fill", "静音主机声音", #selector(toggleMute(_:))),
+         ("mic.slash.fill", "把麦克风传给对方", #selector(toggleMic(_:))),
          ("arrow.up.left.and.arrow.down.right", "全屏", #selector(fullScreen)),
          ("ellipsis", "更多", #selector(moreActions(_:)))],
         [("xmark", "断开", #selector(leave))],
@@ -417,6 +421,8 @@ import VideoToolbox
             && buttons.allSatisfy { $0.target === viewer && $0.image != nil }, "浮条按钮或图标缺失")
         precondition(buttons.filter { $0.imagePosition != .imageOnly }.map(\.title).dropFirst() == ["桌面操作", "显示器", "画质：均衡", "断开"], "浮条常用项缺少文字")
         precondition(viewer.muteButton?.action == #selector(toggleMute(_:)), "浮条缺少静音按钮")
+        precondition(viewer.micButton?.action == #selector(toggleMic(_:)) && Self.micSupport(["mic"]) == .ready
+            && Self.micSupport(["mic-setup"]) == .needsSetup && Self.micSupport(["wheel-phase"]) == .unsupported, "麦克风按钮或能力判断错误")
         let qualities = viewer.qualityMenu().items.filter { !$0.isSeparatorItem }
         precondition(qualities.count == 4 && qualities[1].state == .on && qualities.last?.action == #selector(settings), "画质菜单不完整")
         precondition(Self.health(rtt: 16, loss: 0).0 == "网络良好" && Self.health(rtt: 150, loss: 0).0 == "网络一般"
@@ -761,6 +767,7 @@ import VideoToolbox
                 if action == #selector(leave) { button.contentTintColor = .systemRed }
                 if action == #selector(switchQuality(_:)) { qualityButton = button }
                 if action == #selector(toggleMute(_:)) { muteButton = button }
+                if action == #selector(toggleMic(_:)) { micButton = button }
                 bar.addArrangedSubview(button)
             }
         }
@@ -1243,6 +1250,110 @@ import VideoToolbox
         button.isHidden = sound.state != .on
     }
 
+    // MARK: 把麦克风传给对方
+
+    enum MicSupport { case ready, needsSetup, unsupported }
+    static func micSupport(_ features: Set<String>) -> MicSupport {
+        features.contains("mic") ? .ready : features.contains("mic-setup") ? .needsSetup : .unsupported
+    }
+
+    /// 只在接管画面时采集。移出画面等半秒再停，路过边缘时不断开。
+    private func updateMic(controlling: Bool) {
+        micStop?.cancel()
+        micStop = nil
+        let wanted = InputPref.microphone.value && receiver != nil && Self.micSupport(desktop.input.inputFeatures) == .ready
+        if wanted && controlling {
+            if !micOn {
+                mic.onFrame = { [weak self] in self?.receiver?.sendMic($0) }
+                mic.onError = { [weak self] text in
+                    self?.stopMic()
+                    self?.desktop.flash(text)
+                }
+                micOn = true
+                mic.start()
+            }
+        } else if wanted && micOn {
+            let stop = DispatchWorkItem { [weak self] in self?.stopMic() }
+            micStop = stop
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: stop)
+        } else { stopMic() }
+        updateMicButton()
+    }
+
+    private func stopMic() {
+        micStop?.cancel()
+        micStop = nil
+        guard micOn else { return }
+        micOn = false
+        mic.stop()
+        updateMicButton()
+    }
+
+    private func updateMicButton() {
+        guard let button = micButton else { return }
+        let on = InputPref.microphone.value && Self.micSupport(desktop.input.inputFeatures) == .ready
+        let help = !on ? "把麦克风传给对方" : micOn ? "正在传麦克风，点一下关闭" : "鼠标移进画面就传麦克风，点一下关闭"
+        button.image = NSImage(systemSymbolName: on ? "mic.fill" : "mic.slash.fill", accessibilityDescription: help)?
+            .withSymbolConfiguration(.init(pointSize: 13, weight: .medium))
+        button.contentTintColor = micOn ? .systemOrange : .labelColor
+        button.toolTip = help
+        button.setAccessibilityLabel(help)
+        button.isHidden = receiver != nil && !desktop.input.macOSHost
+    }
+
+    private func explainMic(_ title: String, _ info: String) {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = info
+        alert.beginSheetModal(for: window)
+    }
+
+    @objc private func toggleMic(_ sender: Any?) {
+        guard receiver?.ready == true, window.attachedSheet == nil else { return }
+        let support = Self.micSupport(desktop.input.inputFeatures)
+        if support == .ready, InputPref.microphone.value {
+            InputPref.microphone.value = false
+            stopMic()
+            return updateMicButton()
+        }
+        switch support {
+        case .unsupported:
+            explainMic("对方还不能接收麦克风", "请先把对方电脑上的 CC 远程更新到最新版，再重新连接。目前只支持 Mac。")
+        case .needsSetup:
+            explainMic("对方还没装“CC 远程麦克风”", "在对方电脑屏幕顶部的菜单栏点 CC 远程图标，选“安装 CC 远程麦克风…”，按提示输入那台电脑的管理员密码。装好后重新连接。")
+        case .ready:
+            // 在这里问权限，免得移进画面时才弹窗打断操作。
+            AVCaptureDevice.requestAccess(for: .audio) { [weak self] allowed in
+                DispatchQueue.main.async { self?.enableMic(allowed) }
+            }
+        }
+    }
+
+    private func enableMic(_ allowed: Bool) {
+        guard receiver?.ready == true, window.attachedSheet == nil else { return }
+        guard allowed else {
+            return explainMic("没有麦克风权限", "请在系统设置 → 隐私与安全性 → 麦克风中允许 CC 远程，再试一次。")
+        }
+        InputPref.microphone.value = true
+        updateMicButton()
+        let alert = NSAlert()
+        alert.messageText = "鼠标在画面里时，会把你的麦克风传给对方"
+        alert.informativeText = "在对方电脑的语音输入法或会议软件里，把麦克风选成“CC 远程麦克风”。用蓝牙耳机的麦克风时，听到的声音会变差，这是系统的限制。"
+        alert.addButton(withTitle: "好")
+        let needsKeys = systemKeys.state != .on || !AXIsProcessTrusted()
+        if needsKeys {
+            alert.informativeText += "\n\n建议同时打开“接管系统快捷键”，否则按语音键时，两台电脑的语音工具可能一起启动，把字打两遍。"
+            alert.buttons[0].title = "一起打开"
+            alert.addButton(withTitle: "先不用")
+        }
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard let self, needsKeys, response == .alertFirstButtonReturn else { return }
+            self.systemKeys.state = .on
+            self.inputChanged(self.systemKeys)
+            self.applyInputPreferences()
+        }
+    }
+
     @objc private func toggleFit(_ sender: Any?) { desktop.fill.toggle() }
     func windowDidResignKey(_ notification: Notification) {
         grip.finishDrag()
@@ -1278,6 +1389,7 @@ import VideoToolbox
         receiver?.stopRendering()
         desktop.stop(keepPause: keepPause, keepPicture: keepPicture)
         if let sheet = window.attachedSheet { window.endSheet(sheet, returnCode: .abort) }
+        stopMic()
         receiver?.close()
         receiver = nil
         if let api, let sessionID { retirement = Task { await api.retire(sessionID) } }
@@ -1943,8 +2055,10 @@ import VideoToolbox
         streamCodec = actual
         link = nil
         updateMuteButton()
+        updateMicButton()
         clipboard = api.map { ClipboardSync(api: $0) }
         desktop.controlChanged = { [weak self] on in
+            self?.updateMic(controlling: on)
             guard let self, let clipboard = self.clipboard else { return }
             let enabled = self.clipboardBox.state == .on
             if on { clipboard.push(enabled: enabled) } else if enabled { clipboard.pull() }

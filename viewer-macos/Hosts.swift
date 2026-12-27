@@ -270,9 +270,9 @@ public enum Routes {
 /// 键鼠和剪贴板选项，对所有主机通用。恢复时不会触发授权提示。
 public enum InputPref: String, CaseIterable {
     case systemKeys = "CCRemoteViewer.systemKeys", gestures = "CCRemoteViewer.forwardGestures", autoCapture = "CCRemoteViewer.autoCapture"
-    case clipboard = "CCRemoteViewer.clipboard"
+    case clipboard = "CCRemoteViewer.clipboard", microphone = "CCRemoteViewer.microphone"
     public var value: Bool {
-        get { UserDefaults.standard.object(forKey: rawValue) as? Bool ?? (self != .systemKeys) }
+        get { UserDefaults.standard.object(forKey: rawValue) as? Bool ?? (self != .systemKeys && self != .microphone) }
         nonmutating set { UserDefaults.standard.set(newValue, forKey: rawValue) }
     }
     public var title: String {
@@ -281,6 +281,7 @@ public enum InputPref: String, CaseIterable {
         case .gestures: return "转发双指手势"
         case .autoCapture: return "鼠标移入画面自动接管"
         case .clipboard: return "同步剪贴板"
+        case .microphone: return "把麦克风传给对方"
         }
     }
     public var help: String {
@@ -289,6 +290,7 @@ public enum InputPref: String, CaseIterable {
         case .gestures: return "双指捏合、轻点两下或旋转作用于远程画面。关闭后仍可双指滚动。"
         case .autoCapture: return "关闭后需单击画面才会接管键鼠。按 ⌃⌥Esc 可释放。"
         case .clipboard: return "移入画面时把本机新复制的文本交给主机，移出时取回主机新复制的文本。密码管理器标记的内容不会同步。"
+        case .microphone: return "鼠标在远程画面里时，对方能用你这边的麦克风，移出画面就停。对方要先装“CC 远程麦克风”，目前只支持 Mac。"
         }
     }
 }
