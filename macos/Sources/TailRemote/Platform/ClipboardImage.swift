@@ -1,5 +1,6 @@
 import AppKit
 import ImageIO
+import os
 import UniformTypeIdentifiers
 
 extension NSPasteboard {
@@ -20,9 +21,20 @@ extension NSPasteboard {
     // 同一次复制排队读；有新复制就换一条队列，不被卡住的旧读取挡住。
     private var queue = DispatchQueue(label: "cc.clipboard", qos: .userInitiated)
     private var reading: Int?
+    private let log: (String) -> Void
+    private nonisolated static let logger = Logger(subsystem: "com.reddawn.tailremote", category: "Clipboard")
+    init(log: @escaping (String) -> Void = { ClipboardReader.logger.notice("\($0, privacy: .public)") }) { self.log = log }
 
     func read<T>(_ pb: NSPasteboard, change: Int, typesWithin limit: TimeInterval = .infinity, _ body: @escaping (NSPasteboard) -> T) async -> Result<T> {
-        guard let types = await run(pb, change, limit, { $0.types ?? [] }) else { return pb.changeCount == change ? .slow : .changed }
+        let start = ProcessInfo.processInfo.systemUptime
+        let types = await run(pb, change, limit, { $0.types ?? [] })
+        let took = ProcessInfo.processInfo.systemUptime - start
+        // 只写耗时和结果，不写内容和类型。
+        if took > 0.2, !Task.isCancelled {
+            let result = types.map { $0.contains(Self.remoteType) ? "在另一台设备上" : "在本机" } ?? (pb.changeCount == change ? "超时" : "内容又变了")
+            log("查剪贴板类型用了 \(Int(took * 1000)) 毫秒：\(result)")
+        }
+        guard let types else { return pb.changeCount == change ? .slow : .changed }
         if types.contains(Self.remoteType) { return .remote }
         guard let content = await run(pb, change, .infinity, body) else { return .changed }
         return .content(content)

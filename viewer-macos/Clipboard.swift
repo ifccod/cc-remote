@@ -17,7 +17,7 @@ import AppKit
     private var uploading: Int? // 正在上传的 changeCount
     private var next: Int? // 待传的 changeCount，轮到时才读内容
     private enum Content { case text(String), image(Data), nothing(refused: String?) }
-    private let reader = ClipboardReader()
+    private let reader: ClipboardReader
     private var slow: Int? // 这一次复制一时读不出，见 content(of:)
     private let images: Bool // 主机能收发图片
     /// 不能传的那一次复制和原因：不再重试，也不挡住取回远端内容。
@@ -32,8 +32,8 @@ import AppKit
         }
     }
 
-    init(pasteboard: NSPasteboard, images: Bool = false, request: @escaping Request) {
-        self.images = images
+    init(pasteboard: NSPasteboard, images: Bool = false, reader: ClipboardReader? = nil, request: @escaping Request) {
+        (self.images, self.reader) = (images, reader ?? ClipboardReader())
         self.request = request
         self.pasteboard = pasteboard
     }
@@ -67,7 +67,9 @@ import AppKit
         switch read {
         case .content(.nothing(let reason)): refusal = reason
         case .content(let content): return content
-        case .remote: break // 对方有自己的通用剪贴板，不用传，也不拦粘贴
+        case .remote: // 对方有自己的通用剪贴板，不用传，也不拦粘贴
+            // 可能正是在主机上复制的那份：不把它记成已知，移出时照样取回。
+            if lastRemoteChange != nil { (pushedChange, lastRemote) = (max(pushedChange, change), ""); return nil }
         case .slow: slow = change; return nil // 多半同上。这次不拦粘贴，下次再读
         case .changed: return nil
         }
@@ -146,29 +148,43 @@ import AppKit
     func pull() {
         Self.pending?.cancelPull()
         Self.pending = self
-        let change = pasteboard.changeCount
-        let request = request
         let upload = uploader
         pulling = Task { [weak self] in
             // 先等本窗口的上传结束，否则会读到主机上传前的旧内容。
             await upload?.value
             // 给远端应用一点时间完成 ⌘C 写入。
             try? await Task.sleep(nanoseconds: 150_000_000)
-            guard !Task.isCancelled, self?.pasteboard.changeCount == change, self?.pushedChange == change || self?.refused?.change == change,
-                  let data = try? await request("api/clipboard", nil),
-                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let text = json["text"] as? String, !Task.isCancelled else { return }
-            let remote = json["change"] as? Int
-            guard remote == nil || remote != self?.lastRemoteChange else { return }
-            if self?.images == true, json["image"] as? Bool == true {
-                guard let data = try? await request("api/clipboard?image=1", nil),
-                      let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                      let image = (json["image"] as? String).flatMap({ Data(base64Encoded: $0) }), !Task.isCancelled else { return }
-                self?.accept(image, ifUnchanged: change, remote: json["change"] as? Int)
-            } else {
-                self?.accept(text, ifUnchanged: change, remote: remote)
-            }
+            // 在远端复制后，苹果通用剪贴板的通告常在取的时候才到，本机变了就再看一次。
+            for _ in 0..<2 { guard !Task.isCancelled, await self?.fetch() == true else { return } }
         }
+    }
+
+    /// 取回主机的新内容。取的时候本机剪贴板又变了，没有写入，返回 true。
+    private func fetch() async -> Bool {
+        let change = pasteboard.changeCount
+        var elsewhere = false
+        if pushedChange != change, refused?.change != change {
+            // 本机新复制的不能盖掉。只有通用剪贴板通告的内容才换成主机的，免得粘贴时现取。
+            // 已知取舍：主机不在同一个 Apple 账号时，先在主机复制、后在手机复制，取回的是主机那份。
+            guard lastRemoteChange != nil, case .remote = await reader.read(pasteboard, change: change, typesWithin: 2, { _ in }) else { return false }
+            elsewhere = true
+            lastRemote = "" // 本机已经没有那份文字了，相同也要写
+        }
+        guard !Task.isCancelled, let data = try? await request("api/clipboard", nil),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let text = json["text"] as? String, !Task.isCancelled else { return false }
+        var remote = json["change"] as? Int
+        guard remote == nil ? !elsewhere : remote != lastRemoteChange else { return false }
+        var image: Data?
+        if images, json["image"] as? Bool == true {
+            guard let data = try? await request("api/clipboard?image=1", nil),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let found = (json["image"] as? String).flatMap({ Data(base64Encoded: $0) }), !Task.isCancelled else { return false }
+            (image, remote) = (found, json["change"] as? Int)
+        }
+        guard pasteboard.changeCount == change else { return true }
+        if let image { accept(image, ifUnchanged: change, remote: remote) } else { accept(text, ifUnchanged: change, remote: remote) }
+        return false
     }
 
     func accept(_ text: String, ifUnchanged change: Int, remote: Int? = nil) {

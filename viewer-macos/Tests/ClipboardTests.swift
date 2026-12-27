@@ -91,9 +91,11 @@ final class FakeBoard: NSPasteboard {
     @MainActor static func viewer() async {
         let pb = FakeBoard.make(), board = pb as! FakeBoard
         defer { pb.releaseGlobally() }
-        var remote = (change: 1, text: "主机旧内容"), calls = [String]()
+        var remote = (change: 1, text: "主机旧内容"), calls = [String](), logs = [String]()
+        var duringRead: (() -> Void)?
         func make() -> ClipboardSync {
-            ClipboardSync(pasteboard: pb, images: true) { _, body in
+            ClipboardSync(pasteboard: pb, images: true, reader: ClipboardReader { logs.append($0) }) { _, body in
+                if body == nil { let action = duringRead; duringRead = nil; action?() }
                 calls.append(body == nil ? "读" : "写")
                 if let body { remote = (remote.change + 1, body["text"] as? String ?? "图片") }
                 return try JSONSerialization.data(withJSONObject: ["text": remote.text, "change": remote.change, "image": false])
@@ -118,6 +120,57 @@ final class FakeBoard: NSPasteboard {
         precondition(FakeBoard.state.localOnly, "取回的文字应当只留在本机")
         sync.stop()
 
+        // 在主机上按 ⌘C 后，通用剪贴板先把同一份通告到本机：移出时取主机的，不留给前台应用现取。
+        func copiedThere(_ text: String) async {
+            copy("本机原有")
+            _ = await sync.settle(pasting: true)?.value
+            _ = await sync.settle(pasting: false)?.value
+            remote = (remote.change + 1, text)
+        }
+        let announced = FakeBoard.State(remote: true)
+        func leave(_ what: String) async {
+            _ = await responsive(what) { sync.pull(); await sync.waitForSync() }
+            precondition(FakeBoard.state.reads == 0, "\(what)：读了远端内容")
+        }
+        sync = make()
+        await copiedThere("主机上复制的")
+        copy("通告", announced)
+        await leave("通告后移出")
+        precondition(board.text == "主机上复制的" && FakeBoard.state.localOnly, "通告后移出，没有取回主机的内容")
+        // 通告在取的时候才到。
+        await copiedThere("主机上又复制")
+        duringRead = { copy("通告", announced) }
+        await leave("取的时候来了通告")
+        precondition(board.text == "主机上又复制", "取的时候来了通告，没有再取")
+        // 通告后在主机上粘贴过，不能把主机那份记成不用取。复制的文字和上次一样也要写回。
+        await copiedThere("本机原有")
+        copy("通告", announced)
+        failure = await sync.settle(pasting: true)?.value
+        await leave("通告后粘贴再移出")
+        precondition(failure == nil && board.text == "本机原有", "通告后粘贴过，没有取回主机的内容")
+        // 主机没有新复制：不动本机。
+        copy("手机复制的", announced)
+        await leave("主机没有新复制")
+        precondition(board.text == "手机复制的", "主机没有新复制，不能盖掉别的设备复制的")
+        // 本机自己新复制的不动。
+        remote = (remote.change + 1, "主机新内容")
+        copy("本机刚复制的"); calls = []
+        sync.pull(); await sync.waitForSync()
+        precondition(board.text == "本机刚复制的" && calls.isEmpty, "本机新复制的被盖掉了")
+        // 取的时候本机新复制，也不动。
+        await copiedThere("主机最新")
+        duringRead = { copy("移出后复制的") }
+        sync.pull(); await sync.waitForSync()
+        precondition(board.text == "移出后复制的", "取的时候本机新复制的被盖掉了")
+        sync.stop()
+        // 还不知道主机原来是哪一次：不动本机。
+        sync = make(); calls = []
+        copy("手机复制的", announced)
+        await leave("刚连上")
+        precondition(board.text == "手机复制的" && calls.isEmpty, "刚连上就用主机旧内容盖掉了")
+        sync.stop()
+        precondition(logs.isEmpty, "查类型很快时不用写日志")
+
         // 取类型就要等几秒：最多等 2 秒，不拦粘贴；下次再读。
         sync = make(); calls = []
         copy("慢", .init(typesDelay: 4, remote: true))
@@ -126,6 +179,7 @@ final class FakeBoard: NSPasteboard {
             failure = await sync.settle(pasting: true)?.value
         }
         precondition(failure == nil && calls.isEmpty && FakeBoard.state.reads == 0 && took > 1.5 && took < 3.5, "取类型慢时处理不对 \(took)")
+        precondition(logs.count == 1 && logs[0].hasPrefix("查剪贴板类型用了 2") && logs[0].hasSuffix("毫秒：超时"), "日志不对 \(logs)")
         // 旧的还卡着，本机新复制的不能被它挡住。
         copy("新复制")
         took = await responsive("旧读取还卡着") { failure = await sync.settle(pasting: true)?.value }
