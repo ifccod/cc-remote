@@ -127,7 +127,7 @@ if [[ $mode == --test ]]; then
                 "${client_objects[@]}" @"$b/TailRemote.product/Objects.LinkFileList" "${tls[@]}" -o "$work/$test"
             "$work/$test"
         done
-        swiftc "${common[@]}" "${modules[@]}" -O -D NATIVE_RECEIVER_TEST viewer-macos/Tests/{NativeReceiver,NativeImpairment}.swift \
+        swiftc "${common[@]}" "${modules[@]}" -O -assert-config Debug -D NATIVE_RECEIVER_TEST viewer-macos/Tests/{NativeReceiver,NativeImpairment}.swift \
             macos/Tests/MediaTransportTests/{SyntheticMediaGenerator,UDPImpairmentProxy}.swift \
             "${client_objects[@]}" @"$b/TailRemote.product/Objects.LinkFileList" "${tls[@]}" -o "$work/receiver"
         "$work/receiver"
