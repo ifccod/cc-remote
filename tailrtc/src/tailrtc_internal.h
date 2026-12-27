@@ -431,6 +431,15 @@ int tailrtc_sctp_send_message(tailrtc_sctp_t *sctp,
                               size_t len,
                               uint64_t now_ms);
 
+/* Unordered single-chunk binary message for live audio. Refused while more than
+ * TAILRTC_SCTP_DROPPABLE_BACKLOG chunks are unacknowledged. */
+#define TAILRTC_SCTP_DROPPABLE_BACKLOG 32u
+int tailrtc_sctp_send_droppable(tailrtc_sctp_t *sctp,
+                                uint16_t stream_id,
+                                const uint8_t *data,
+                                size_t len,
+                                uint64_t now_ms);
+
 int tailrtc_sctp_is_established(const tailrtc_sctp_t *sctp);
 int tailrtc_sctp_is_dc_open(const tailrtc_sctp_t *sctp);
 

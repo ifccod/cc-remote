@@ -557,7 +557,23 @@ int tailrtc_sctp_send_message(tailrtc_sctp_t *sctp,
     if (!sctp || sctp->state != SCTP_STATE_ESTABLISHED) {
         return -1;
     }
-    return sctp_enqueue_chunks(sctp, stream_id, ppid, data, len, now_ms);
+    return sctp_enqueue_chunks(sctp, stream_id, ppid, data, len, 0, now_ms);
+}
+
+int tailrtc_sctp_send_droppable(tailrtc_sctp_t *sctp,
+                                uint16_t stream_id,
+                                const uint8_t *data,
+                                size_t len,
+                                uint64_t now_ms)
+{
+    if (!sctp || sctp->state != SCTP_STATE_ESTABLISHED || !data || len == 0u || len > SCTP_MAX_CHUNK_PAYLOAD) {
+        return -1;
+    }
+    /* A stalled link must not let live audio fill the window that keys and clicks need. */
+    if (sctp->tx_head - sctp->tx_tail >= TAILRTC_SCTP_DROPPABLE_BACKLOG) {
+        return -2;
+    }
+    return sctp_enqueue_chunks(sctp, stream_id, SCTP_PPID_BINARY, data, len, 1, now_ms);
 }
 
 int tailrtc_sctp_is_established(const tailrtc_sctp_t *sctp)

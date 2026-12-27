@@ -1076,6 +1076,21 @@ import CryptoKit
             if !benchmark {
                 collector.checkChannelOrdering()
                 print("中英切换指令经实际数据通道到达一次，无系统输入注入")
+                // 麦克风的声音走同一个连接，但不进键鼠队列，也不占它的预算。
+                let mic = MicFrames(), inputs = collector.received
+                sender.onMicPacket = { raw in if let frame = MicPacket.parse(raw) { mic.add(frame) } }
+                for i in 0..<50 {
+                    receiver.sendMic(MicPacket.encode(.init(sequence: UInt16(i), first: i == 0, payload: Data(repeating: UInt8(i), count: 80)))!)
+                    try await Task.sleep(nanoseconds: 5_000_000)
+                }
+                receiver.sendMic(MicPacket.encode(.init(sequence: 50, end: true))!)
+                try await Task.sleep(nanoseconds: 300_000_000)
+                sender.onMicPacket = nil
+                let got = mic.all
+                precondition(got.count == 51 && got.contains { $0.first } && got.contains { $0.end } && Set(got.map(\.sequence)).count == 51, "麦克风只到了 \(got.count) 帧")
+                precondition(collector.received == inputs, "麦克风的声音进了键鼠队列")
+                precondition(sender.stateLock.withLock { $0.pendingInboundDCItems } == 0)
+                print("麦克风 51 帧经实际数据通道到达，不进键鼠队列")
             }
         }
     }
@@ -1303,14 +1318,24 @@ private final class BenchmarkSampler: @unchecked Sendable {
     }
 }
 
+private final class MicFrames: @unchecked Sendable {
+    private let lock = NSLock()
+    private var frames = [MicPacket.Frame]()
+    var all: [MicPacket.Frame] { lock.withLock { frames } }
+    func add(_ frame: MicPacket.Frame) { lock.withLock { frames.append(frame) } }
+}
+
 private final class Messages: @unchecked Sendable {
     private let lock = NSLock()
     private var events = [BinaryInputFrame]()
     private var ack = false
     private var switches = 0
+    private var count = 0
     var sourceSwitches: Int { lock.withLock { switches } }
+    var received: Int { lock.withLock { count } }
     func add(_ data: Data) {
         lock.withLock {
+            count += 1
             if data == Data("video-ready".utf8) { ack = true }
             if data == Data("switch-input-source".utf8) { switches += 1 }
             if let event = BinaryInputFrame.decode(data) { events.append(event) }

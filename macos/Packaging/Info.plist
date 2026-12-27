@@ -32,6 +32,8 @@
     </array>
     <key>NSLocalNetworkUsageDescription</key>
     <string>CC 远程在局域网发现附近电脑。启用直连后，其他设备也能发现这台 Mac，连接时仍需验证口令。</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>打开“把麦克风传给对方”后，CC 远程会把这台 Mac 的麦克风声音传给你正在控制的电脑。</string>
     <key>NSAudioCaptureUsageDescription</key>
     <string>控制端开启声音时，CC 远程会传输这台 Mac 的系统音频。</string>
 </dict>

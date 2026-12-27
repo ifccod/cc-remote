@@ -27,7 +27,8 @@ if [[ $mode == --test-native ]]; then
     exit 0
 fi
 common=(-target arm64-apple-macosx13.0 macos/Sources/TailRemote/Media/NativeVideoDecoder.swift
-    macos/Sources/TailRemote/Platform/{MacKeyCodes,ClipboardImage}.swift viewer-macos/{Input,Tailnet,Connection,Hosts,Stage,Desktop,Clipboard}.swift)
+    macos/Sources/TailRemote/Platform/{MacKeyCodes,ClipboardImage}.swift macos/Sources/TailRemote/Media/MicAudio.swift
+    viewer-macos/{Input,Tailnet,Connection,Hosts,Stage,Desktop,Clipboard,Microphone}.swift)
 if [[ $native == 1 ]]; then
     # Explicit opt-in. Do not resolve, download, link or embed the Google SDK.
     export TAILRTC_DTLS_SERVER_ONLY=0 TAILREMOTE_SKIP_WEBRTC=1
@@ -80,6 +81,9 @@ fi
 if [[ $mode == --test ]]; then
     swiftc -DCC_UNIFIED macos/Sources/TailRemote/Bonjour.swift tests/macos/BonjourTests.swift -o "$work/bonjour"
     "$work/bonjour"
+    swiftc -target arm64-apple-macosx13.0 macos/Sources/TailRemote/Media/Mic{Audio,Player}.swift macos/Sources/TailRemote/Platform/MicDriver.swift \
+        viewer-macos/Microphone.swift viewer-macos/Tests/MicrophoneTests.swift -o "$work/microphone"
+    "$work/microphone"
     if [[ $native == 0 ]]; then
         swiftc "${common[@]}" -Xlinker -rpath -Xlinker "$sdk" viewer-macos/Tests/HTTPSignaling.swift -o "$work/signaling"
         "$work/signaling"

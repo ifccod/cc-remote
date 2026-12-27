@@ -594,6 +594,7 @@ private final class ActiveSession {
     var controllerHost: String?
     private let controls: PlatformInputSession
     private let inputQueue = SessionInputQueue()
+    private let mic = MicPlayer()
 
     var didFinish: (() -> Void)?
     var didCaptureStop: (() -> Void)?
@@ -806,6 +807,7 @@ private final class ActiveSession {
                 inputQueue.enqueue(release: release) { controls.handle(data) }
             }
         }
+        transport.onMicPacket = { [mic] in mic.receive($0) }
     }
 
     func notifyDirectionChange() {
@@ -825,6 +827,8 @@ private final class ActiveSession {
         cursorTask = nil
         followTask?.cancel()
         transport.onInputDataChannelMessage = nil
+        transport.onMicPacket = nil
+        mic.close()
         inputQueue.close {
             controls.releaseHeld()
         }

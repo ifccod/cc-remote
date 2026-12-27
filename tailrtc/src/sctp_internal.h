@@ -231,6 +231,7 @@ int sctp_enqueue_chunks(tailrtc_sctp_t *sctp,
                         uint32_t ppid,
                         const uint8_t *data,
                         size_t len,
+                        int unordered,
                         uint64_t now_ms);
 void sctp_drain_user_queue(tailrtc_sctp_t *sctp, uint64_t now_ms);
 void sctp_handle_data(tailrtc_sctp_t *sctp,

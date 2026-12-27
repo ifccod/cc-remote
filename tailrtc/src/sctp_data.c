@@ -140,6 +140,7 @@ int sctp_enqueue_chunks(tailrtc_sctp_t *sctp,
                         uint32_t ppid,
                         const uint8_t *data,
                         size_t len,
+                        int unordered,
                         uint64_t now_ms)
 {
     if (len > TAILRTC_SCTP_MAX_MSG_SIZE) {
@@ -163,7 +164,8 @@ int sctp_enqueue_chunks(tailrtc_sctp_t *sctp,
         return -2; /* ring temporarily full */
     }
 
-    uint16_t ssn = sctp->out_ssn[stream_id % SCTP_MAX_STREAMS]++;
+    /* Unordered messages must not use up a sequence number the ordered ones rely on. */
+    uint16_t ssn = unordered ? 0u : sctp->out_ssn[stream_id % SCTP_MAX_STREAMS]++;
     size_t off = 0;
     for (uint32_t i = 0; i < n_chunks; i++) {
         size_t rem = len - off;
@@ -174,7 +176,7 @@ int sctp_enqueue_chunks(tailrtc_sctp_t *sctp,
         c->stream_id = stream_id;
         c->stream_seq = ssn;
         c->len = (uint16_t)clen;
-        c->flags = 0u;
+        c->flags = unordered ? SCTP_DATA_FLAG_U : 0u;
         if (i == 0u) c->flags |= SCTP_DATA_FLAG_B;
         if (i + 1u == n_chunks) c->flags |= SCTP_DATA_FLAG_E;
         c->sent = 0u;
@@ -296,7 +298,7 @@ static void sctp_dispatch_message(tailrtc_sctp_t *sctp,
                 }
 
                 uint8_t ack = DCEP_TYPE_ACK;
-                (void)sctp_enqueue_chunks(sctp, stream_id, SCTP_PPID_DCEP, &ack, 1u, now_ms);
+                (void)sctp_enqueue_chunks(sctp, stream_id, SCTP_PPID_DCEP, &ack, 1u, 0, now_ms);
 
                 if (sctp->cfg.on_dc_open) {
                     sctp->cfg.on_dc_open(sctp->cfg.cb_ctx, stream_id, label);

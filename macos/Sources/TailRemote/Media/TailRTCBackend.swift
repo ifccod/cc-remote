@@ -57,6 +57,11 @@ final class TailRTCSession {
         get { stateLock.withLock { $0.onInputDataChannelMessage } }
         set { stateLock.withLock { $0.onInputDataChannelMessage = newValue } }
     }
+    /// 控制端麦克风的声音。在网络线程上调用，指针只在调用期间有效。
+    var onMicPacket: ((UnsafeRawBufferPointer) -> Void)? {
+        get { stateLock.withLock { $0.onMicPacket } }
+        set { stateLock.withLock { $0.onMicPacket = newValue } }
+    }
 
     var onFrameDropped: (() -> Void)? {
         get { stateLock.withLock { $0.onFrameDropped } }
@@ -115,6 +120,7 @@ final class TailRTCSession {
         var onFrameDropped: (() -> Void)?
         var onKeyframeRequest: (() -> Void)?
         var onInputDataChannelMessage: ((Data, @escaping () -> Void) -> Void)?
+        var onMicPacket: ((UnsafeRawBufferPointer) -> Void)?
         var lastKeyframeRequestCallbackNs: UInt64 = 0
         var pendingKeyFrame = false
         var keyFrameDropCount: Int = 0
@@ -354,6 +360,7 @@ final class TailRTCSession {
             $0.onFrameDropped = nil
             $0.onKeyframeRequest = nil
             $0.onInputDataChannelMessage = nil
+            $0.onMicPacket = nil
         }
         if let rtc {
             tailrtc_destroy(rtc)
@@ -488,6 +495,12 @@ final class TailRTCSession {
 
     func receiveDataChannelMessage(_ raw: UnsafeRawBufferPointer) {
         let bytes = raw.count
+        // 麦克风的声音不进键鼠队列，也不占它的预算；长度和速率由接收方自己限制。
+        if raw.first == MicPacket.type {
+            noteInboundActivity()
+            onMicPacket?(raw)
+            return
+        }
         // 先检查预算，再复制消息。拥塞时只为短释放帧和首帧确认使用预留容量。
         guard reserveInboundDCBudget(bytes: bytes) ||
               (bytes <= 512 && Self.isReleaseOrReady(Data(raw)) && reserveInboundDCBudget(bytes: bytes, priority: true)) else { return }

@@ -163,7 +163,8 @@ if [[ -n "${CC_VIEWER_DIR:-}" && $native == 0 ]]; then
     cp "$CC_WEBRTC_SDK/../LICENSE" "$app/Contents/Resources/WebRTC-LICENSE.txt"
     codesign "${sign_flags[@]}" "$framework"
 fi
-codesign "${sign_flags[@]}" "$app"
+# 开着加固签名时，没有这项授权就录不到声音。
+codesign "${sign_flags[@]}" --entitlements Packaging/LanRemote.entitlements "$app"
 codesign --verify --deep --strict "$app"
 # Finder tracks the bundle's modification time when refreshing its icon.
 touch "$app"

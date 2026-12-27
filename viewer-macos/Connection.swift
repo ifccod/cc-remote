@@ -1076,6 +1076,12 @@ extension Receiver: RTCPeerConnectionDelegate, RTCDataChannelDelegate, RTCVideoR
         }
     }
 
+    /// 麦克风的声音只走不重传的通道，没打开或积压时直接丢，不能占键鼠的通道。
+    func sendMic(_ data: Data) {
+        guard !closed, let mouse, mouse.readyState == .open, mouse.bufferedAmount < 4_096 else { return }
+        mouse.sendData(RTCDataBuffer(data: data, isBinary: true))
+    }
+
     private func closeTransport() {
         input?.delegate = nil
         track?.remove(self)
