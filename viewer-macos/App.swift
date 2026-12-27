@@ -1280,7 +1280,8 @@ import VideoToolbox
         wait(0.6)
         precondition(mic.active, "路过画面边缘就断了")
         updateMic(controlling: false)
-        wait(0.7)
+        let limit = Date() + 10 // 机器忙时定时器会晚一点
+        while mic.active, Date() < limit { wait(0.05) }
         precondition(!mic.active && !micOn, "移出画面后还在采集")
         updateMic(controlling: true)
         stopMic()

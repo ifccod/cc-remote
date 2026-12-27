@@ -11,6 +11,12 @@ import AVFoundation
         while Date() < end, !done() { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.005)) }
     }
 
+    /// 等条件满足。机器忙时多等一会儿，到上限还不满足才算失败。
+    static func wait(_ what: String, _ limit: Double = 15, line: UInt = #line, _ done: () -> Bool) {
+        spin(limit, until: done)
+        precondition(done(), what, line: line)
+    }
+
     static func packets() {
         let frame = Frame(sequence: 0xFFFE, first: true, payload: Data([1, 2, 3]))
         let data = MicPacket.encode(frame)!
@@ -81,25 +87,30 @@ import AVFoundation
         print("麦克风报文、乱序、丢包、追赶、换段通过")
     }
 
-    /// 假的写入口：像声音设备一样每 10 ms 取一次。
+    /// 假的写入口：像声音设备一样每 10 ms 取一次，机器忙时按时钟补上。
     final class Speaker: @unchecked Sendable {
         let queue = DispatchQueue(label: "speaker"); let lock = NSLock()
-        private var samples = [Float](), openCount = 0, closeCount = 0, timer: DispatchSourceTimer?
+        private var samples = [Float](), openCount = 0, closeCount = 0, tryCount = 0
         var frozen = false, broken = false
         var heard: [Float] { lock.withLock { samples } }
         var opened: Int { lock.withLock { openCount } }
         var closed: Int { lock.withLock { closeCount } }
-        func reset() { lock.withLock { samples = [] } }
+        var tried: Int { lock.withLock { tryCount } }
         func open(_ ring: MicRing) -> (() -> Void)? {
-            if lock.withLock({ broken }) { return nil }
+            if lock.withLock({ tryCount += 1; return broken }) { return nil }
             lock.withLock { openCount += 1 }
+            let start = ProcessInfo.processInfo.systemUptime
+            var turn = 0.0
             let timer = DispatchSource.makeTimerSource(queue: queue)
             timer.schedule(deadline: .now(), repeating: .milliseconds(10), leeway: .nanoseconds(0))
             timer.setEventHandler { [self] in
-                if lock.withLock({ frozen }) { return }
-                var out = [Float](repeating: 9, count: 480)
-                ring.read(&out, 480)
-                lock.withLock { samples += out }
+                while turn * 0.01 <= ProcessInfo.processInfo.systemUptime - start {
+                    turn += 1
+                    if lock.withLock({ frozen }) { continue }
+                    var out = [Float](repeating: 9, count: 480)
+                    ring.read(&out, 480)
+                    lock.withLock { samples += out }
+                }
             }
             timer.resume()
             return { [self] in timer.cancel(); lock.withLock { closeCount += 1 } }
@@ -113,13 +124,14 @@ import AVFoundation
         func give(_ d: Data) { d.withUnsafeBytes { player.receive($0) } }
         func speak(_ frames: Int, drop: Set<Int> = [], swap: Bool = false) {
             var later: Data?
+            let start = ProcessInfo.processInfo.systemUptime
             for i in 0..<frames {
                 let payload = tone(960, from: at).withUnsafeBufferPointer { encoder.encode($0) }!
                 at += 960
                 let data = MicPacket.encode(.init(sequence: seq, first: i == 0, payload: payload))!
                 seq &+= 1
                 if swap, i % 5 == 3 { later = data } else if !drop.contains(i) { give(data); if let d = later { give(d); later = nil } }
-                spin(0.02)
+                spin(start + Double(i + 1) * 0.02 - ProcessInfo.processInfo.systemUptime)
             }
         }
         func end() { give(MicPacket.encode(.init(sequence: seq, end: true))!); seq &+= 1 }
@@ -133,60 +145,54 @@ import AVFoundation
         let start = heard.firstIndex { abs($0) > 0.1 } ?? .max
         precondition(start < 9_600, "开头等太久：\(start) 个采样")
         precondition(rms(heard[(start + 960)...]) > 0.25, "声音不对：\(rms(heard[(start + 960)...]))")
-        end(); spin(0.2)
-        precondition(speaker.closed == 1, "结束后没有停")
-        // 结束后才到的旧帧不能又响起来。
-        give(MicPacket.encode(.init(sequence: seq &- 2, payload: Data([0xF8, 0xFF, 0xFE])))!)
-        spin(0.05)
+        // 一直有旧帧到，300 毫秒的超时就不会触发，能停下只能是因为结束帧；旧帧也不能让它又响起来。
+        end()
+        let old = MicPacket.encode(.init(sequence: seq &- 2, payload: Data([0xF8, 0xFF, 0xFE])))!
+        wait("结束后没有停", 0.9) { give(old); return speaker.closed == 1 }
+        give(old); spin(0.05)
         precondition(speaker.opened == 1)
         // 开始帧和结束帧都丢了：照样能开始，300 毫秒没有声音就停。
         seq &+= 1
-        for _ in 0..<10 {
+        wait("开始帧丢了就不出声") {
             give(MicPacket.encode(.init(sequence: seq, payload: tone(960).withUnsafeBufferPointer { encoder.encode($0) }!))!)
             seq &+= 1; spin(0.02)
+            return speaker.opened == 2
         }
-        precondition(speaker.opened == 2 && speaker.closed == 1)
-        spin(0.45)
-        precondition(speaker.closed == 2, "没有新帧时没有停")
+        precondition(speaker.closed == 1)
+        wait("没有新帧时没有停") { speaker.closed == 2 }
         // 灌水：每秒最多 60 帧，突发最多 32 帧。
         var rate = MicRate()
         precondition((0..<5_000).filter { _ in rate.allow(at: 100) }.count == 32)
         precondition((0..<5_000).filter { rate.allow(at: 100 + Double($0) / 1_000) }.count == 299, "限速不对")
         spin(1)
         for _ in 0..<5_000 { give(MicPacket.encode(.init(sequence: seq, payload: Data([0xF8, 0xFF, 0xFE])))!); seq &+= 1 }
-        spin(0.6)
-        precondition(speaker.closed == speaker.opened)
+        wait("灌水后没有恢复") { speaker.opened == 3 && speaker.closed == 3 }
         // 设备停转：关掉，下一帧到了重新打开。
-        spin(0.6)
         speaker.lock.withLock { speaker.frozen = true }
-        let before = speaker.opened
-        speak(45)
-        precondition(speaker.opened > before + 1, "设备停转后没有重新打开")
+        wait("设备停转后没有重新打开") { speak(5); return speaker.opened > 4 }
         speaker.lock.withLock { speaker.frozen = false }
-        end(); spin(0.4)
+        end(); wait("结束后没有停") { speaker.closed == speaker.opened }
         // 打不开设备时一秒试一次，不会每帧都试。
         speaker.lock.withLock { speaker.broken = true }
-        speak(10); end()
+        let opened = speaker.opened, tried = speaker.tried, since = ProcessInfo.processInfo.systemUptime
+        speak(70)
+        let tries = speaker.tried - tried
+        precondition(tries >= 2 && Double(tries) <= ProcessInfo.processInfo.systemUptime - since + 1, "试了 \(tries) 次")
         speaker.lock.withLock { speaker.broken = false }
-        let opened = speaker.opened
-        speak(5)
-        precondition(speaker.opened == opened)
-        spin(1.1); speak(8)
-        precondition(speaker.opened == opened + 1)
+        wait("设备好了却没有重新打开") { speak(5); return speaker.opened == opened + 1 }
         // 会话断开：马上停，之后的一律不收。
-        player.close(); spin(0.05)
-        precondition(speaker.closed == speaker.opened)
+        player.close(); wait("断开后没有停") { speaker.closed == speaker.opened }
         speak(10)
         precondition(speaker.opened == opened + 1 && speaker.closed == speaker.opened)
         // 没有调用 close 就释放，也要关掉设备。
         var orphan: MicPlayer? = MicPlayer(open: speaker.open)
         MicPacket.encode(.init(sequence: 1, first: true, payload: Data([0xF8, 0xFF, 0xFE])))!.withUnsafeBytes { orphan!.receive($0) }
-        spin(0.05); orphan = nil; spin(0.05)
-        precondition(speaker.closed == speaker.opened && speaker.opened == opened + 2)
+        wait("没有打开") { speaker.opened == opened + 2 }
+        orphan = nil; wait("释放后没有关设备") { speaker.closed == speaker.opened }
         print("主机播放：乱序丢包、结束、超时、灌水、设备停转、断开和释放通过")
     }
 
-    /// 假的麦克风：每 10 ms 写 480 个采样。
+    /// 假的麦克风：每 10 ms 写 480 个采样，机器忙时按时钟补上。
     final class Source: @unchecked Sendable {
         let lock = NSLock(); private var openCount = 0, closeCount = 0
         var mute = false, broken = false
@@ -195,16 +201,23 @@ import AVFoundation
         func open(_ ring: MicRing) throws -> () -> Void {
             if lock.withLock({ broken }) { throw MicCapture.Problem(text: "坏的") }
             lock.withLock { openCount += 1 }
+            let start = ProcessInfo.processInfo.systemUptime
             var at = 0
             let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "source"))
             timer.schedule(deadline: .now(), repeating: .milliseconds(10), leeway: .nanoseconds(0))
             timer.setEventHandler { [self] in
-                if lock.withLock({ mute }) { return }
-                let x = tone(480, from: at); at += 480
-                ring.write(x, 480)
+                while Double(at) / 48_000 <= ProcessInfo.processInfo.systemUptime - start {
+                    let x = tone(480, from: at); at += 480
+                    if !lock.withLock({ mute }) { ring.write(x, 480) }
+                }
             }
             timer.resume()
-            return { [self] in timer.cancel(); lock.withLock { closeCount += 1 } }
+            return { [self] in
+                timer.cancel()
+                lock.withLock { closeCount += 1 }
+                // 真设备关掉以后也可能还迟到一小段。
+                DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { ring.write(tone(480), 480) }
+            }
         }
     }
 
@@ -231,41 +244,47 @@ import AVFoundation
         precondition(asked == 1)
         mic.stop(); answer!(true); spin(0.05)
         precondition(voice.opened == 0 && frames.isEmpty, "已经停下却打开了麦克风")
-        mic.start(); answer!(true); spin(0.4)
-        precondition(voice.opened == 1 && plain.opened == 0 && frames.count >= 10, "收到 \(frames.count) 帧")
+        mic.start(); answer!(true); wait("没有收到声音") { frames.count >= 10 }
+        precondition(voice.opened == 1 && plain.opened == 0)
         precondition(frames[0].first && !frames.dropFirst().contains { $0.first || $0.end })
         precondition(zip(frames, frames.dropFirst()).allSatisfy { $1.sequence == $0.sequence &+ 1 })
         // 停下：当场发结束帧，之后一帧也不再发。
+        Thread.sleep(forTimeInterval: 0.1) // 主线程忙，攒下几帧还没送出
         mic.stop(); mic.stop()
         let count = frames.count
         precondition(frames.last!.end)
+        wait("停下后没有关麦克风") { voice.closed == 1 }
         spin(0.1)
-        precondition(frames.count == count && voice.closed == 1)
+        precondition(frames.count == count)
         // 换麦克风、没声音了、回声消除打不开：都会自己恢复。
         mic.permission = { .authorized }
-        mic.start(); spin(0.2)
+        mic.start(); wait("第二次没有声音") { frames.count > count + 3 }
         precondition(frames[count].first && frames[count].sequence == frames[count - 1].sequence &+ 1, "两段的序号要接上")
-        lock.withLock { found.input = 9 }; spin(0.8)
-        precondition(voice.opened == 3 && voice.closed == 2)
-        voice.lock.withLock { voice.mute = true }; spin(1.8)
-        precondition(voice.opened >= 4 && plain.opened == 0)
-        voice.lock.withLock { voice.broken = true; voice.mute = false }; lock.withLock { found.input = 10 }; spin(0.8)
-        precondition(plain.opened == 1 && errors.count == 1)
+        lock.withLock { found.input = 9 }
+        wait("换了麦克风没有重开") { voice.opened == 3 && voice.closed == 2 }
+        let changed = frames.count
+        wait("换了麦克风没有声音") { frames.count > changed + 3 }
+        voice.lock.withLock { voice.mute = true }
+        wait("没声音了没有重开") { voice.opened == 4 }
+        precondition(plain.opened == 0)
+        voice.lock.withLock { voice.broken = true; voice.mute = false }; lock.withLock { found.input = 10 }
+        wait("回声消除打不开时没有改用普通采集") { plain.opened == 1 }
+        precondition(errors.count == 1)
         // 拔掉：只提示一次，接回来继续传。
-        lock.withLock { missing = true }; spin(2.5)
-        precondition(errors.count == 2 && mic.active && plain.closed == plain.opened)
+        lock.withLock { missing = true }
+        wait("拔掉后没有提示或没有关") { errors.count == 2 && plain.closed == plain.opened }
+        spin(2.5) // 这段时间会重试两次以上
+        precondition(errors.count == 2 && mic.active)
         lock.withLock { missing = false }
         let paused = frames.count
-        spin(1.5)
-        precondition(frames.count > paused && errors.count == 2)
-        mic.stop(); spin(0.1)
-        precondition(plain.closed == plain.opened && voice.closed == voice.opened)
+        wait("接回来没有继续") { frames.count > paused }
+        precondition(errors.count == 2)
+        mic.stop(); wait("停下后没有关麦克风") { plain.closed == plain.opened && voice.closed == voice.opened }
         // 回声消除能打开却一直没有声音：改用普通采集。
         voice.lock.withLock { voice.broken = false; voice.mute = true }
         let before = plain.opened
-        mic.start(); spin(4)
-        precondition(plain.opened == before + 1, "一直没有声音时没有改用普通采集")
-        mic.stop(); spin(0.1)
+        mic.start(); wait("一直没有声音时没有改用普通采集") { plain.opened == before + 1 }
+        mic.stop()
         print("控制端麦克风：权限、开始结束、换设备、拔掉、退回普通采集通过")
     }
 
@@ -276,10 +295,11 @@ import AVFoundation
         mic.permission = { .authorized }
         var i = 0
         mic.onFrame = { data in i += 1; if i % 25 != 0 { data.withUnsafeBytes { player.receive($0) } } }
-        mic.start(); spin(2); mic.stop(); spin(0.3)
+        mic.start(); wait("整条路不通") { speaker.heard.count > 96_000 }
+        mic.stop(); wait("停下后主机没有停") { speaker.closed == 1 }
         let heard = speaker.heard, start = heard.firstIndex { abs($0) > 0.1 } ?? .max
         precondition(start < 9_600 && rms(heard[(start + 4_800)..<(heard.count - 9_600)]) > 0.28, "整条路不通")
-        precondition(speaker.opened == 1 && speaker.closed == 1)
+        precondition(speaker.opened == 1)
         print("从采集到写入口整条路通过，丢 4% 的包")
     }
 

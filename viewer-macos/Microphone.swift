@@ -85,7 +85,7 @@ final class MicCapture: @unchecked Sendable {
     private let devices: () throws -> Devices
     private let queue = DispatchQueue(label: "cc.mic.capture", qos: .userInteractive)
     // 以下只在 queue 上用。
-    private let ring = MicRing()
+    private var ring = MicRing()
     private var encoder: MicOpus?
     private var emit: ((Event) -> Void)?
     private var timer: DispatchSourceTimer?
@@ -131,7 +131,7 @@ final class MicCapture: @unchecked Sendable {
     private func closeSource() {
         close?()
         (close, using) = (nil, nil)
-        ring.clear()
+        ring = MicRing() // 旧设备可能还迟到一小段，不能算到新设备头上
     }
 
     private func open() {
