@@ -12,6 +12,7 @@ final class FakeBoard: NSPasteboard {
     struct State { var typesDelay = 0.0, dataDelay = 0.0, remote = false, reads = 0, onMain = 0, localOnly = false }
     private static let lock = NSLock()
     private static var stored = State()
+    private static var current = "" // 只统计这一块。上一块作废的读取会晚些才醒，不能算到这一块头上
     static var state: State {
         get { lock.withLock { stored } }
         set { lock.withLock { stored = newValue } }
@@ -19,6 +20,7 @@ final class FakeBoard: NSPasteboard {
     static func make() -> NSPasteboard {
         let pb = NSPasteboard(name: .init("cc-remote-test-\(UUID().uuidString)"))
         object_setClass(pb, FakeBoard.self) // 没有新增存储，只换方法
+        lock.withLock { current = pb.name.rawValue }
         return pb
     }
     private static func wait(_ delay: Double) {
@@ -31,7 +33,7 @@ final class FakeBoard: NSPasteboard {
         return (super.types ?? []) + (now.remote ? [.init("com.apple.is-remote-clipboard")] : [])
     }
     private func read<T>(_ body: () -> T) -> T {
-        Self.lock.withLock { Self.stored.reads += 1 }
+        Self.lock.withLock { if name.rawValue == Self.current { Self.stored.reads += 1 } }
         Self.wait(Self.state.dataDelay)
         return body()
     }
