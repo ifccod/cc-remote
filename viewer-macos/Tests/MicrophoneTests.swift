@@ -87,6 +87,128 @@ import AVFoundation
         print("麦克风报文、乱序、丢包、追赶、换段通过")
     }
 
+    struct Random: RandomNumberGenerator {
+        var state: UInt64
+        mutating func next() -> UInt64 {
+            state &+= 0x9E37_79B9_7F4A_7C15
+            var z = state
+            z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+            z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+            return z ^ (z >> 31)
+        }
+    }
+
+    /// 用虚拟时钟放一段，和 MicPlayer 一样每 10 ms 补一次、设备每次取 512 个。delays 是每一帧在路上的毫秒数。
+    static func play(_ jitter: inout MicJitter, _ delays: [Double]) -> (gaps: Int, lost: Int) {
+        let arrive = delays.enumerated().map { Double($0.offset) * 20 + $0.element }
+        let order = arrive.indices.sorted { (arrive[$0], $0) < (arrive[$1], $1) }
+        let ring = MicRing(), frame = [Float](repeating: 0.1, count: 960)
+        var out = [Float](repeating: 0, count: 512), next = 0, taken = 0.0, seen = 0
+        for t in 0..<(delays.count * 20) {
+            while next < order.count, arrive[order[next]] <= Double(t) {
+                jitter.push(.init(sequence: UInt16(order[next]), first: order[next] == 0, payload: Data([1])))
+                next += 1
+            }
+            if t % 10 == 0 {
+                if ring.gaps.count != seen { seen = ring.gaps.count; jitter.deepen() }
+                fill: while ring.count < 1_200 {
+                    switch jitter.pop(queued: ring.count) {
+                    case .wait: break fill
+                    case .packet where jitter.excess && t % 1_000 < 200: jitter.excess = false // 每秒有 200 毫秒停顿
+                    default: ring.write(frame, 960)
+                    }
+                }
+            }
+            while taken <= Double(t) { ring.read(&out, 512); taken += 512.0 / 48 }
+        }
+        let result = (ring.gaps.count, jitter.stats.lost)
+        jitter = jitter.following()
+        return result
+    }
+
+    /// 真机上量到的 Wi-Fi：平均 24、标准差 28、最长约 90 毫秒，不丢包。
+    static func adapting() {
+        var random = Random(state: 1)
+        func calm(_ top: Double) -> [Double] { (0..<400).map { _ in .random(in: 5.6...top, using: &random) } }
+        // 各包互不相干，会乱序。
+        func scattered() -> [Double] { (0..<400).map { _ in Double.random(in: 0...1, using: &random) < 0.24 ? .random(in: 50...92, using: &random) : .random(in: 5.6...12, using: &random) } }
+        // 网络停住一会儿，攒着的一起到。
+        func bursts() -> [Double] {
+            var made = [Double]()
+            while made.count < 400 {
+                guard Double.random(in: 0...1, using: &random) < 0.1 else { made.append(.random(in: 5.6...12, using: &random)); continue }
+                var late = Double.random(in: 50...92, using: &random)
+                while late > 5.6 { made.append(late); late -= 20 }
+            }
+            return Array(made.prefix(400))
+        }
+        for (name, make) in [("乱序", scattered), ("成串", bursts)] {
+            var first = 0, later = 0
+            for _ in 0..<20 {
+                var jitter = MicJitter()
+                for part in 0..<10 {
+                    let result = play(&jitter, make()), bad = result.gaps + result.lost
+                    if part == 0 { first += bad } else if part >= 6 { later += bad }
+                }
+                precondition((4...7).contains(jitter.target), "\(name)：没有加深，或超过上限")
+                // 网络好了，十几秒减一档，减回 60 毫秒；期间不断。
+                for _ in 0..<12 { precondition(play(&jitter, calm(10)) == (0, 0), "\(name)：减回来时断了") }
+                precondition(jitter.target == MicJitter.start, "\(name)：网络好了却没有减回来，还是 \(jitter.target)")
+            }
+            // 后面共 80 段，平均每两段不到一处；固定 60 毫秒时，乱序每段约 35 处，成串约 3 处。
+            precondition(first >= 20 && later <= 40, "\(name)：20 次里，第一段断 \(first) 处，第 7～10 段断 \(later) 处")
+        }
+        // 平稳和 0～25 毫秒的抖动，不加深也不断。
+        var jitter = MicJitter()
+        for top in [10.0, 25] { for _ in 0..<10 { precondition(play(&jitter, calm(top)) == (0, 0) && jitter.target == MicJitter.start) } }
+        // 真丢包不该越攒越深。
+        for part in 0..<10 {
+            var ring = 0
+            for s in 0..<400 {
+                if s % 20 != 7 { jitter.push(.init(sequence: UInt16(part * 400 + s), payload: Data([1]))) }
+                while ring < 1_200, jitter.pop(queued: ring) != .wait { ring += 960 }
+                ring = max(0, ring - 960)
+            }
+        }
+        precondition(jitter.target == MicJitter.start && jitter.stats.lost > 150, "丢包时不该加深")
+        // 缺一帧时，后面来得再多也等到快放空；说完以后才到的旧帧不算迟到。
+        jitter = MicJitter()
+        func give(_ s: UInt16) { jitter.push(.init(sequence: s, payload: Data([1]))) }
+        for s in [0, 1, 2, 4, 5, 6, 7] as [UInt16] { give(s) }
+        for _ in 0..<3 { precondition(jitter.pop(queued: 0) != .wait) }
+        precondition(jitter.pop(queued: 960) == .wait && jitter.pop(queued: 480) == .lost)
+        jitter.ended = true
+        for _ in 0..<5 { give(3) }
+        precondition(jitter.stats.late == 0 && jitter.target == MicJitter.start)
+        // 最多加深到 140 毫秒。
+        for _ in 0..<20 { jitter.deepen() }
+        precondition(jitter.target == 7)
+        // 断粮要数对：开头没声音和最后放完都不算。
+        let ring = MicRing(), sound = [Float](repeating: 0.1, count: 960)
+        var out = [Float](repeating: 0, count: 480)
+        ring.read(&out, 480)
+        ring.write(sound, 700)
+        ring.read(&out, 480); ring.read(&out, 480); ring.read(&out, 480)
+        precondition(ring.gaps == (0, 0))
+        ring.write(sound, 960)
+        ring.read(&out, 480)
+        precondition(ring.gaps == (1, 260 + 480))
+        ring.read(&out, 480); ring.read(&out, 480)
+        precondition(ring.gaps == (1, 740))
+        // 音量：-6 dB 的正弦有效值是 -9 dB；停顿要认得出来，一直一样响就没有停顿。
+        var level = MicLevel()
+        for i in 0..<20 { precondition(!level.add(tone(960, from: i * 960))) }
+        precondition(level.text == "音量平均 -9 dB，峰值 -6 dB，全零 0 帧" && level.add([Float](repeating: 0, count: 960)) && level.zeros == 1, level.text)
+        precondition(MicLevel().text == "音量平均 无声，峰值 无声，全零 0 帧")
+        print("自适应缓冲：两种真机抖动下加深、平稳后减回、丢包不加深，断粮和音量统计通过")
+    }
+
+    final class Lines: @unchecked Sendable {
+        private let lock = NSLock(); private var lines = [String]()
+        var all: [String] { lock.withLock { lines } }
+        func add(_ text: String) { lock.withLock { lines.append(text) } }
+    }
+
     /// 假的写入口：像声音设备一样每 10 ms 取一次，机器忙时按时钟补上。
     final class Speaker: @unchecked Sendable {
         let queue = DispatchQueue(label: "speaker"); let lock = NSLock()
@@ -118,7 +240,7 @@ import AVFoundation
     }
 
     static func player() {
-        let speaker = Speaker(), player = MicPlayer(open: speaker.open)
+        let speaker = Speaker(), lines = Lines(), player = MicPlayer(open: speaker.open, log: lines.add)
         let encoder = MicOpus(encoding: true)!
         var seq = UInt16(65_500), at = 0
         func give(_ d: Data) { d.withUnsafeBytes { player.receive($0) } }
@@ -151,6 +273,10 @@ import AVFoundation
         wait("结束后没有停", 0.9) { give(old); return speaker.closed == 1 }
         give(old); spin(0.05)
         precondition(speaker.opened == 1)
+        // 60 帧里丢了两帧，之后还有重复的旧帧。每段只写一行，只有统计。
+        let got = Int(lines.all[0].components(separatedBy: "收到 ")[1].prefix { $0.isNumber })!
+        precondition(lines.all.count == 1 && lines.all[0].contains("停止原因：说完") && got >= 58
+            && lines.all[0].contains("音量平均 -9 dB"), "\(lines.all)")
         // 开始帧和结束帧都丢了：照样能开始，300 毫秒没有声音就停。
         seq &+= 1
         wait("开始帧丢了就不出声") {
@@ -159,17 +285,27 @@ import AVFoundation
             return speaker.opened == 2
         }
         precondition(speaker.closed == 1)
-        wait("没有新帧时没有停") { speaker.closed == 2 }
+        wait("没有新帧时没有停") { speaker.closed == 2 && lines.all.count == 2 }
+        precondition(lines.all[1].contains("停止原因：300 毫秒没有新帧"), "\(lines.all)")
+        // 说到一半断几次粮：缓冲加深，下一段接着用。
+        speak(10)
+        for _ in 0..<5 { spin(0.15); speak(10) }
+        end(); wait("结束后没有停") { lines.all.count == 3 }
+        speak(10); end(); wait("结束后没有停") { lines.all.count == 4 }
+        let depth = lines.all[2...3].map { Int($0.components(separatedBy: "缓冲目标 ")[1].prefix { $0.isNumber })! }
+        precondition(depth[0] >= 120 && depth[1] >= depth[0], "\(lines.all[2...3])")
+        let before = speaker.opened
         // 灌水：每秒最多 60 帧，突发最多 32 帧。
         var rate = MicRate()
         precondition((0..<5_000).filter { _ in rate.allow(at: 100) }.count == 32)
         precondition((0..<5_000).filter { rate.allow(at: 100 + Double($0) / 1_000) }.count == 299, "限速不对")
         spin(1)
         for _ in 0..<5_000 { give(MicPacket.encode(.init(sequence: seq, payload: Data([0xF8, 0xFF, 0xFE])))!); seq &+= 1 }
-        wait("灌水后没有恢复") { speaker.opened == 3 && speaker.closed == 3 }
+        wait("灌水后没有恢复") { speaker.opened == before + 1 && speaker.closed == before + 1 }
         // 设备停转：关掉，下一帧到了重新打开。
         speaker.lock.withLock { speaker.frozen = true }
-        wait("设备停转后没有重新打开") { speak(5); return speaker.opened > 4 }
+        wait("设备停转后没有重新打开") { speak(5); return speaker.opened > before + 2 }
+        precondition(lines.all.contains { $0.contains("停止原因：声音设备停了") })
         speaker.lock.withLock { speaker.frozen = false }
         end(); wait("结束后没有停") { speaker.closed == speaker.opened }
         // 打不开设备时一秒试一次，不会每帧都试。
@@ -181,7 +317,8 @@ import AVFoundation
         speaker.lock.withLock { speaker.broken = false }
         wait("设备好了却没有重新打开") { speak(5); return speaker.opened == opened + 1 }
         // 会话断开：马上停，之后的一律不收。
-        player.close(); wait("断开后没有停") { speaker.closed == speaker.opened }
+        player.close(); wait("断开后没有停") { speaker.closed == speaker.opened && lines.all.last!.contains("停止原因：断开") }
+        precondition(lines.all.count == speaker.opened)
         speak(10)
         precondition(speaker.opened == opened + 1 && speaker.closed == speaker.opened)
         // 没有调用 close 就释放，也要关掉设备。
@@ -222,11 +359,11 @@ import AVFoundation
     }
 
     @MainActor static func microphone() {
-        let voice = Source(), plain = Source(), lock = NSLock()
+        let voice = Source(), plain = Source(), lock = NSLock(), lines = Lines()
         var found = MicCapture.Devices(input: 1, output: 2), missing = false
         let mic = Microphone(capture: MicCapture(voice: voice.open, plain: plain.open, devices: {
             try lock.withLock { if missing { throw MicCapture.Problem(text: "没有") }; return found }
-        }))
+        }, log: lines.add))
         var frames = [Frame](), errors = [String](), asked = 0, answer: (@Sendable (Bool) -> Void)?
         mic.onFrame = { frames.append(parse($0)!) }
         mic.onError = { errors.append($0) }
@@ -256,6 +393,7 @@ import AVFoundation
         wait("停下后没有关麦克风") { voice.closed == 1 }
         spin(0.1)
         precondition(frames.count == count)
+        precondition(lines.all.count == 1 && lines.all[0].contains("回声消除，打开 1 次") && !lines.all[0].contains("发出 0 帧") && lines.all[0].contains("峰值 -6 dB"), "\(lines.all)")
         // 换麦克风、没声音了、回声消除打不开：都会自己恢复。
         mic.permission = { .authorized }
         mic.start(); wait("第二次没有声音") { frames.count > count + 3 }
@@ -284,7 +422,7 @@ import AVFoundation
         voice.lock.withLock { voice.broken = false; voice.mute = true }
         let before = plain.opened
         mic.start(); wait("一直没有声音时没有改用普通采集") { plain.opened == before + 1 }
-        mic.stop()
+        mic.stop(); wait("没有写统计") { lines.all.last!.contains("普通采集，打开 2 次") }
         print("控制端麦克风：权限、开始结束、换设备、拔掉、退回普通采集通过")
     }
 
@@ -304,6 +442,6 @@ import AVFoundation
     }
 
     @MainActor static func main() {
-        packets(); opus(); jitter(); player(); microphone(); together()
+        packets(); opus(); jitter(); adapting(); player(); microphone(); together()
     }
 }

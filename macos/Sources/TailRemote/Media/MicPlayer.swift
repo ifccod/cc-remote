@@ -7,13 +7,13 @@ final class MicPlayer: @unchecked Sendable {
     /// 打开写入口，从缓冲里取声音；返回关闭它的方法。打不开返回 nil。
     typealias Open = (MicRing) -> (() -> Void)?
 
-    private let open: Open
+    private let open: Open, log: (String) -> Void
     private let queue = DispatchQueue(label: "cc.tailremote.mic", qos: .userInteractive)
     // 网络线程先在这里限速，超出的连排队都不进。
     private let rate = OSAllocatedUnfairLock(initialState: MicRate())
     // 以下只在 queue 上用。
     private var closed = false
-    private let ring = MicRing()
+    private var ring = MicRing()
     private var jitter = MicJitter()
     private var decoder: MicOpus?
     private var closeDevice: (() -> Void)?
@@ -21,8 +21,9 @@ final class MicPlayer: @unchecked Sendable {
     private var lastFrame = 0.0, retryAt = 0.0
     private var progress = (taken: 0, at: 0.0)
     private var finished: (sequence: UInt16, at: Double)?
+    private var began = 0.0, received = 0, shortened = 0, gaps = 0, level = MicLevel()
 
-    init(open: @escaping Open = MicPlayer.openDriver) { self.open = open }
+    init(open: @escaping Open = MicPlayer.openDriver, log: @escaping (String) -> Void = MicLog.write) { (self.open, self.log) = (open, log) }
 
     deinit {
         timer?.cancel()
@@ -41,7 +42,7 @@ final class MicPlayer: @unchecked Sendable {
     func close() {
         queue.async {
             self.closed = true
-            self.stop()
+            self.stop("断开")
         }
     }
 
@@ -58,11 +59,10 @@ final class MicPlayer: @unchecked Sendable {
            closeDevice == nil { return }
         if closeDevice == nil {
             guard now >= retryAt else { return }
-            ring.clear()
             guard let close = open(ring) else { retryAt = now + 1; return }
             closeDevice = close
-            jitter = MicJitter()
             progress = (ring.taken, now)
+            (began, received, shortened, gaps, level) = (now, 0, 0, 0, MicLevel())
             let timer = DispatchSource.makeTimerSource(queue: queue)
             timer.schedule(deadline: .now(), repeating: .milliseconds(10), leeway: .milliseconds(1))
             timer.setEventHandler { [weak self] in self?.tick() }
@@ -71,11 +71,16 @@ final class MicPlayer: @unchecked Sendable {
         }
         if frame.first { jitter.ended = false }
         lastFrame = now
+        received += 1
         jitter.push(frame)
     }
 
     private func tick() {
         let now = Self.now
+        if ring.gaps.count != gaps {
+            gaps = ring.gaps.count
+            jitter.deepen()
+        }
         // 至少留 25 ms 给声音设备，其余留在抖动缓冲里，好排序和追赶。
         fill: while ring.count < 1_200 {
             switch jitter.pop(queued: ring.count) {
@@ -84,6 +89,12 @@ final class MicPlayer: @unchecked Sendable {
             case .packet(let data):
                 if decoder == nil { decoder = MicOpus(encoding: false) }
                 if let samples = decoder?.decode(data) {
+                    let pause = level.add(samples)
+                    if pause, jitter.excess { // 在停顿里少放一帧，听不出来
+                        jitter.excess = false
+                        shortened += 1
+                        continue
+                    }
                     ring.write(samples, samples.count)
                 } else {
                     decoder = nil
@@ -93,7 +104,9 @@ final class MicPlayer: @unchecked Sendable {
         }
         if ring.taken != progress.taken || ring.count == 0 { progress = (ring.taken, now) }
         // 声音服务重启后设备不再取声音，关掉，下一帧到了重新打开。
-        if now - lastFrame > 0.3 || (jitter.ended && jitter.isEmpty && ring.count == 0) || now - progress.at > 0.5 { stop() }
+        if jitter.ended && jitter.isEmpty && ring.count == 0 { stop("说完") }
+        else if now - lastFrame > 0.3 { stop("300 毫秒没有新帧") }
+        else if now - progress.at > 0.5 { stop("声音设备停了") }
     }
 
     private func silence() {
@@ -101,14 +114,19 @@ final class MicPlayer: @unchecked Sendable {
         ring.write(zeros, zeros.count)
     }
 
-    private func stop() {
+    private func stop(_ reason: String) {
+        guard let close = closeDevice else { return }
         timer?.cancel()
         timer = nil
-        closeDevice?()
+        close()
         closeDevice = nil
         decoder = nil
-        jitter = MicJitter()
-        ring.clear()
+        let gaps = ring.gaps, stats = jitter.stats
+        log("麦克风接收 \(String(format: "%.1f", Self.now - began)) 秒，停止原因：\(reason)。收到 \(received) 帧，丢失补静音 \(stats.lost) 帧，"
+            + "断粮 \(gaps.count) 次共 \(gaps.samples / 48) 毫秒，迟到丢弃 \(stats.late) 帧，追赶丢弃 \(stats.skipped) 帧，停顿里缩短 \(shortened) 帧，"
+            + "缓冲目标 \(jitter.target * 20) 毫秒，\(level.text)")
+        jitter = jitter.following()
+        ring = MicRing()
     }
 
     /// 直接用声音设备接口：驱动固定为单声道 48 kHz 浮点，不需要转换，也不会抛异常。

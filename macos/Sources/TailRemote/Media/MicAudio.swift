@@ -49,7 +49,11 @@ struct MicRate {
 final class MicRing: @unchecked Sendable {
     static let capacity = 9_600 // 200 ms
     private let data = UnsafeMutablePointer<Float>.allocate(capacity: capacity)
-    private let state = OSAllocatedUnfairLock(initialState: (start: 0, count: 0, written: 0, read: 0))
+    private struct State {
+        var start = 0, count = 0, written = 0, read = 0
+        var begun = false, dry = false, pending = 0, gaps = 0, missing = 0
+    }
+    private let state = OSAllocatedUnfairLock(initialState: State())
 
     init() { data.initialize(repeating: 0, count: Self.capacity) }
     deinit { data.deallocate() }
@@ -58,6 +62,8 @@ final class MicRing: @unchecked Sendable {
     /// 累计写入和取走的采样数，用来判断声音设备是不是停了。
     var written: Int { state.withLock { $0.written } }
     var taken: Int { state.withLock { $0.read } }
+    /// 放到一半断粮的次数，和一共缺了多少采样。最后放完那一次不算。
+    var gaps: (count: Int, samples: Int) { state.withLock { ($0.gaps, $0.missing) } }
 
     func write(_ source: UnsafePointer<Float>, _ count: Int) {
         let skip = max(0, count - Self.capacity)
@@ -79,10 +85,14 @@ final class MicRing: @unchecked Sendable {
             s.start = (s.start + ready) % Self.capacity
             s.count -= ready
             s.read += ready
+            if ready > 0 {
+                if s.dry { (s.gaps, s.missing, s.pending) = (s.gaps + 1, s.missing + s.pending, 0) }
+                (s.begun, s.dry) = (true, false)
+            }
+            if s.begun, ready < count { (s.dry, s.pending) = (true, s.pending + count - ready) }
         }
     }
 
-    func clear() { state.withLock { ($0.start, $0.count) = (0, 0) } }
 }
 
 /// 系统自带的 Opus。一次一帧：编码收 960 个采样，解码收一个包、给出采样。
@@ -171,25 +181,54 @@ final class MicOpus {
     }
 }
 
-/// 抖动缓冲：攒够 60 ms 开始放，积压超过 150 ms 就丢旧的追上，断粮后重新攒。
+/// 抖动缓冲：先攒 60 ms 再放，断粮或老有迟到的就加深，最多 140 ms；存货一直用不到就慢慢减回来。
+/// 积压超过目标 90 ms 就丢旧的追上。
 struct MicJitter {
     enum Output: Equatable { case packet(Data), lost, wait }
-    static let start = 3, limit = 7_200
+    struct Stats: Equatable { var lost = 0, late = 0, skipped = 0 }
+    static let start = 3, deepest = 7
+    static let window = 500, spare = 2_400 // 10 秒里存货始终多于 50 ms，才减 20 ms
+    /// 开始放之前要攒的帧数。
+    private(set) var target: Int
+    private(set) var stats = Stats()
+    /// 存货太多，调用方遇到停顿时可以少放一帧，放掉后设回 false。
+    var excess = false
+    var ended = false
     private var packets: [UInt16: Data] = [:]
     private var next: UInt16?
     private var buffering = true, played = false
+    private var lateInWindow = 0, popped = 0, lowest = Int.max, hold = false
     var isEmpty: Bool { packets.isEmpty }
-    var ended = false
+    var count: Int { packets.count }
+    private var limit: Int { 7_200 + (target - Self.start) * MicPacket.samples }
+
+    init(target: Int = MicJitter.start) { self.target = target }
+
+    /// 同一条网络上的下一段：接着用学到的深度，平稳的时间也接着算。
+    func following() -> MicJitter {
+        var new = MicJitter(target: target)
+        (new.lateInWindow, new.popped, new.lowest) = (lateInWindow, popped, lowest)
+        return new
+    }
 
     mutating func push(_ frame: MicPacket.Frame) {
         let seq = frame.sequence
         if let expected = next {
             let ahead = MicPacket.distance(seq, expected)
             if abs(ahead) > 50 || (frame.first && ahead < 0 && played) {
-                self = MicJitter() // 换了一段新的
+                let old = stats
+                self = following() // 换了一段新的
+                stats = old
                 next = seq
             } else if ahead < 0 {
-                guard !played else { return } // 晚到的旧帧
+                guard !played else { // 晚到的旧帧
+                    guard !ended else { return } // 说完以后才到的，不说明网络
+                    stats.late += 1
+                    // 加深也等不到的不算；偶尔一次也不值得加深。
+                    if ahead >= -Self.deepest { lateInWindow += 1 }
+                    if lateInWindow == 2 { deepen(); hold = true }
+                    return
+                }
                 next = seq
             }
         } else {
@@ -198,12 +237,22 @@ struct MicJitter {
         packets[seq] = frame.payload
     }
 
+    /// 断粮后又接上了，说明包来得比存货晚。
+    mutating func deepen() {
+        target = min(Self.deepest, target + 1)
+        excess = false
+        restartWindow()
+    }
+
+    private mutating func restartWindow() { (lateInWindow, popped, lowest) = (0, 0, .max) }
+
     /// queued：已经解码、还没放出去的采样数。
     mutating func pop(queued: Int) -> Output {
         guard var expected = next else { return .wait }
-        if queued + packets.count * MicPacket.samples > Self.limit {
-            while queued + packets.count * MicPacket.samples > Self.start * MicPacket.samples, let old = earliest(expected) {
+        if queued + packets.count * MicPacket.samples > limit {
+            while queued + packets.count * MicPacket.samples > target * MicPacket.samples, let old = earliest(expected) {
                 packets[old] = nil
+                stats.skipped += 1
                 expected = old &+ 1
             }
             expected = earliest(expected) ?? expected
@@ -214,20 +263,59 @@ struct MicJitter {
             return .wait
         }
         if buffering {
-            guard ended || packets.count >= Self.start else { return .wait }
+            guard ended || packets.count >= target else { return .wait }
         } else if (1...4).contains(MicPacket.distance(seq, expected)), !ended {
             // 缺了一帧：手上还有就等等乱序的，快没了就补静音。
-            if queued > 480, packets.count < Self.start { return .wait }
-            next = expected &+ 1
+            if queued > 480 { return .wait }
+            stats.lost += 1
+            // 刚加深过：这次补了静音也接着等它，存货就多出一帧。
+            if hold { hold = false } else { next = expected &+ 1 }
             return .lost
         }
         buffering = false
         played = true
         next = seq &+ 1
+        defer { review(queued + packets.count * MicPacket.samples) }
         return .packet(packets.removeValue(forKey: seq)!)
+    }
+
+    private mutating func review(_ stock: Int) {
+        guard !ended else { return } // 收尾时存货本来就会放空
+        (popped, lowest) = (popped + 1, min(lowest, stock))
+        guard popped >= Self.window else { return }
+        if lowest > Self.spare {
+            target = max(Self.start, target - 1)
+            excess = true
+        }
+        restartWindow()
     }
 
     private func earliest(_ expected: UInt16) -> UInt16? {
         packets.keys.min { MicPacket.distance($0, expected) < MicPacket.distance($1, expected) }
     }
+}
+
+/// 一段声音的音量。只留统计，不留声音。
+struct MicLevel {
+    private var sum = 0.0, count = 0, peak: Float = 0
+    private(set) var frames = 0, zeros = 0
+
+    /// 返回这一帧是不是停顿：比这一段的平均音量低 12 dB 以上。
+    @discardableResult mutating func add(_ samples: [Float]) -> Bool {
+        let square = samples.reduce(0.0) { $0 + Double($1 * $1) }, top = samples.reduce(0) { max($0, abs($1)) }
+        (sum, count, peak, frames) = (sum + square, count + samples.count, max(peak, top), frames + 1)
+        if top == 0 { zeros += 1 }
+        return square * Double(count) * 16 <= sum * Double(samples.count)
+    }
+
+    var text: String {
+        func db(_ x: Double) -> String { x > 0 ? String(format: "%.0f dB", 20 * log10(x)) : "无声" }
+        return "音量平均 \(db(count > 0 ? (sum / Double(count)).squareRoot() : 0))，峰值 \(db(Double(peak)))，全零 \(zeros) 帧"
+    }
+}
+
+enum MicLog {
+    private static let logger = Logger(subsystem: "com.reddawn.tailremote", category: "Mic")
+    /// 只写统计和状态，不写声音内容。
+    static func write(_ text: String) { logger.notice("\(text, privacy: .public)") }
 }

@@ -81,7 +81,8 @@ fi
 if [[ $mode == --test ]]; then
     swiftc -DCC_UNIFIED macos/Sources/TailRemote/Bonjour.swift tests/macos/BonjourTests.swift -o "$work/bonjour"
     "$work/bonjour"
-    swiftc -target arm64-apple-macosx13.0 macos/Sources/TailRemote/Media/Mic{Audio,Player}.swift macos/Sources/TailRemote/Platform/MicDriver.swift \
+    # 里面有模拟，不优化太慢；-assert-config 让失败时仍写出原因。
+    swiftc -O -assert-config Debug -target arm64-apple-macosx13.0 macos/Sources/TailRemote/Media/Mic{Audio,Player}.swift macos/Sources/TailRemote/Platform/MicDriver.swift \
         viewer-macos/Microphone.swift viewer-macos/Tests/MicrophoneTests.swift -o "$work/microphone"
     "$work/microphone"
     if [[ $native == 0 ]]; then

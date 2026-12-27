@@ -94,10 +94,12 @@ final class MicCapture: @unchecked Sendable {
     private var skipVoice = false, heard = false
     private var written = 0, lastSound = 0.0, nextCheck = 0.0
     private var problem: String?
+    private var began = 0.0, sent = 0, opened = 0, level = MicLevel()
+    private let log: (String) -> Void
 
     init(voice: @escaping Source = VoiceSource.open, plain: @escaping Source = PlainSource.open,
-         devices: @escaping () throws -> Devices = MicCapture.defaults) {
-        (self.voice, self.plain, self.devices) = (voice, plain, devices)
+         devices: @escaping () throws -> Devices = MicCapture.defaults, log: @escaping (String) -> Void = MicLog.write) {
+        (self.voice, self.plain, self.devices, self.log) = (voice, plain, devices, log)
     }
 
     func start(_ emit: @escaping @Sendable (Event) -> Void) {
@@ -105,6 +107,7 @@ final class MicCapture: @unchecked Sendable {
             shut()
             self.emit = emit
             (skipVoice, problem) = (false, nil)
+            (began, sent, opened, level) = (ProcessInfo.processInfo.systemUptime, 0, 0, MicLevel())
             encoder = MicOpus(encoding: true)
             open()
             let timer = DispatchSource.makeTimerSource(queue: queue)
@@ -123,6 +126,10 @@ final class MicCapture: @unchecked Sendable {
     }
 
     private func shut() {
+        if emit != nil {
+            log("麦克风发送 \(String(format: "%.1f", ProcessInfo.processInfo.systemUptime - began)) 秒。发出 \(sent) 帧，"
+                + "\(opened == 0 ? "没有打开过麦克风" : skipVoice ? "普通采集" : "回声消除")，打开 \(opened) 次，\(level.text)")
+        }
         timer?.cancel()
         (timer, emit, encoder) = (nil, nil, nil)
         closeSource()
@@ -141,12 +148,13 @@ final class MicCapture: @unchecked Sendable {
             let found = try devices()
             if !skipVoice {
                 do { close = try voice(ring) } catch {
-                    NSLog("麦克风：回声消除打不开，改用普通采集：%@", String(describing: error))
+                    log("麦克风：回声消除打不开，改用普通采集：\(error)")
                     skipVoice = true
                 }
             }
             if close == nil { close = try plain(ring) }
             using = found
+            opened += 1
             lastSound = ProcessInfo.processInfo.systemUptime // 打开设备本身可能很慢
         } catch {
             report((error as? Problem)?.text ?? "麦克风打不开，正在重试。")
@@ -168,7 +176,8 @@ final class MicCapture: @unchecked Sendable {
                 ring.read(buffer.baseAddress!, MicPacket.samples)
                 count = MicPacket.samples
             }
-            if let data = frame.withUnsafeBufferPointer({ encoder?.encode($0) }) { emit?(.packet(data)) } else { encoder = MicOpus(encoding: true) }
+            level.add(frame)
+            if let data = frame.withUnsafeBufferPointer({ encoder?.encode($0) }) { emit?(.packet(data)); sent += 1 } else { encoder = MicOpus(encoding: true) }
         }
         // 换了设备、拔掉、睡眠唤醒后都会停，统一在这里发现并重新打开。
         guard now >= nextCheck else { return }
@@ -251,6 +260,9 @@ private final class VoiceSource {
         }, inputProcRefCon: nil)), "回调")
         try check(AudioUnitInitialize(unit), "初始化")
         try check(AudioOutputUnitStart(unit), "启动")
+        var gain = UInt32.max, size = UInt32(MemoryLayout<UInt32>.size) // 系统默认打开，我们不改，只记下来
+        AudioUnitGetProperty(unit, kAUVoiceIOProperty_VoiceProcessingEnableAGC, kAudioUnitScope_Global, 0, &gain, &size)
+        MicLog.write("麦克风：回声消除已打开，自动增益 \(gain == 1 ? "开" : gain == 0 ? "关" : "读不到")")
     }
 
     private func pull(_ flags: UnsafeMutablePointer<AudioUnitRenderActionFlags>, _ time: UnsafePointer<AudioTimeStamp>, _ count: UInt32) -> OSStatus {
