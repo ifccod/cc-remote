@@ -308,6 +308,11 @@ import AppKit
         voice.setIntegerValueField(.eventSourceUnixProcessID, value: 1)
         precondition(Desktop.typed(NSEvent(cgEvent: voice)!) == "语音" && Desktop.typed(NSEvent(cgEvent: letter)!) == nil)
         input.release(); frames.removeAll()
+        // 接管系统快捷键时，绕过截取点直接送来的按键也要发出去。
+        desktop.tap = CFMachPortCreate(nil, nil, nil, nil)
+        precondition(desktop.tap != nil && press(9, .maskCommand) && sent() == "<KeyV>", "绕过截取点的粘贴丢了")
+        desktop.tap = nil
+        input.release(); frames.removeAll()
 
         // 粘贴要等剪贴板传完，期间的按键排队；没传到就不粘贴。
         var states = [String]()

@@ -36,7 +36,7 @@ final class Desktop: NSView, NSTextInputClient {
     private var size = CGSize.zero
     private var tracking: NSTrackingArea?
     private var monitor: Any?
-    private var tap: CFMachPort?
+    var tap: CFMachPort? // 测试会放一个假的
     private var active = false
     private var paused = false
     private var controlling = false
@@ -250,7 +250,8 @@ final class Desktop: NSView, NSTextInputClient {
     }
 
     func handleLocalKey(_ event: NSEvent) -> Bool {
-        guard tap == nil, let window else { return false }
+        // 截取点处理过的按键到不了这里；还能到的是绕过它直接送进本应用的，例如有的语音工具模拟的 ⌘V。
+        guard let window else { return false }
         if event.window !== window {
             // Modifier changes can be windowless. Route only the language key
             // to the focused Mac session. handleKey still enforces capture.
