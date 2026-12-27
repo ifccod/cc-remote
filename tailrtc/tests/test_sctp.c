@@ -1168,6 +1168,63 @@ static void test_rtt_adaptive_rto(void)
     sctp_ep_destroy(&srv);
 }
 
+/* Live audio: one lost frame must not hold back the next, disturb ordered messages, or fill the window. */
+static void test_droppable_messages(void)
+{
+    sctp_ep_t cli, srv;
+    sctp_ep_init(&cli, 1);
+    sctp_ep_init(&srv, 0);
+    uint64_t now_ms = 70000ULL;
+    const uint8_t frame[] = "mic";
+    CHECK(tailrtc_sctp_send_droppable(cli.sctp, 2u, frame, 3u, now_ms) < 0); /* not connected yet */
+    tailrtc_sctp_start(cli.sctp, now_ms);
+    pump_wires(cli.sctp, cli.wire, srv.sctp, srv.wire, &now_ms, 10);
+
+    CHECK(tailrtc_sctp_send_droppable(cli.sctp, 2u, (const uint8_t *)"mic1", 4u, now_ms) == 0);
+    cli.wire->tail = cli.wire->head; /* lost */
+    CHECK(tailrtc_sctp_send_droppable(cli.sctp, 2u, (const uint8_t *)"mic2", 4u, now_ms) == 0);
+    CHECK(tailrtc_sctp_send_message(cli.sctp, 2u, 51u, (const uint8_t *)"move", 4u, now_ms) == 0);
+    while (cli.wire->tail != cli.wire->head) {
+        pkt_slot_t *p = &cli.wire->pkts[cli.wire->tail++ % WIRE_CAP];
+        CHECK(tailrtc_sctp_feed_packet(srv.sctp, p->data, p->len, now_ms) == 0);
+    }
+    CHECK(srv.ctx->msg_count == 2); /* both arrive with no retransmission yet */
+    CHECK(strcmp(srv.ctx->ordered_log[0], "mic2") == 0 && strcmp(srv.ctx->ordered_log[1], "move") == 0);
+    pump_wires(cli.sctp, cli.wire, srv.sctp, srv.wire, &now_ms, 40);
+    CHECK(srv.ctx->msg_count == 3 && strcmp(srv.ctx->ordered_log[2], "mic1") == 0); /* late, exactly once */
+
+    /* Keys and clicks look the same on the wire with audio in between: flags B|E, next sequence number. */
+    uint16_t seq[2];
+    for (int i = 0; i < 2; i++) {
+        CHECK(tailrtc_sctp_send_droppable(cli.sctp, 2u, frame, 3u, now_ms) == 0);
+        cli.wire->tail = cli.wire->head;
+        CHECK(tailrtc_sctp_send_message(cli.sctp, 2u, 53u, (const uint8_t *)"click", 5u, now_ms) == 0);
+        const uint8_t *chunk = cli.wire->pkts[cli.wire->tail % WIRE_CAP].data + 12;
+        CHECK(chunk[0] == 0u && chunk[1] == 3u && chunk[2] == 0u && chunk[3] == 16u + 5u);
+        CHECK(chunk[8] == 0u && chunk[9] == 2u && get_be32(chunk + 12) == 53u && memcmp(chunk + 16, "click", 5) == 0);
+        seq[i] = (uint16_t)(chunk[10] << 8 | chunk[11]);
+        cli.wire->tail = cli.wire->head;
+    }
+    CHECK(seq[0] == 1u && seq[1] == 2u); /* "move" was 0; audio used none */
+    pump_wires(cli.sctp, cli.wire, srv.sctp, srv.wire, &now_ms, 60);
+    CHECK(srv.ctx->msg_count == 7);
+
+    /* Dead link: audio is refused early, keys still queue, everything recovers. */
+    uint32_t accepted = 0;
+    for (int i = 0; i < 1000; i++) accepted += tailrtc_sctp_send_droppable(cli.sctp, 2u, frame, 3u, now_ms) == 0;
+    CHECK(accepted == TAILRTC_SCTP_DROPPABLE_BACKLOG);
+    CHECK(tailrtc_sctp_send_message(cli.sctp, 0u, 51u, (const uint8_t *)"key", 3u, now_ms) == 0);
+    pump_wires(cli.sctp, cli.wire, srv.sctp, srv.wire, &now_ms, 40);
+    CHECK(srv.ctx->msg_count == 7 + (int)accepted + 1 && memcmp(srv.ctx->last_msg, "key", 3) == 0);
+    CHECK(tailrtc_sctp_send_droppable(cli.sctp, 2u, frame, 3u, now_ms) == 0);
+
+    uint8_t big[1025] = {0};
+    CHECK(tailrtc_sctp_send_droppable(cli.sctp, 2u, big, sizeof(big), now_ms) < 0);
+    CHECK(tailrtc_sctp_send_droppable(cli.sctp, 2u, big, 0u, now_ms) < 0);
+    sctp_ep_destroy(&cli);
+    sctp_ep_destroy(&srv);
+}
+
 int main(void)
 {
     test_crc32c();
@@ -1276,6 +1333,7 @@ int main(void)
     test_pr_sctp_and_dual_channel();
     test_pr_sctp_ooo_and_forward_tsn_edge_cases();
     test_rtt_adaptive_rto();
+    test_droppable_messages();
 
     printf("test_sctp: PASS\n");
     return 0;

@@ -1104,6 +1104,19 @@ int tailrtc_client_send(tailrtc_client_t *c, const char *label, const uint8_t *d
     return rc;
 }
 
+int tailrtc_client_send_droppable(tailrtc_client_t *c, const uint8_t *data, size_t len)
+{
+    if (!c) return -1;
+    tailrtc_os_rmutex_lock(&c->lock);
+    int rc = -1;
+    if (!atomic_load(&c->stop) && c->dc_open[DC_MOUSE] && c->sctp) {
+        rc = tailrtc_sctp_send_droppable(c->sctp, k_dc_streams[DC_MOUSE], data, len, tailrtc_now_ms()) < 0 ? -1 : 0;
+        if (rc == 0) (void)tailrtc_dtls_flush_tx(c->dtls);
+    }
+    tailrtc_os_rmutex_unlock(&c->lock);
+    return rc;
+}
+
 void tailrtc_client_request_keyframe(tailrtc_client_t *c)
 {
     if (!c) return;

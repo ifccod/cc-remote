@@ -128,6 +128,10 @@ int tailrtc_client_apply_answer(tailrtc_client_t *client, const char *answer_sdp
 int tailrtc_client_send(tailrtc_client_t *client, const char *label,
                         const uint8_t *data, size_t len, int is_binary);
 
+/* Unordered binary message on "mouse" for live audio: at most one packet long.
+ * Returns -1 when it was dropped (not open, too long, or the link is backed up). */
+int tailrtc_client_send_droppable(tailrtc_client_t *client, const uint8_t *data, size_t len);
+
 /* Asks the host for a keyframe (e.g. after a decoder error). Rate limited. */
 void tailrtc_client_request_keyframe(tailrtc_client_t *client);
 

@@ -1018,6 +1018,17 @@ int main(void)
     }
     CHECK(atomic_load(&hs.dc_msgs) == 1 && atomic_load(&cs.dc_msgs) == 1); /* input counts untouched */
 
+    /* live audio goes out unordered on the same stream; ordered mouse messages keep their numbering */
+    CHECK(tailrtc_client_send_droppable(client, (const uint8_t *)"\x0B\x00\x01\x01mic", 7) == 0);
+    CHECK(wait_for(&hs.dc_msgs, 2, 2000));
+    CHECK(memcmp(hs.last_msg, "\x0B\x00\x01\x01mic", 7) == 0);
+    atomic_store(&hs.dc_msgs, 1);
+    CHECK(tailrtc_client_send(client, "input", (const uint8_t *)"{\"type\":\"ping\"}", 15, 0) == 0);
+    CHECK(wait_for(&hs.dc_msgs, 2, 2000));
+    atomic_store(&hs.dc_msgs, 1);
+    CHECK(tailrtc_client_send(client, "mouse", (const uint8_t *)MOUSE_PING, strlen(MOUSE_PING), 0) == 0);
+    CHECK(wait_for(&hs.mouse_msgs, 4, 2000));
+
     /* RR: counted only for PT=201 (tailrtc_media.c); the start-up RTT bitrate callback is not evidence. */
     tailrtc_stats_t hst;
     memset(&hst, 0, sizeof(hst));
