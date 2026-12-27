@@ -85,6 +85,9 @@ if [[ $mode == --test ]]; then
     swiftc -O -assert-config Debug -target arm64-apple-macosx13.0 macos/Sources/TailRemote/Media/Mic{Audio,Player}.swift macos/Sources/TailRemote/Platform/MicDriver.swift \
         viewer-macos/Microphone.swift viewer-macos/Tests/MicrophoneTests.swift -o "$work/microphone"
     "$work/microphone"
+    swiftc -D LOOPBACK_TEST -target arm64-apple-macosx13.0 macos/Sources/TailRemote/Platform/{ClipboardImage,PlatformTransfer,MacKeyCodes}.swift \
+        viewer-macos/{Clipboard,Input}.swift viewer-macos/Tests/ClipboardTests.swift -o "$work/clipboard"
+    "$work/clipboard"
     if [[ $native == 0 ]]; then
         swiftc "${common[@]}" -Xlinker -rpath -Xlinker "$sdk" viewer-macos/Tests/HTTPSignaling.swift -o "$work/signaling"
         "$work/signaling"

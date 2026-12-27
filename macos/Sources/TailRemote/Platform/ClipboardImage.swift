@@ -2,6 +2,53 @@ import AppKit
 import ImageIO
 import UniformTypeIdentifiers
 
+extension NSPasteboard {
+    /// 同步写入前清空。只留在本机，否则苹果的通用剪贴板会把它再传回对方。
+    func clearForSync() { prepareForNewContents(with: .currentHostOnly) }
+}
+
+/// 读系统剪贴板，主机和控制端共用。内容可能还在用户的另一台苹果设备上，取类型和取内容都会等网络，
+/// 所以在自己的队列上读，主线程只比 changeCount（不会等）。
+@MainActor final class ClipboardReader {
+    nonisolated static let remoteType = NSPasteboard.PasteboardType("com.apple.is-remote-clipboard")
+    enum Result<T> {
+        case content(T)
+        case remote // 内容在另一台苹果设备上，没有读
+        case slow // 限定时间内连类型都没取到，多半也在另一台设备上
+        case changed // 读的时候又有新复制，作废
+    }
+    // 同一次复制排队读；有新复制就换一条队列，不被卡住的旧读取挡住。
+    private var queue = DispatchQueue(label: "cc.clipboard", qos: .userInitiated)
+    private var reading: Int?
+
+    func read<T>(_ pb: NSPasteboard, change: Int, typesWithin limit: TimeInterval = .infinity, _ body: @escaping (NSPasteboard) -> T) async -> Result<T> {
+        guard let types = await run(pb, change, limit, { $0.types ?? [] }) else { return pb.changeCount == change ? .slow : .changed }
+        if types.contains(Self.remoteType) { return .remote }
+        guard let content = await run(pb, change, .infinity, body) else { return .changed }
+        return .content(content)
+    }
+
+    /// 实测后台线程卡在读取里时，主线程照样能比 changeCount、写入，别的队列也能读新内容。
+    /// 读之前和之后 changeCount 都没变才算数。超时、内容变了或任务取消时不再等，返回 nil。
+    private func run<T>(_ pb: NSPasteboard, _ change: Int, _ limit: TimeInterval, _ body: @escaping (NSPasteboard) -> T) async -> T? {
+        if reading != change { (queue, reading) = (DispatchQueue(label: "cc.clipboard", qos: .userInitiated), change) }
+        let (results, out) = AsyncStream.makeStream(of: T?.self)
+        queue.async {
+            guard pb.changeCount == change else { out.yield(nil); return }
+            let value = body(pb)
+            out.yield(pb.changeCount == change ? value : nil)
+        }
+        let end = ProcessInfo.processInfo.systemUptime + limit
+        let watch = Task {
+            while !Task.isCancelled, pb.changeCount == change, ProcessInfo.processInfo.systemUptime < end { try? await Task.sleep(nanoseconds: 100_000_000) }
+            out.yield(nil)
+        }
+        defer { watch.cancel() }
+        for await value in results { return value }
+        return nil
+    }
+}
+
 /// 剪贴板里的图片，主机和控制端共用。传输用 PNG，太大时改用 JPEG。
 enum ClipboardImage {
     static let feature = "clipboard-image"
@@ -41,7 +88,7 @@ enum ClipboardImage {
     /// 写进剪贴板。对方发来的内容先确认真是 PNG 或 JPEG。其他格式由系统按需转换。
     static func write(_ data: Data, to pb: NSPasteboard) -> Bool {
         guard data.count <= maxBytes, let (_, type) = open(data), type == .png || type == .jpeg else { return false }
-        pb.clearContents()
+        pb.clearForSync()
         return pb.setData(data, forType: .init(type.identifier))
     }
 

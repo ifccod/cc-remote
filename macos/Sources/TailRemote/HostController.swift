@@ -583,9 +583,6 @@ final class HostController {
             try authorizeSessionAccess(req, sessionID: sessionID)
             media.close(sessionID: sessionID)
             return [:] as [String: String]
-        case ("GET", "/api/clipboard") where req.query["image"] == nil:
-            return ["text": transfer.clipboardText(), "change": transfer.pasteboard.changeCount,
-                    "image": ClipboardImage.type(in: transfer.pasteboard) != nil]
         default:
             return nil
         }
@@ -1101,9 +1098,12 @@ final class HostController {
                 response = try await handleDropTarget(req)
             case ("POST", "/api/clipboard"):
                 response = try await handleClipboardPost(req)
+            case ("GET", "/api/clipboard") where req.query["image"] == nil:
+                let (found, change) = await transfer.readClipboard { (PlatformTransfer.clipboardText($0), ClipboardImage.type(in: $0) != nil) }
+                response = ["text": found?.0 ?? "", "image": found?.1 ?? false, "change": change] as [String: Any]
             case ("GET", "/api/clipboard"):
-                let change = transfer.pasteboard.changeCount
-                guard let source = ClipboardImage.source(transfer.pasteboard),
+                let (found, change) = await transfer.readClipboard { ClipboardImage.source($0) }
+                guard let source = found ?? nil,
                       let image = await Task.detached(operation: { ClipboardImage.encode(source) }).value else {
                     throw PlatformError("No clipboard image.", status: 404)
                 }
