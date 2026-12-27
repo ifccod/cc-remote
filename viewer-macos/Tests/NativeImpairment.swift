@@ -14,6 +14,7 @@ import Foundation
     private let fps: Int
     private var frameInterval: Duration { .nanoseconds(1_000_000_000 / fps) }
     private var tags = Set<UInt16>()
+    private var lastTag = ContinuousClock.now
     private var nextFrame = ContinuousClock.now
     private var failures = 0
     private var failed: Bool { failures > 0 }
@@ -29,7 +30,7 @@ import Foundation
     private func connect(codec: String = "H264") async throws {
         viewer.onFailure = { [weak self] _ in self?.failures += 1 }
         viewer.display(on: view) { [weak self] image in
-            if let id = SyntheticVideoGenerator.frameID(in: image) { self?.tags.insert(id) }
+            if let id = SyntheticVideoGenerator.frameID(in: image) { self?.tags.insert(id); self?.lastTag = .now }
         }
         let raw = try await viewer.offer(codec: codec, audio: false, lanInterfaceIP: 0x7F000001)
         let offer = MediaTransportOfferOptions(sdp: proxy.rewriteOfferForSender(raw), fps: fps,
@@ -131,6 +132,7 @@ import Foundation
             let live = order[phase...]
             let before = windows.map { $0.tags.count }
             let previous = sent
+            let started = ContinuousClock.now
             for i in live {
                 let shape = shapes[(i + phase) % shapes.count]
                 precondition(windows[i].sender.sendDataChannelText(#"{"type":"cursor-shape","cursor":"\#(shape)"}"#))
@@ -146,6 +148,13 @@ import Foundation
             }
             // Exclude any in-flight pictures from the preceding phase.
             let counts = windows.indices.map { windows[$0].tags.intersection(sent[$0].subtracting(previous[$0])).count }
+            // 断言失败会直接退出，先把数值写出来。
+            print("多窗口数值 第 \(phase) 段 在用 \(Array(live)) 用时 \(ContinuousClock.now - started)")
+            for (i, run) in windows.enumerated() {
+                let s = run.viewer.transport?.stats()
+                print("  窗口 \(i) \(codecs[i]) ready=\(run.viewer.ready) inputOpen=\(run.viewer.inputOpen) 新画面=\(counts[i]) failed=\(run.failed) closed=\(run.viewer.closed) 累计画面=\(run.tags.count) 收帧=\(s?.frames_received ?? 0) 弃帧=\(s?.frames_dropped ?? 0) NACK=\(s?.nacks_sent ?? 0) PLI=\(s?.plis_sent ?? 0) 丢包=\(s?.packets_lost ?? 0) 最后一帧距今=\(ContinuousClock.now - run.lastTag)")
+            }
+            fflush(stdout)
             for (i, run) in windows.enumerated() {
                 precondition(!run.failed && run.tags.isSubset(of: sent[i]), "多窗口画面归属错误")
                 if live.contains(i) {
