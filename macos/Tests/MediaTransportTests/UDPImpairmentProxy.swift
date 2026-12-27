@@ -78,6 +78,7 @@ final class UDPImpairmentProxy {
     private var forwardNextFreeNs: UInt64 = 0
     // 每个方向只给队首设定时器。即使截止时间相同，独立的 asyncAfter 也可能乱序执行。
     private var pending: [ArraySlice<(due: UInt64, packet: Data)>] = [[], []]
+    private var timers: [DispatchSourceTimer?] = [nil, nil]
     private var sendErrorsForward: Int = 0
     private var metrics = Metrics()
     private var stopped = false
@@ -336,9 +337,13 @@ final class UDPImpairmentProxy {
         let lane = isForward ? 0 : 1
         while let head = pending[lane].first {
             if head.due > DispatchTime.now().uptimeNanoseconds {
-                queue.asyncAfter(deadline: DispatchTime(uptimeNanoseconds: head.due)) { [weak self] in
-                    self?.drainPending(isForward: isForward)
-                }
+                // asyncAfter 会被系统合并，实测常晚 50 毫秒以上，补包因此赶不上；严格定时器不合并。
+                let timer = DispatchSource.makeTimerSource(flags: .strict, queue: queue)
+                timer.schedule(deadline: DispatchTime(uptimeNanoseconds: head.due), leeway: .nanoseconds(0))
+                timer.setEventHandler { [weak self] in self?.drainPending(isForward: isForward) }
+                timers[lane]?.cancel()
+                timers[lane] = timer
+                timer.resume()
                 return
             }
             pending[lane].removeFirst()
