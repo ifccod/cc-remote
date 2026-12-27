@@ -24,6 +24,7 @@ final class PlatformTransfer {
     var pasteboard: NSPasteboard = .general {
         didSet { lastChangeCount = pasteboard.changeCount }
     }
+    private let reader = ClipboardReader()
     private var lastChangeCount = NSPasteboard.general.changeCount
     private var downloads: [String: DownloadEntry] = [:]
     private var downloadOrder: [String] = []
@@ -52,7 +53,7 @@ final class PlatformTransfer {
             guard timer == nil else { return }
             lastChangeCount = pasteboard.changeCount
             timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
-                Task { @MainActor [weak self] in self?.pollPasteboard() }
+                Task { @MainActor [weak self] in await self?.pollPasteboard() }
             }
         } else {
             timer?.invalidate()
@@ -60,16 +61,29 @@ final class PlatformTransfer {
         }
     }
 
-    private func isConcealedPasteboard(_ pb: NSPasteboard) -> Bool {
+    private nonisolated static func isConcealedPasteboard(_ pb: NSPasteboard) -> Bool {
         let types = pb.types ?? []
-        return types.contains(Self.concealedPasteboardType) || types.contains(Self.transientPasteboardType)
+        return types.contains(concealedPasteboardType) || types.contains(transientPasteboardType)
     }
 
-    func clipboardText() -> String {
-        guard !isConcealedPasteboard(pasteboard),
-              let text = pasteboard.string(forType: .string),
-              text.utf8.count <= Self.maxClipboardTextBytes else { return "" }
+    nonisolated static func clipboardText(_ pb: NSPasteboard) -> String {
+        guard !isConcealedPasteboard(pb),
+              let text = pb.string(forType: .string),
+              text.utf8.count <= maxClipboardTextBytes else { return "" }
         return text
+    }
+
+    /// 读本机剪贴板给控制端。内容在另一台苹果设备上时当作没有可取的，不让控制端久等。
+    func readClipboard<T>(_ body: @escaping (NSPasteboard) -> T) async -> (content: T?, change: Int) {
+        for _ in 0..<3 {
+            let change = pasteboard.changeCount
+            switch await reader.read(pasteboard, change: change, typesWithin: 1, body) {
+            case .content(let content): return (content, change)
+            case .remote, .slow: return (nil, change)
+            case .changed: continue
+            }
+        }
+        return (nil, pasteboard.changeCount)
     }
 
     /// 刚由控制端写入的内容，不再当作本机新复制的通知回去。
@@ -88,7 +102,7 @@ final class PlatformTransfer {
             throw PlatformError("Clipboard content exceeds 2 MB limit.", status: 413)
         }
         let pb = pasteboard
-        pb.clearContents()
+        pb.clearForSync()
         if let html, !html.isEmpty {
             pb.setString(html, forType: .html)
         }
@@ -336,7 +350,7 @@ final class PlatformTransfer {
     func writeClipboardFiles(_ items: [ResolvedClipboardFile]) {
         guard !items.isEmpty else { return }
         let pb = pasteboard
-        pb.clearContents()
+        pb.clearForSync()
         // For a single PNG/JPEG screenshot, also place image representation so chat/design apps paste inline.
         if items.count == 1, items[0].isRegularFile,
            ["png", "jpg", "jpeg", "webp", "gif"].contains(items[0].url.pathExtension.lowercased()),
@@ -536,63 +550,73 @@ final class PlatformTransfer {
         downloads[token]
     }
 
-    static func htmlContainsMedia(_ html: String) -> Bool {
+    nonisolated static func htmlContainsMedia(_ html: String) -> Bool {
         html.range(
             of: #"<(?:img|svg|picture|canvas|video|object)\b|data:image/"#,
             options: [.regularExpression, .caseInsensitive]
         ) != nil
     }
 
-    func pollPasteboard() {
-        let pb = pasteboard
-        let current = pb.changeCount
+    /// 有新复制就通知控制端。读取可能要等网络，卡在主线程会连累画面和键鼠。
+    func pollPasteboard() async {
+        let current = pasteboard.changeCount
         guard current != lastChangeCount else { return }
         lastChangeCount = current
-
-        // Check for copied file URLs first (Finder ⌘C).
-        if isConcealedPasteboard(pb) {
-            return
+        guard case .content(let found) = await reader.read(pasteboard, change: current, { Self.inspect($0) }), lastChangeCount == current else { return }
+        switch found {
+        case .files(let entries): emitFiles(entries)
+        case .rich: emit(["type": "clipboard-rich"])
+        case .text(let text): emit(text.utf8.count <= 64 * 1024 ? ["type": "clipboard-text", "text": text] : ["type": "clipboard-text", "fetch": true])
+        case .nothing: break
         }
+    }
+
+    private func emitFiles(_ entries: [DownloadEntry]) {
+        let maxDownloadEntries = 64
+        let exported = entries.map { (token: UUID().uuidString, entry: $0) }
+        guard let first = exported.first else { return }
+        for item in exported {
+            while downloadOrder.count >= maxDownloadEntries {
+                let oldest = downloadOrder.removeFirst()
+                downloads.removeValue(forKey: oldest)
+            }
+            downloads[item.token] = item.entry
+            downloadOrder.append(item.token)
+        }
+        var payload: [String: Any] = [
+            "type": "clipboard-file",
+            "name": first.entry.name,
+            "size": first.entry.size,
+            "token": first.token,
+        ]
+        if exported.count > 1 {
+            payload["files"] = exported.map { item -> [String: Any] in
+                ["name": item.entry.name, "size": item.entry.size, "token": item.token]
+            }
+        }
+        emit(payload)
+    }
+
+    private enum Found { case files([DownloadEntry]), rich, text(String), nothing }
+
+    private nonisolated static func inspect(_ pb: NSPasteboard) -> Found {
+        if isConcealedPasteboard(pb) { return .nothing }
+        // Check for copied file URLs first (Finder ⌘C).
         if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
            !urls.isEmpty {
             let maxClipboardExportFiles = 16
             let maxScanUrls = 64
-            let maxDownloadEntries = 64
-            var exported: [(token: String, entry: DownloadEntry)] = []
+            var entries: [DownloadEntry] = []
             for url in urls.prefix(maxScanUrls) {
-                if exported.count >= maxClipboardExportFiles { break }
+                if entries.count >= maxClipboardExportFiles { break }
                 var isDir: ObjCBool = false
                 if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue,
                    let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
                    let size = attrs[.size] as? Int64, size > 0 {
-                    let token = UUID().uuidString
-                    let entry = DownloadEntry(url: url, name: url.lastPathComponent, size: size)
-                    exported.append((token: token, entry: entry))
+                    entries.append(DownloadEntry(url: url, name: url.lastPathComponent, size: size))
                 }
             }
-            if let first = exported.first {
-                for item in exported {
-                    while downloadOrder.count >= maxDownloadEntries {
-                        let oldest = downloadOrder.removeFirst()
-                        downloads.removeValue(forKey: oldest)
-                    }
-                    downloads[item.token] = item.entry
-                    downloadOrder.append(item.token)
-                }
-                var payload: [String: Any] = [
-                    "type": "clipboard-file",
-                    "name": first.entry.name,
-                    "size": first.entry.size,
-                    "token": first.token,
-                ]
-                if exported.count > 1 {
-                    payload["files"] = exported.map { item -> [String: Any] in
-                        ["name": item.entry.name, "size": item.entry.size, "token": item.token]
-                    }
-                }
-                emit(payload)
-                return
-            }
+            if !entries.isEmpty { return .files(entries) }
         }
 
         // Preserve images, rich HTML containing media, and non-text clipboards without downgrading to plain text.
@@ -601,22 +625,14 @@ final class PlatformTransfer {
             type == .png || type == .tiff || type == .pdf || type == .rtfd ||
             UTType(type.rawValue)?.conforms(to: .image) == true
         }
-        let htmlHasMedia = !hasImageOrAttachment && (pb.string(forType: .html).map(Self.htmlContainsMedia) == true)
+        let htmlHasMedia = !hasImageOrAttachment && (pb.string(forType: .html).map(htmlContainsMedia) == true)
         let text = pb.string(forType: .string)
         let hasNonEmptyText = text.map { !$0.isEmpty } ?? false
-        if hasImageOrAttachment || htmlHasMedia || (!types.isEmpty && !hasNonEmptyText) {
-            emit(["type": "clipboard-rich"])
-            return
-        }
+        if hasImageOrAttachment || htmlHasMedia || (!types.isEmpty && !hasNonEmptyText) { return .rich }
 
         // Otherwise check plain text (up to 2 MB).
-        if let text, !text.isEmpty, text.utf8.count <= Self.maxClipboardTextBytes {
-            if text.utf8.count <= 64 * 1024 {
-                emit(["type": "clipboard-text", "text": text])
-            } else {
-                emit(["type": "clipboard-text", "fetch": true])
-            }
-        }
+        if let text, !text.isEmpty, text.utf8.count <= maxClipboardTextBytes { return .text(text) }
+        return .nothing
     }
 
     private func emit(_ payload: [String: Any]) {

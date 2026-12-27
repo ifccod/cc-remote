@@ -41,7 +41,7 @@ final class PlatformTransferTests: SettingsIsolatedTestCase {
         return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
     }
 
-    func testPollEmitsClipboardRichForImagePasteboard() throws {
+    func testPollEmitsClipboardRichForImagePasteboard() async throws {
         let transfer = PlatformTransfer()
         var events: [String] = []
         transfer.onClipboardEvent = { events.append($0) }
@@ -52,13 +52,13 @@ final class PlatformTransferTests: SettingsIsolatedTestCase {
         let png = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
         XCTAssertTrue(pb.setData(png, forType: .png))
 
-        transfer.pollPasteboard()
+        await transfer.pollPasteboard()
         XCTAssertEqual(events.count, 1)
         let payload = try decodeEvent(events[0])
         XCTAssertEqual(payload["type"] as? String, "clipboard-rich")
     }
 
-    func testPollEmitsClipboardRichForHtmlWithImageAndFallbackText() throws {
+    func testPollEmitsClipboardRichForHtmlWithImageAndFallbackText() async throws {
         let transfer = PlatformTransfer()
         var events: [String] = []
         transfer.onClipboardEvent = { events.append($0) }
@@ -69,14 +69,14 @@ final class PlatformTransferTests: SettingsIsolatedTestCase {
         XCTAssertTrue(pb.setString(html, forType: .html))
         XCTAssertTrue(pb.setString("hellorich", forType: .string))
 
-        transfer.pollPasteboard()
+        await transfer.pollPasteboard()
         XCTAssertEqual(events.count, 1)
         let payload = try decodeEvent(events[0])
         XCTAssertEqual(payload["type"] as? String, "clipboard-rich")
         XCTAssertNil(payload["text"])
     }
 
-    func testPollEmitsClipboardTextForPlainHtmlWithoutMedia() throws {
+    func testPollEmitsClipboardTextForPlainHtmlWithoutMedia() async throws {
         let transfer = PlatformTransfer()
         var events: [String] = []
         transfer.onClipboardEvent = { events.append($0) }
@@ -86,7 +86,7 @@ final class PlatformTransferTests: SettingsIsolatedTestCase {
         XCTAssertTrue(pb.setString("<b>hello</b>", forType: .html))
         XCTAssertTrue(pb.setString("hello", forType: .string))
 
-        transfer.pollPasteboard()
+        await transfer.pollPasteboard()
         XCTAssertEqual(events.count, 1)
         let payload = try decodeEvent(events[0])
         XCTAssertEqual(payload["type"] as? String, "clipboard-text")
@@ -118,7 +118,7 @@ final class PlatformTransferTests: SettingsIsolatedTestCase {
         XCTAssertEqual(pb.string(forType: .string), "hellorich")
 
         // Polling emits no event for the preceding API write.
-        controller.transfer.pollPasteboard()
+        await controller.transfer.pollPasteboard()
         XCTAssertTrue(events.isEmpty)
     }
 
@@ -144,7 +144,7 @@ final class PlatformTransferTests: SettingsIsolatedTestCase {
         XCTAssertEqual(written.1["change"] as? Int, pb.changeCount)
         XCTAssertEqual(pb.data(forType: .png), png)
         XCTAssertNotNil(NSImage(pasteboard: pb))
-        controller.transfer.pollPasteboard()
+        await controller.transfer.pollPasteboard()
         XCTAssertTrue(events.isEmpty)
 
         let summary = try await send(nil)
@@ -160,6 +160,15 @@ final class PlatformTransferTests: SettingsIsolatedTestCase {
         }
         XCTAssertEqual(pb.data(forType: .png), png)
 
+        // 内容在另一台苹果设备上时当作没有可取的，change 照常返回。
+        pb.setData(Data(), forType: ClipboardReader.remoteType)
+        let away = try await send(nil)
+        XCTAssertEqual(away.1["image"] as? Bool, false)
+        XCTAssertEqual(away.1["change"] as? Int, pb.changeCount)
+        let awayImage = try await send(nil, query: ["image": "1"])
+        XCTAssertEqual(awayImage.0, 404)
+        _ = try await send(["image": png.base64EncodedString()])
+
         // 标为敏感的图片不外传。
         pb.setData(Data(), forType: .init("org.nspasteboard.ConcealedType"))
         let hidden = try await send(nil)
@@ -168,7 +177,7 @@ final class PlatformTransferTests: SettingsIsolatedTestCase {
         XCTAssertEqual(refused.0, 404)
     }
 
-    func testPollEmitsMultiFileClipboardBatchAndSkipsDirsAndEmptyFiles() throws {
+    func testPollEmitsMultiFileClipboardBatchAndSkipsDirsAndEmptyFiles() async throws {
         let tmp = FileManager.default.temporaryDirectory
             .appendingPathComponent("tailremote-multi-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
@@ -191,7 +200,7 @@ final class PlatformTransferTests: SettingsIsolatedTestCase {
         pb.clearContents()
         XCTAssertTrue(pb.writeObjects([dirURL as NSURL, emptyURL as NSURL, file1 as NSURL, file2 as NSURL]))
 
-        transfer.pollPasteboard()
+        await transfer.pollPasteboard()
         XCTAssertEqual(events.count, 1)
         let payload = try decodeEvent(events[0])
         XCTAssertEqual(payload["type"] as? String, "clipboard-file")
@@ -208,7 +217,7 @@ final class PlatformTransferTests: SettingsIsolatedTestCase {
         }
     }
 
-    func testPollAndClipboardTextSkipConcealedAndTransientPasteboard() throws {
+    func testPollAndClipboardTextSkipConcealedAndTransientPasteboard() async throws {
         let transfer = PlatformTransfer()
         var events: [String] = []
         transfer.onClipboardEvent = { events.append($0) }
@@ -221,20 +230,20 @@ final class PlatformTransferTests: SettingsIsolatedTestCase {
             item.setData(Data(), forType: NSPasteboard.PasteboardType(marker))
             XCTAssertTrue(pb.writeObjects([item]))
 
-            transfer.pollPasteboard()
+            await transfer.pollPasteboard()
             XCTAssertTrue(events.isEmpty, "expected \(marker) pasteboard to be skipped")
-            XCTAssertEqual(transfer.clipboardText(), "")
+            XCTAssertEqual(PlatformTransfer.clipboardText(pb), "")
         }
 
         // Normal text copied immediately afterward syncs cleanly.
         pb.clearContents()
         XCTAssertTrue(pb.setString("plain-after-secret", forType: .string))
-        transfer.pollPasteboard()
+        await transfer.pollPasteboard()
         XCTAssertEqual(events.count, 1)
         let payload = try decodeEvent(events[0])
         XCTAssertEqual(payload["type"] as? String, "clipboard-text")
         XCTAssertEqual(payload["text"] as? String, "plain-after-secret")
-        XCTAssertEqual(transfer.clipboardText(), "plain-after-secret")
+        XCTAssertEqual(PlatformTransfer.clipboardText(pb), "plain-after-secret")
     }
 
     func testSanitizeFilenameStripsBidiControlsAndPreservesUnicode() throws {
