@@ -501,6 +501,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(withTitle: AppLanguage.t("menu.open"), action: #selector(openMainWindow), keyEquivalent: ",").target = self
         menu.addItem(pairingPrompt.menuItem())
         if let item = virtualDisplayMenuItem() { menu.addItem(item) }
+        if let item = micMenuItem() { menu.addItem(item) }
         if host.networkError != nil {
             menu.addItem(withTitle: AppLanguage.t("menu.connectTailscale"), action: #selector(connectAgain), keyEquivalent: "").target = self
         }
@@ -531,6 +532,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         menu.addItem(.separator())
         menu.addItem(withTitle: AppLanguage.t("menu.quit"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+    }
+
+    // MARK: 远程麦克风
+
+    private var changingMic = false
+
+    /// 自带驱动的安装包才有这一项。
+    private func micMenuItem() -> NSMenuItem? {
+        let installed = MicDriver.installed
+        guard installed || MicDriver.bundled != nil else { return nil }
+        let title = AppLanguage.t(changingMic ? "mic.busy" : installed ? "mic.remove" : "mic.install")
+        let item = NSMenuItem(title: title, action: changingMic ? nil : #selector(changeMic(_:)), keyEquivalent: "")
+        item.target = self
+        item.tag = installed ? 0 : 1
+        return item
+    }
+
+    @objc private func changeMic(_ sender: NSMenuItem) {
+        let install = sender.tag == 1, kind = install ? "install" : "remove"
+        let alert = NSAlert()
+        alert.messageText = AppLanguage.t("mic.\(kind)Title")
+        alert.informativeText = AppLanguage.t("mic.\(kind)Info")
+        alert.addButton(withTitle: AppLanguage.t("mic.\(kind)Confirm"))
+        alert.addButton(withTitle: AppLanguage.t("virtual.cancel"))
+        NonModalAlert.present(alert, tag: "mic-driver", onResponse: { [weak self] response in
+            guard let self, response == .alertFirstButtonReturn, !self.changingMic else { return }
+            self.changingMic = true
+            Task {
+                var title = AppLanguage.t("mic.\(kind)Done"), info = install ? AppLanguage.t("mic.installNext") : ""
+                do { try await MicDriver.change(install: install, prompt: AppLanguage.t("mic.prompt")) }
+                catch MicDriver.Failure.cancelled { self.changingMic = false; return }
+                catch {
+                    title = AppLanguage.t("mic.failed")
+                    if case MicDriver.Failure.failed(let text) = error { info = text } else { info = AppLanguage.t("mic.notLoaded") }
+                }
+                self.changingMic = false
+                let result = NSAlert()
+                result.messageText = title
+                result.informativeText = info
+                result.addButton(withTitle: AppLanguage.t("update.ok"))
+                NonModalAlert.present(result, tag: "mic-driver")
+            }
+        })
     }
 
     // MARK: 移除本机虚拟显示器

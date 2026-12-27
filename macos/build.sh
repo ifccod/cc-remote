@@ -144,6 +144,8 @@ elif [[ "$identity" == "Developer ID Application:"* ]]; then
 else
     sign_flags+=(--timestamp=none)
 fi
+rm -rf "$app/Contents/Resources/CCRemoteMic.driver"
+SIGN_IDENTITY="$identity" bash MicDriver/build.sh "$app/Contents/Resources" >/dev/null
 if [[ -n "${CC_VIEWER_DIR:-}" ]]; then
     cp ../LICENSE "$app/Contents/Resources/AGPL-3.0.txt"
     cp ../THIRD_PARTY_LICENSES.md "$app/Contents/Resources/"

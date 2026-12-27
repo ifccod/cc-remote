@@ -607,7 +607,7 @@ final class HostController {
             "connections": media.sessionCount, "sessions": sessions,
             "displays": displays.list(), "supportsTemporaryDisplay": true,
             "codecs": media.supportedCodecs, "localSettings": req.local,
-            "inputFeatures": ["wheel-phase", "rotate", "smart-zoom", "gesture-binary", ClipboardImage.feature, RemoteInputSource.canToggle ? "input-source" : "caps-lock"],
+            "inputFeatures": ["wheel-phase", "rotate", "smart-zoom", "gesture-binary", ClipboardImage.feature, RemoteInputSource.canToggle ? "input-source" : "caps-lock"] + (MicDriver.feature.map { [$0] } ?? []),
             "pairingSupported": pairing.ready,
             "pairingState": pairing.status,
             "update": AppUpdater.shared.remoteStatusPayload(),
