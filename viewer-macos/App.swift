@@ -127,7 +127,7 @@ import VideoToolbox
     private let chromeGuide = NSLayoutGuide()
     private var chromeDefault = [NSLayoutConstraint](), chromePlaced = [NSLayoutConstraint]()
     private var chromeDragOrigin: CGPoint?
-    // 低于状态文字的抗压缩（248/249）：夹边时只平移浮条，不挤压文字和按钮。
+    // 低于状态文字的抗压缩（251）：夹边时只平移浮条，不挤压文字和按钮。
     private static let chromePositionPriority = NSLayoutConstraint.Priority(200)
     // A pasted link can itself contain a credential. Preview only its parsed origin.
     private let address = NSSecureTextField(), code = NSSecureTextField()
@@ -757,7 +757,9 @@ import VideoToolbox
         state.textColor = .secondaryLabelColor
         // 窄窗口时只截断状态文字，按钮始终完整。
         state.lineBreakMode = .byTruncatingTail
-        state.setContentCompressionResistancePriority(.init(249), for: .horizontal)
+        // 液态玻璃的内层视图用 250 往 10×10 缩，边距和状态文字要比它强一点，否则浮条被压扁。
+        state.setContentCompressionResistancePriority(.init(251), for: .horizontal)
+        for side in [NSLayoutConstraint.Orientation.horizontal, .vertical] { bar.setHuggingPriority(.init(251), for: side) }
         bar.addArrangedSubview(state)
         bar.setCustomSpacing(8, after: state)
         for group in Self.toolbarGroups {
