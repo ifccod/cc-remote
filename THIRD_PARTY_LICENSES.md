@@ -109,3 +109,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
+
+## BlackHole (macos/MicDriver/BlackHole.c)
+
+The optional “CC 远程麦克风” audio driver is a modified build of BlackHole v0.7.3 (commit fd80bb03a7e64de91f95698acff67168d28ab195), Copyright (C) 2019–2026 Existential Audio Inc., licensed under GPL-3.0. The source file is unmodified; build options are in `macos/MicDriver/config.h` and the license is in `macos/MicDriver/LICENSE`. It is not affiliated with or endorsed by Existential Audio Inc. https://github.com/ExistentialAudio/BlackHole
