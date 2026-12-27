@@ -84,6 +84,12 @@ final class NativeTransport {
         }
     }
 
+    func sendDroppable(_ data: Data) {
+        data.withUnsafeBytes { bytes in
+            _ = tailrtc_client_send_droppable(peer.client, bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count)
+        }
+    }
+
     func requestKeyframe() { tailrtc_client_request_keyframe(peer.client) }
 
     func stats() -> tailrtc_client_stats_t {
@@ -116,6 +122,12 @@ extension Receiver {
         if !transport.send(data, hover: hover, binary: binary), !hover {
             DispatchQueue.main.async { [weak self] in self?.fail("输入通道中断。") }
         }
+    }
+
+    /// 麦克风的声音不保序，没打开或积压时直接丢，不能占键鼠的通道。
+    func sendMic(_ data: Data) {
+        guard !closed else { return }
+        transport?.sendDroppable(data)
     }
 
     func setMuted(_ muted: Bool) { transport?.sink.audio?.setMuted(muted) }

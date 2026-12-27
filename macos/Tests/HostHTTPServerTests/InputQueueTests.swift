@@ -18,6 +18,23 @@ final class InputQueueTests: XCTestCase {
         XCTAssertEqual(delivered, 2)
     }
 
+    /// 麦克风的声音不占键鼠的预算；键鼠队列满了，声音照样能到。
+    @MainActor func testMicrophoneBypassesInputQueue() throws {
+        let session = try TailRTCBackend(useSystemAudioCapture: false).makeSession()
+        defer { session.close() }
+        var inputs = 0, mic = 0
+        session.onInputDataChannelMessage = { _, _ in inputs += 1 } // 不归还预算
+        session.onMicPacket = { _ in mic += 1 }
+        func send(_ data: Data) { data.withUnsafeBytes { session.receiveDataChannelMessage($0) } }
+        let voice = Data([0x0B, 0, 1, 1, 0xF8, 0xFF, 0xFE])
+        for _ in 0..<1_000 { send(voice) }
+        XCTAssertEqual(session.stateLock.withLock { $0.pendingInboundDCItems }, 0)
+        for _ in 0..<256 { send(Data([1] + Array(repeating: UInt8(0), count: 9))) }
+        send(voice)
+        XCTAssertEqual(inputs, 224)
+        XCTAssertEqual(mic, 1_001)
+    }
+
     @MainActor func testInputBurstPreservesReleaseCapacityAndReturnsBudget() throws {
         let session = try TailRTCBackend(useSystemAudioCapture: false).makeSession()
         defer { session.close() }
