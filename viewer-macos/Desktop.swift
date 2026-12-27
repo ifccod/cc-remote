@@ -351,6 +351,14 @@ final class Desktop: NSView, NSTextInputClient {
     }
     override func doCommand(by selector: Selector) {}
 
+    /// 主线程卡久了系统会停掉截取点，通知却要等下次按键才来，卡住时的松开也丢了。
+    /// 恢复后总会补来一个按键，趁这时查一次，停了就松开远端按着的键。
+    func handleTap(_ event: NSEvent) -> Bool {
+        let handled = handleKey(event)
+        if let tap, !CGEvent.tapIsEnabled(tap: tap) { releaseControl(pause: true) }
+        return handled
+    }
+
     private func installTap() {
         let mask = [CGEventType.keyDown, .keyUp, .flagsChanged].reduce(CGEventMask(0)) { $0 | (1 << $1.rawValue) }
         let callback: CGEventTapCallBack = { _, type, event, context in
@@ -358,7 +366,7 @@ final class Desktop: NSView, NSTextInputClient {
             let view = Unmanaged<Desktop>.fromOpaque(context).takeUnretainedValue()
             if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
                 view.releaseControl(pause: true)
-            } else if let key = NSEvent(cgEvent: event), view.handleKey(key) { return nil }
+            } else if let key = NSEvent(cgEvent: event), view.handleTap(key) { return nil }
             return Unmanaged.passUnretained(event)
         }
         guard let port = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,

@@ -293,10 +293,10 @@ import AppKit
         precondition(sent() == "<Backspace><Backspace>十届👍", "听写改字应先退格")
         desktop.setMarkedText("好", selectedRange: none, replacementRange: NSRange(location: 4, length: 2))
         precondition(sent() == "<Backspace>")
-        func press(_ code: CGKeyCode, _ flags: CGEventFlags = []) -> Bool {
+        func press(_ code: CGKeyCode, _ flags: CGEventFlags = [], tapped: Bool = false) -> Bool {
             let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .init(rawValue: UInt(flags.rawValue)), timestamp: 0,
                                      windowNumber: window.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: code)!
-            return desktop.handleLocalKey(e)
+            return tapped ? desktop.handleTap(e) : desktop.handleLocalKey(e)
         }
         precondition(press(47) && sent() == "好<Period>", "按键前要先发出已说的字")
         desktop.insertText("一\n二", replacementRange: none)
@@ -313,6 +313,15 @@ import AppKit
         precondition(desktop.tap != nil && press(9, .maskCommand) && sent() == "<KeyV>", "绕过截取点的粘贴丢了")
         desktop.tap = nil
         input.release(); frames.removeAll()
+        // 卡顿后截取点已停、通知还没来：补来的按键处理完，远端的 ⌘ 和 V 都要松开。假截取点本来就是停的。
+        input.key(55, down: true, mods: 8)
+        desktop.tap = CFMachPortCreate(nil, nil, nil, nil)
+        precondition(desktop.tap != nil && press(9, .maskCommand, tapped: true))
+        let released = frames.filter { $0.first == 6 }.map { String(decoding: $0.dropFirst(4), as: UTF8.self) }
+        precondition(Set(released) == ["MetaLeft", "KeyV"] && desktop.tap == nil && desktop.requiresClick, "截取点停了，远端的键还按着")
+        click()
+        precondition(!desktop.requiresClick)
+        frames.removeAll()
 
         // 粘贴要等剪贴板传完，期间的按键排队；没传到就不粘贴。
         var states = [String]()
