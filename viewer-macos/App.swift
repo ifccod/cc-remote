@@ -140,7 +140,7 @@ import VideoToolbox
     private let clipboardBox = NSButton(checkboxWithTitle: "同步剪贴板", target: nil, action: nil)
     private var clipboard: ClipboardSync?
     private lazy var mic = Microphone()
-    private var micOn = false, micStop: DispatchWorkItem?
+    private var micOn = false, micStop: Timer?
 
     private static let inputHint = "切换远程桌面、打开调度中心或显示桌面，请点浮条「桌面操作」。三指和四指手势留给本机。按 ⌃⌥Esc 可释放键鼠。"
     private let status = NSTextField(wrappingLabelWithString: "点“连接”后，可在浮条调整显示器和画质。拖动左侧把手可移动浮条。")
@@ -423,6 +423,7 @@ import VideoToolbox
         precondition(viewer.muteButton?.action == #selector(toggleMute(_:)), "浮条缺少静音按钮")
         precondition(viewer.micButton?.action == #selector(toggleMic(_:)) && Self.micSupport(["mic"]) == .ready
             && Self.micSupport(["mic-setup"]) == .needsSetup && Self.micSupport(["wheel-phase"]) == .unsupported, "麦克风按钮或能力判断错误")
+        viewer.checkMicGate()
         let qualities = viewer.qualityMenu().items.filter { !$0.isSeparatorItem }
         precondition(qualities.count == 4 && qualities[1].state == .on && qualities.last?.action == #selector(settings), "画质菜单不完整")
         precondition(Self.health(rtt: 16, loss: 0).0 == "网络良好" && Self.health(rtt: 150, loss: 0).0 == "网络一般"
@@ -1252,36 +1253,71 @@ import VideoToolbox
 
     // MARK: 把麦克风传给对方
 
+    #if LOOPBACK_TEST
+    /// 只在画面里采集：没打开、对方不支持、移出画面都不能碰麦克风。
+    private func checkMicGate() {
+        let saved = (mic, InputPref.microphone.value, desktop.input.inputFeatures)
+        defer { (mic, InputPref.microphone.value, desktop.input.inputFeatures) = saved }
+        mic = Microphone(capture: MicCapture(voice: { _ in {} }, plain: { _ in {} }, devices: { .init(input: 1, output: 2) }))
+        mic.permission = { .authorized }
+        func wait(_ seconds: Double) { RunLoop.main.run(until: Date() + seconds) }
+        InputPref.microphone.value = false
+        desktop.input.inputFeatures = [MicPacket.feature]
+        updateMic(controlling: true)
+        precondition(!mic.active, "没打开就采集了")
+        InputPref.microphone.value = true
+        desktop.input.inputFeatures = ["mic-setup"]
+        updateMic(controlling: true)
+        precondition(!mic.active, "对方没装驱动也采集了")
+        desktop.input.inputFeatures = [MicPacket.feature]
+        updateMic(controlling: true)
+        precondition(mic.active && micButton?.contentTintColor == .systemOrange, "移进画面没有采集")
+        updateMic(controlling: false)
+        wait(0.2)
+        updateMic(controlling: true)
+        wait(0.6)
+        precondition(mic.active, "路过画面边缘就断了")
+        updateMic(controlling: false)
+        wait(0.7)
+        precondition(!mic.active && !micOn, "移出画面后还在采集")
+        updateMic(controlling: true)
+        stopMic()
+        precondition(!mic.active, "断开后还在采集")
+        print("麦克风只在画面里采集，移出半秒后停，没打开或对方不支持时不采集")
+    }
+    #endif
+
     enum MicSupport { case ready, needsSetup, unsupported }
     static func micSupport(_ features: Set<String>) -> MicSupport {
-        features.contains("mic") ? .ready : features.contains("mic-setup") ? .needsSetup : .unsupported
+        features.contains(MicPacket.feature) ? .ready : features.contains("mic-setup") ? .needsSetup : .unsupported
     }
 
     /// 只在接管画面时采集。移出画面等半秒再停，路过边缘时不断开。
     private func updateMic(controlling: Bool) {
-        micStop?.cancel()
+        micStop?.invalidate()
         micStop = nil
-        let wanted = InputPref.microphone.value && receiver != nil && Self.micSupport(desktop.input.inputFeatures) == .ready
+        let wanted = InputPref.microphone.value && Self.micSupport(desktop.input.inputFeatures) == .ready
         if wanted && controlling {
             if !micOn {
                 mic.onFrame = { [weak self] in self?.receiver?.sendMic($0) }
                 mic.onError = { [weak self] text in
-                    self?.stopMic()
-                    self?.desktop.flash(text)
+                    guard let self else { return }
+                    if !self.mic.active { self.stopMic() } // 没有权限；其他情况它自己会重试
+                    self.desktop.flash(text)
                 }
                 micOn = true
                 mic.start()
             }
         } else if wanted && micOn {
-            let stop = DispatchWorkItem { [weak self] in self?.stopMic() }
+            let stop = Timer(timeInterval: 0.5, repeats: false) { [weak self] _ in MainActor.assumeIsolated { self?.stopMic() } }
             micStop = stop
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: stop)
+            RunLoop.main.add(stop, forMode: .common)
         } else { stopMic() }
         updateMicButton()
     }
 
     private func stopMic() {
-        micStop?.cancel()
+        micStop?.invalidate()
         micStop = nil
         guard micOn else { return }
         micOn = false
