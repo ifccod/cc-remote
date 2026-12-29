@@ -61,6 +61,7 @@ enum TailRemoteApp {
                 hub.overview.settings.setAdvanced(false)
                 precondition(!hub.overview.settings.view.isHidden && hub.statusLabel.frame.width >= hub.statusLabel.intrinsicContentSize.width - 1)
             }
+            checkFooter(hub, model, window)
             print("CC 远程双栏、设备设置与多窗口检查通过")
             return
         }
@@ -80,6 +81,42 @@ enum TailRemoteApp {
         app.setActivationPolicy(.accessory)
         withExtendedLifetime(delegate) { app.run() }
     }
+
+    #if CC_UNIFIED
+    /// 底栏文字再长也不能撑宽窗口。九种语言都量最宽的“检查中”状态；中英日要显示完整，其余可以省略，但要看得见、点得到。
+    /// 德语现在也放得下，但只余 3，版本号长一点就会省略，所以不要求。
+    /// 查完所有语言再一起报。用 fatalError 而不是 precondition：发布版也会写出原因。
+    private static func checkFooter(_ hub: HubViewController, _ model: HubViewModel, _ window: NSWindow) {
+        let language = AppLanguage.shared.overrideCode, state = model.updater.state
+        var problems: [String] = []
+        model.updater.state = .checking
+        for code in AppLanguage.strings.keys.sorted() {
+            AppLanguage.shared.overrideCode = code
+            hub.render(model.makeState(), force: true)
+            window.setContentSize(NSSize(width: HubTheme.windowWidth, height: HubTheme.minHeight))
+            window.layoutIfNeeded()
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
+            window.layoutIfNeeded()
+            if window.frame.width != HubTheme.windowWidth || hub.view.frame.width != HubTheme.windowWidth {
+                problems.append("\(code) 底栏撑宽了窗口：\(window.frame.width)，应为 \(HubTheme.windowWidth)")
+            }
+            for box in [hub.remoteUnlockCheckbox, hub.launchAtLoginCheckbox, hub.autoUpdateCheckbox] {
+                let frame = box.convert(box.bounds, to: nil), width = box.alignmentRect(forFrame: box.frame).width
+                let hit = hub.view.hitTest(hub.view.superview?.convert(NSPoint(x: frame.midX, y: frame.midY), from: nil) ?? .zero)
+                if box.isHiddenOrHasHiddenAncestor || width < 60 || !hub.view.bounds.contains(box.convert(box.bounds, to: hub.view)) || hit !== box {
+                    problems.append("\(code) “\(box.title)”看不见或点不到：\(frame)")
+                }
+                if box.toolTip?.hasPrefix(box.title) != true { problems.append("\(code) “\(box.title)”的提示里没有完整文字") }
+                if ["zh-Hans", "en", "ja"].contains(code), width < box.intrinsicContentSize.width {
+                    problems.append("\(code) “\(box.title)”被截断：\(width)，需要 \(box.intrinsicContentSize.width)")
+                }
+            }
+        }
+        model.updater.state = state
+        AppLanguage.shared.overrideCode = language
+        if !problems.isEmpty { fatalError(problems.joined(separator: "\n")) }
+    }
+    #endif
 }
 
 @MainActor

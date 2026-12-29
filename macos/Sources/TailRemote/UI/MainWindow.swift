@@ -287,12 +287,16 @@ final class HubViewController: NSViewController {
 
         displayErrorLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        for (cb, action) in [(remoteUnlockCheckbox, #selector(toggleRemoteUnlock(_:))), (launchAtLoginCheckbox, #selector(toggleLaunchAtLogin(_:))),
-                             (autoUpdateCheckbox, #selector(toggleAutoUpdate(_:)))] {
+        for (i, (cb, action)) in [(remoteUnlockCheckbox, #selector(toggleRemoteUnlock(_:))), (launchAtLoginCheckbox, #selector(toggleLaunchAtLogin(_:))),
+                                  (autoUpdateCheckbox, #selector(toggleAutoUpdate(_:)))].enumerated() {
             cb.target = self
             cb.action = action
             cb.translatesAutoresizingMaskIntoConstraints = false
             cb.setContentHuggingPriority(.required, for: .horizontal)
+            // 放不下时省略文字，不撑宽窗口（窗口保持尺寸的优先级是 500）。错误文字（250）先让，再从右往左压缩，
+            // 每个至少留 60。优先级不能相同，否则有一个会被压到看不见。
+            cb.setContentCompressionResistancePriority(.init(262 - Float(i)), for: .horizontal)
+            cb.widthAnchor.constraint(greaterThanOrEqualToConstant: 60).isActive = true
         }
 
         let footerStack = HubTheme.makeStack([
@@ -1017,18 +1021,23 @@ final class HubViewController: NSViewController {
         displayErrorLabel.stringValue = state.displayError ?? ""
         displayErrorLabel.isHidden = (state.displayError == nil)
 
+        let truncating = NSMutableParagraphStyle()
+        truncating.lineBreakMode = .byTruncatingTail
         let checkboxAttrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: 12.5),
-            .foregroundColor: NSColor.secondaryLabelColor
+            .foregroundColor: NSColor.secondaryLabelColor,
+            .paragraphStyle: truncating
         ]
         remoteUnlockCheckbox.attributedTitle = NSAttributedString(string: lang.t("footer.remoteUnlock"), attributes: checkboxAttrs)
         remoteUnlockCheckbox.state = state.lockScreenAccess ? .on : .off
-        remoteUnlockCheckbox.toolTip = lang.t("footer.remoteUnlockHelp")
+        remoteUnlockCheckbox.toolTip = lang.t("footer.remoteUnlock") + "\n" + lang.t("footer.remoteUnlockHelp")
 
         launchAtLoginCheckbox.attributedTitle = NSAttributedString(string: lang.t("footer.launchAtLogin"), attributes: checkboxAttrs)
         launchAtLoginCheckbox.state = state.launchAtLogin ? .on : .off
+        launchAtLoginCheckbox.toolTip = launchAtLoginCheckbox.title
         autoUpdateCheckbox.attributedTitle = NSAttributedString(string: lang.t("footer.autoUpdate"), attributes: checkboxAttrs)
         autoUpdateCheckbox.state = model.updater.automaticChecks ? .on : .off
+        autoUpdateCheckbox.toolTip = autoUpdateCheckbox.title
         autoUpdateCheckbox.isHidden = !model.updater.updatesEnabled
 
         #if CC_UNIFIED

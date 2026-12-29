@@ -123,11 +123,16 @@ enum UITestHarness {
         delegate.menuNeedsUpdate(menu)
         check(menu.items.count >= 5, "smoke-menu-items")
 
+        #if CC_UNIFIED
+        let quitIndex = 1 // 第一项是“检查更新…”
+        #else
+        let quitIndex = 0
+        #endif
         guard let mainMenu = NSApp.mainMenu,
               mainMenu.delegate == nil,
               let appMenu = mainMenu.items.first?.submenu,
               appMenu.delegate == nil,
-              let quitItem = appMenu.items.first else {
+              let quitItem = appMenu.items.dropFirst(quitIndex).first else {
             fail("smoke-main-menu")
         }
         check(
